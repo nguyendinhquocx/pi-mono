@@ -45,6 +45,45 @@ const receiptPath = join(codingAgentDistDir, "li-build-receipt.json");
 const receiptTmpPath = `${receiptPath}.tmp`;
 const lockDir = join(codingAgentDistDir, ".bundle-lock");
 const journalPath = process.env.LI_BUILD_JOURNAL || join(homedir(), ".pi", "agent", "li-build-journal.jsonl");
+
+/**
+ * Every rebuild re-hashes the bundle, and the T20 promotion receipt approves
+ * exactly one artifact hash. A stale receipt closes /trim for every session
+ * running the new bundle (promotion_required) until someone re-approves —
+ * this happened twice in three days (2026-11-26, 2026-11-28) because the
+ * runbook note is documentation-only. Warn loudly at build time instead of
+ * letting the next /trim fail mysteriously. Warning-only: never blocks the
+ * build, and a missing/unreadable receipt is reported, not fatal.
+ */
+function warnIfT20ReceiptStale(receipt) {
+	const canaryPath = join(homedir(), ".pi", "agent", "session-open-leases", "t20-canary-receipt.json");
+	try {
+		if (!existsSync(canaryPath)) return;
+		const canary = JSON.parse(readFileSync(canaryPath, "utf8"));
+		if (canary.kind !== "pi-core-t20-promotion-receipt" || canary.runtime !== "li") return;
+		const approved = typeof canary.artifact_sha256 === "string" ? canary.artifact_sha256 : "";
+		const built = typeof receipt.artifactHash === "string" ? receipt.artifactHash : "";
+		if (!approved || !built) return;
+		if (approved === built) {
+			if (canary.decision === "approved") {
+				console.log(`[build-li] T20 receipt matches this build (${built.slice(0, 12)}) — /trim stays open`);
+			}
+			return;
+		}
+		console.log(
+			"[build-li] ==============================================================" + "\n" +
+			"[build-li] WARNING: T20 receipt approves a DIFFERENT artifact hash." + "\n" +
+			`[build-li]   receipt approves: ${approved.slice(0, 16)}` + "\n" +
+			`[build-li]   this build:       ${built.slice(0, 16)}` + "\n" +
+			"[build-li] Every /trim will refuse with promotion_required until the" + "\n" +
+			"[build-li] new hash is re-approved (see docs/li-maintenance.md T20 re-approve" + "\n" +
+			"[build-li] checklist: backup registry + canary, write artifactHash, cross-check)." + "\n" +
+			"[build-li] ===============================================================",
+		);
+	} catch (error) {
+		console.log(`[build-li] note: could not check T20 receipt staleness (${error?.message ?? error})`);
+	}
+}
 // bundle.old-<attemptId> with attemptId = <epochMs zero-pad 13>-<pid>.
 // bundle.old-consumed-<attemptId> (renamed after a failed delete) never matches.
 const oldMarkerPattern = /^bundle\.old-(\d{13}-\d+)$/;
@@ -554,6 +593,7 @@ try {
 	console.log(
 		`[build-li] receipt: source ${receipt.gitShortSha ?? "?"} artifact ${String(receipt.artifactHash ?? "").slice(0, 12)}`,
 	);
+	warnIfT20ReceiptStale(receipt);
 } finally {
 	releaseLock();
 }
