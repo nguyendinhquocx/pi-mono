@@ -60,7 +60,10 @@ session workers           one process per session: host at Session({ id }), its 
   (run some sessions elsewhere, count or delay starts), contribute a wrap, never a second runner: a second contribution
   to `WorkerRunners` is a misconfiguration, reported as a conflict naming both plugins and not used (the first by plugin
   name is). A wrap that runs sessions elsewhere answers `pids()` for its own workers plus `inner.pids()`, and keeps
-  what it runs in its object: the base composes it again when the runner or a wrap changes. The `runner` plugin forks
+  what it runs in its object: the base composes it again when the runner or a wrap changes. A start answers a
+  `StartedWorker` (the link and `refused()`): the route calls `refused` when it does not take the link (the session
+  was stopped while it started, or the server closes), and the runner stops that worker as a stop, never a crash; a
+  wrap that adapts the link keeps the inner start's `refused`, called on its own object. The `runner` plugin forks
   one process per session, its directory `<data directory>/workers/<session id>` (ids are the sessions plugin's UUIDs). A worker
   stops itself once it was idle for its idle time (the runner's worker facet: no holds, calls, jobs or lingering
   objects, and every `WorkerBusy` count 0; the harness contributes "a run is active"); its store's commits settle
@@ -110,10 +113,11 @@ test/session.test.ts the plugin tier test of the session kind (on the things plu
 ```
 
 **One audience per contract.** The owner, a session's worker and the server never share a contract; what some callers
-of one audience may do and others not is a `grantable(...)` member or a flag their admission grants (Chord slice 15:
-`state: { history: grantable(...) }`, `methods: { send: grantable(method(...)) }`, `flags: { export:
-messages.message("…") }`, the label a message of the plugin's `messages.ts`, which the contract file may import: Chord's
-`plugin-authoring.md`, "What a plugin may import"). A worker reading its own session gets its own contract.
+of one audience may do and others not is a tick their admission grants (Chord D149: `ticks: { send: { label:
+messages.message("…"), gives: ["say", "history"] }, export: { label: messages.message("…") } }`, a tick giving members
+and other ticks or nothing, its label a message of the plugin's `messages.ts`, which the contract file may import:
+Chord's `plugin-authoring.md`, "What a plugin may import"; a tick is named unlike every member). A worker reading its
+own session gets its own contract.
 
 ```ts
 // kind.ts: the session kind. A session is a session workspace (a kind of the things plugin): its ticks are its rights,
@@ -217,7 +221,15 @@ reference or a native.
   ([ERNDL-1192](https://linear.app/earendil/issue/ERNDL-1192)).
 
 **Lists**
-- One remote object per screen, the screen's own id in its params; `self.list` tiles pages between fixed bookmarks,
+- A list member is `listOf(Row)` (`{ rows, moreAfter }`), and a `self.list` value backs only such a member (Chord
+  refuses a plain member that reaches a list, through derives too). It is followed: the list and every read only it
+  needs run while a holder watches it (a page's `useWatch`, a test's `watch`); a holder that never looks (an agent
+  that only adds) costs no run and no bytes, and `ref.list.value` throws `not_ready` until something follows it. A
+  member beside the list reads its own sources (notes' `order` reads its row), or is `whileFollowed(schema)` so it
+  sleeps with the list. The same holds for another object's list: a plain member may not read a reference's
+  `listOf` (or `whileFollowed`) member; one that summarizes it is followed too. A paused list comes back as a first
+  page; `more` on it answers `null` (ERNDL-1242).
+- One remote object per screen, the screen's own id in its params; `self.list` is the query's rows through one end,
   so rows that reorder leave no gap and no duplicate, and `more` sends only new rows. Never chain pages, never grow
   "the first n".
 - Drive a list from what the person has (their memberships, their shares, what they created); an `exists` is never
@@ -308,6 +320,7 @@ reference or a native.
 | Mistake | Fix |
 | --- | --- |
 | The newest 200 as "the list" | `self.list` with `more` |
+| A list declared as a plain member: it ran and crossed the link for every holder, an agent's unread one grew 1,049 rows over 1,000 notes | `listOf(Row)`: followed only while watched (ERNDL-1242) |
 | A facts document beside each row, written twice | the worker reads its row with `self.liveQuery` by id |
 | Two page objects tiled by row number: a row moving to the top fell between them | one list per screen; pages bounded by bookmarks inside `self.list` |
 | Growing a window ("first 100, then 150") re-sent every loaded row | `more` on the same object: only new rows travel |

@@ -151,7 +151,7 @@ export const Notes = NotesKind.contract;
 | `defaultGrants` | `everyone`, `agents`: what a new link starts with; `[]` lets the party in with no tick. `guests` decided on purpose and written down: no key (not let in) or `[]` (plain members) (guide 2.3, 2.4) | `notes/kind.ts:86`; `environments/kind.ts:45` (`everyone: []`) |
 | `settings` | names of state members; changed only through `configure` (section 7) | `notes/kind.ts:88`; `prompt/instructions-kind.ts:36` |
 | `create.input` | the schema of what the create step hands over; the store checks it before the hook runs; the hook checks only what the schema cannot say (a family type's own settings). A kind without one takes no input | `providers/kind.ts:61` with its hook `providers/server.ts:65-71`; `environments/kind.ts:40` with `environments/machines.ts:138-152` |
-| `ticksVersion`, `migrateTicks` | absent until a tick name changes meaning (guide 1.3 to 1.6) | `canvas/kind.ts:153-154`, tested in `canvas/test/server.test.ts`; `things/test/migration.test.ts` |
+| `ticksVersion`, `migrateTicks` | absent until a tick name changes meaning (guide 1.3 to 1.6). The ticks are the Chord contract's too (Chord D149), so any change of a tick (added, removed, renamed, another `gives`) changes the contract's fingerprint, as a member change does: holders of the old code wait `contract_mismatch` until they reload | `canvas/kind.ts:153-154`, tested in `canvas/test/server.test.ts`; `things/test/migration.test.ts` |
 | the contract | `export const <Thing> = <Thing>Kind.contract`, the name every holder imports | all |
 
 - **A seeded thing.** Any kind may seed one thing in Pi where it is served: `serveThing(…, { one: { name } })`; the
@@ -228,7 +228,7 @@ The agent's tool pages with `page`, a plain method read now (`notes/server.ts:80
 
 | What is read | How | Example |
 | --- | --- | --- |
-| a list that pages | `self.list` per caller, in `implement`: each caller has its own pages and its own runs (one per holder per write: the counted test pins the number); never a hand-made shared paging. **Being changed:** with ERNDL-1180 the member is declared `listOf(Row)` (which implies `whileFollowed`: it runs only while someone watches it), and a member derived from a list reads its own sources or is followed too (decisions 138, 141). Until then: `obj({ rows: arr(Row), moreAfter: bool() })` | `notes/server.ts:38` |
+| a list that pages | `self.list` per caller, in `implement`: each caller has its own list, its rows through one end (Chord's lists, ERNDL-1177): a note written costs each holder's list one keyed lookup and no run, as the counted test pins; never a hand-made shared paging. **Being changed:** with ERNDL-1180 the member is declared `listOf(Row)` (which implies `whileFollowed`: it runs only while someone watches it), and a member derived from a list reads its own sources or is followed too (decisions 138, 141). Until then: `obj({ rows: arr(Row), moreAfter: bool() })` | `notes/server.ts:38` |
 | a small set read whole | each caller's own `self.liveQuery`, with a bound the store's write enforces | `checklist/server.ts:21` |
 | anything with a native (a folder watcher, a connection) | one `local` object per thing, `<plugin>.<what> { thing }`, in a file of its own; every caller's object hands out its members | `prompt/set.ts:22-68` (one folder watcher per set) |
 | a page read now, not followed (an agent's tool) | a plain method over the named query's `.page` | `notes/server.ts:80-99` |
