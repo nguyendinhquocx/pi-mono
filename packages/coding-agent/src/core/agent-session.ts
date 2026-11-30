@@ -3761,22 +3761,10 @@ export class AgentSession {
 				}
 				const index = this._deferredCompactionEntries.indexOf(entry);
 				if (index !== -1) this._deferredCompactionEntries.splice(index, 1);
-				if (
-					entry.kind !== "tui" &&
-					this._deferredCompactionEntries.length > 0 &&
-					(this._isAgentRunActive || this.agent.hasQueuedMessages())
-				) {
-					// Serialize extension entries across Agent's separate steering/follow-up
-					// queues too, so a later steer cannot jump over an earlier follow-up.
-					this._deferredExtensionsWaitingForTui = true;
-					break;
-				}
 			}
-			if (
-				admittedTuiPrompt &&
-				this._deferredCompactionEntries.some((entry) => entry.kind !== "tui") &&
-				(this._isAgentRunActive || this.agent.hasQueuedMessages())
-			) {
+			if (admittedTuiPrompt && (this._isAgentRunActive || this.agent.hasQueuedMessages())) {
+				// Keep the TUI batch's priority window open even if no extension item had
+				// arrived yet. Late extension messages then defer instead of bypassing it.
 				this._deferredExtensionsWaitingForTui = true;
 			}
 		} finally {

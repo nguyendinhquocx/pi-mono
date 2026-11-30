@@ -340,6 +340,9 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 			session as unknown as { _startRun: (trigger: unknown, onStarted?: () => void) => Promise<void> },
 			"_startRun",
 		);
+		const followUpSpy = vi.spyOn(session.agent, "followUp");
+		const steerSpy = vi.spyOn(session.agent, "steer");
+		const continueSpy = vi.spyOn(session.agent, "continue");
 
 		const runPromise = session.prompt("start work");
 		await waitFor(() => session.isStreaming, "run active");
@@ -352,7 +355,8 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		const autoPromise = runAutoCompaction("overflow", true);
 		await waitFor(() => session.isCompacting, "compaction active");
 
-		await session.sendUserMessage("extension item", { deliverAs: "followUp" });
+		await session.sendUserMessage("extension followUp item", { deliverAs: "followUp" });
+		await session.sendUserMessage("extension steer item", { deliverAs: "steer" });
 
 		compactionGate.release();
 		const willRetry = await autoPromise;
@@ -360,7 +364,7 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		// Handoff admits the TUI batch into the surviving run first. Extension work stays
 		// deferred until that TUI run has fully settled.
 		expect(tui.holder.compactionQueuedMessages).toEqual([]);
-		expect(session.deferredCompactionEntryCount).toBe(1);
+		expect(session.deferredCompactionEntryCount).toBe(2);
 		expect(session.getSteeringMessages()).toEqual(["tui steer item"]);
 		expect(session.getFollowUpMessages()).toEqual(["tui followUp item"]);
 		expect(session.isStreaming).toBe(true);
@@ -379,13 +383,28 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		});
 		const tuiSteerIndex = userTexts.findIndex((text) => text.includes("tui steer item"));
 		const tuiFollowUpIndex = userTexts.findIndex((text) => text.includes("tui followUp item"));
-		const extensionIndex = userTexts.findIndex((text) => text.includes("extension item"));
+		const extensionFollowUpIndex = userTexts.findIndex((text) => text.includes("extension followUp item"));
+		const extensionSteerIndex = userTexts.findIndex((text) => text.includes("extension steer item"));
 		expect(tuiSteerIndex).toBeGreaterThan(-1);
 		expect(tuiFollowUpIndex).toBeGreaterThan(tuiSteerIndex);
-		expect(extensionIndex).toBeGreaterThan(tuiFollowUpIndex);
+		expect(extensionFollowUpIndex).toBeGreaterThan(tuiFollowUpIndex);
+		expect(extensionSteerIndex).toBeGreaterThan(tuiFollowUpIndex);
 		expect(userTexts.filter((text) => text.includes("tui steer item"))).toHaveLength(1);
 		expect(userTexts.filter((text) => text.includes("tui followUp item"))).toHaveLength(1);
-		expect(userTexts.filter((text) => text.includes("extension item"))).toHaveLength(1);
+		expect(userTexts.filter((text) => text.includes("extension followUp item"))).toHaveLength(1);
+		expect(userTexts.filter((text) => text.includes("extension steer item"))).toHaveLength(1);
+		const extensionFollowUpCall = followUpSpy.mock.calls.findIndex(([message]) =>
+			JSON.stringify((message as unknown as { content?: unknown }).content).includes("extension followUp item"),
+		);
+		const extensionSteerCall = steerSpy.mock.calls.findIndex(([message]) =>
+			JSON.stringify((message as unknown as { content?: unknown }).content).includes("extension steer item"),
+		);
+		expect(extensionFollowUpCall).toBeGreaterThan(-1);
+		expect(extensionSteerCall).toBeGreaterThan(-1);
+		const extensionFollowUpOrder = followUpSpy.mock.invocationCallOrder[extensionFollowUpCall]!;
+		const extensionSteerOrder = steerSpy.mock.invocationCallOrder[extensionSteerCall]!;
+		expect(extensionSteerOrder).toBeGreaterThan(extensionFollowUpOrder);
+		expect(continueSpy.mock.invocationCallOrder.some((order) => order > extensionSteerOrder)).toBe(true);
 		expect(startRunSpy).toHaveBeenCalledTimes(1);
 		expect(session.isIdle).toBe(true);
 	});
@@ -483,6 +502,58 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		expect(session.isIdle).toBe(true);
 	});
 
+	it("defers a late extension result behind a TUI-only batch until that batch settles", async () => {
+		seedCompactableTranscript();
+		const mainGate = createGate();
+		const compactionGate = createGate();
+		session.agent.streamFunction = makeStreamFunction([
+			{ gate: mainGate.gate, text: "first answer" },
+			{ gate: compactionGate.gate, text: "compacted summary" },
+		]);
+
+		const tui = createTuiHolder([{ text: "tui-only followUp", mode: "followUp" }]);
+		session.registerCompactionQueueParticipant(tui.participant);
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+		const runPromise = session.prompt("start work");
+		await waitFor(() => session.isStreaming, "run active");
+
+		const runAutoCompaction = (
+			session as unknown as {
+				_runAutoCompaction: (reason: "overflow" | "threshold", willRetry: boolean) => Promise<boolean>;
+			}
+		)._runAutoCompaction.bind(session);
+		const autoPromise = runAutoCompaction("overflow", true);
+		await waitFor(() => session.isCompacting, "compaction active");
+
+		compactionGate.release();
+		await autoPromise;
+		// No extension item existed at handoff time, but the in-flight TUI batch must keep
+		// the deferral barrier open for a result arriving afterwards.
+		expect(session.deferredCompactionEntryCount).toBe(0);
+		expect(session.isCompactionQueueActive).toBe(true);
+		await expect(session.sendUserMessage("late result without mode")).resolves.toBeUndefined();
+		expect(session.deferredCompactionEntryCount).toBe(1);
+		expect(session.agent.hasQueuedMessages()).toBe(true);
+
+		mainGate.release();
+		await runPromise;
+		await session.waitForIdle();
+
+		const deliveredUserTexts = admittedUserTexts(events).map((content) => {
+			try {
+				return (JSON.parse(content) as Array<{ text?: string }>).map((block) => block.text ?? "").join("\n");
+			} catch {
+				return content;
+			}
+		});
+		const tuiIndex = deliveredUserTexts.findIndex((text) => text.includes("tui-only followUp"));
+		const extensionIndex = deliveredUserTexts.findIndex((text) => text.includes("late result without mode"));
+		expect(tuiIndex).toBeGreaterThan(-1);
+		expect(extensionIndex).toBeGreaterThan(tuiIndex);
+		expect(session.isIdle).toBe(true);
+	});
+
 	it("processes a TUI follow-up before a later extension steer", async () => {
 		seedCompactableTranscript();
 		const mainGate = createGate();
@@ -501,6 +572,18 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 			session as unknown as { _startRun: (trigger: unknown, onStarted?: () => void) => Promise<void> },
 			"_startRun",
 		);
+		const queueOrder: string[] = [];
+		const queueText = (message: unknown) => JSON.stringify((message as { content?: unknown }).content);
+		const originalFollowUp = session.agent.followUp.bind(session.agent);
+		const originalSteer = session.agent.steer.bind(session.agent);
+		vi.spyOn(session.agent, "followUp").mockImplementation((message) => {
+			queueOrder.push(queueText(message));
+			originalFollowUp(message);
+		});
+		vi.spyOn(session.agent, "steer").mockImplementation((message) => {
+			queueOrder.push(queueText(message));
+			originalSteer(message);
+		});
 
 		const runPromise = session.prompt("start work");
 		await waitFor(() => session.isStreaming, "run active");
@@ -543,13 +626,20 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 			}
 		});
 		const tuiIndex = deliveredUserTexts.findIndex((text) => text.includes("tui followUp item"));
-		const extFollowUpIndex = deliveredUserTexts.findIndex((text) => text.includes("ext followUp result"));
-		const extSteerIndex = deliveredUserTexts.findIndex((text) => text.includes("ext steer result"));
-		const lateExtIndex = deliveredUserTexts.findIndex((text) => text.includes("late ext result"));
+		const extensionIndexes = [
+			deliveredUserTexts.findIndex((text) => text.includes("ext followUp result")),
+			deliveredUserTexts.findIndex((text) => text.includes("ext steer result")),
+			deliveredUserTexts.findIndex((text) => text.includes("late ext result")),
+		];
 		expect(tuiIndex).toBeGreaterThan(-1);
-		expect(extFollowUpIndex).toBeGreaterThan(tuiIndex);
-		expect(extSteerIndex).toBeGreaterThan(extFollowUpIndex);
-		expect(lateExtIndex).toBeGreaterThan(extSteerIndex);
+		for (const extensionIndex of extensionIndexes) expect(extensionIndex).toBeGreaterThan(tuiIndex);
+		// Despite separate Agent queues, the session enqueued mixed extension modes in FIFO
+		// order before the next continue/retry decision.
+		expect(queueOrder).toHaveLength(4);
+		expect(queueOrder[0]).toContain("tui followUp item");
+		expect(queueOrder[1]).toContain("ext followUp result");
+		expect(queueOrder[2]).toContain("ext steer result");
+		expect(queueOrder[3]).toContain("late ext result");
 		expect(startRunSpy).toHaveBeenCalledTimes(1);
 		expect(session.isIdle).toBe(true);
 	});

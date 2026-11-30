@@ -332,9 +332,8 @@ describe("AgentSession deferred compaction message queue", () => {
 
 		compaction.release();
 		await autoPromise;
-		// The first entry is in the surviving run; the second waits until it settles so
-		// mixed steering/follow-up modes cannot reorder the extension FIFO.
-		expect(session.deferredCompactionEntryCount).toBe(1);
+		// Both entries are admitted FIFO into the surviving run before its retry continuation.
+		expect(session.deferredCompactionEntryCount).toBe(0);
 		expect(session.agent.hasQueuedMessages()).toBe(true);
 		expect(session.isStreaming).toBe(true);
 
@@ -865,9 +864,9 @@ describe("AgentSession deferred compaction message queue", () => {
 
 		compaction.release();
 		expect(await autoPromise).toBe(true);
-		// The first custom trigger is in the surviving run; the later context-only custom
-		// stays FIFO-deferred until that run settles, then appends without a new turn.
-		expect(session.deferredCompactionEntryCount).toBe(1);
+		// Both entries are admitted to the surviving run in FIFO order; the context-only
+		// custom is held in the existing pending-custom path until that run settles.
+		expect(session.deferredCompactionEntryCount).toBe(0);
 		expect(session.agent.hasQueuedMessages()).toBe(true);
 		expect(session.isStreaming).toBe(true);
 
