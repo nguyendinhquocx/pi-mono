@@ -158,7 +158,10 @@ describe("InteractiveMode compaction events", () => {
 			showError: vi.fn(),
 			showStatus: vi.fn(),
 			clearStatusIndicator: vi.fn(),
+			// The session's terminal compaction dispatch owns queue admission now; the TUI
+			// hands its local queue over via the registered participant instead of flushing.
 			flushCompactionQueue: vi.fn().mockResolvedValue(undefined),
+			compactionQueuedMessages: [] as { text: string; mode: "steer" | "followUp" }[],
 			settingsManager: { getShowTerminalProgress: () => false },
 			ui: { requestRender: vi.fn(), terminal: { setProgress: vi.fn() } },
 		};
@@ -202,7 +205,10 @@ describe("InteractiveMode compaction events", () => {
 			kind: "compaction",
 			usage,
 		});
-		expect(fakeThis.flushCompactionQueue).toHaveBeenCalledWith({ willRetry: false });
+		// Queue admission moved to the session's terminal dispatch: handleEvent must not
+		// flush the local TUI queue itself (the registered participant transfers it).
+		expect(fakeThis.flushCompactionQueue).not.toHaveBeenCalled();
+		expect(fakeThis.compactionQueuedMessages).toEqual([]);
 	});
 
 	test("updates the working state when the same agent run resumes after compaction", async () => {
@@ -235,6 +241,68 @@ describe("InteractiveMode compaction events", () => {
 		expect(fakeThis.showWorkingStatusIndicator).toHaveBeenCalledTimes(1);
 		expect(fakeThis.clearStatusIndicator).toHaveBeenCalledTimes(1);
 		expect(fakeThis.ui.requestRender).toHaveBeenCalledTimes(2);
+	});
+
+	describe("InteractiveMode compaction queue handoff", () => {
+		test("transferQueuedPrompts moves ownership and clears the local queue", () => {
+			const fakeThis = {
+				compactionQueuedMessages: [
+					{ text: "first", mode: "steer" as const },
+					{ text: "second", mode: "followUp" as const },
+				],
+				updatePendingMessagesDisplay: vi.fn(),
+			};
+
+			const transferQueuedPrompts = Reflect.get(InteractiveMode.prototype, "transferQueuedPrompts") as (
+				this: typeof fakeThis,
+			) => { text: string; mode: "steer" | "followUp" }[];
+
+			const transferred = transferQueuedPrompts.call(fakeThis);
+
+			expect(transferred).toEqual([
+				{ text: "first", mode: "steer" },
+				{ text: "second", mode: "followUp" },
+			]);
+			expect(fakeThis.compactionQueuedMessages).toEqual([]);
+			expect(fakeThis.updatePendingMessagesDisplay).toHaveBeenCalledTimes(1);
+		});
+
+		test("transferQueuedPrompts acknowledges an empty batch without display churn", () => {
+			const fakeThis = {
+				compactionQueuedMessages: [] as { text: string; mode: "steer" | "followUp" }[],
+				updatePendingMessagesDisplay: vi.fn(),
+			};
+
+			const transferQueuedPrompts = Reflect.get(InteractiveMode.prototype, "transferQueuedPrompts") as (
+				this: typeof fakeThis,
+			) => { text: string; mode: "steer" | "followUp" }[];
+
+			expect(transferQueuedPrompts.call(fakeThis)).toEqual([]);
+			expect(fakeThis.updatePendingMessagesDisplay).not.toHaveBeenCalled();
+		});
+
+		test("reports compaction queue errors surfaced by the session", async () => {
+			const fakeThis = {
+				isInitialized: true,
+				footer: { invalidate: vi.fn() },
+				programStatus: { handleEvent: vi.fn() },
+				showError: vi.fn(),
+				ui: { requestRender: vi.fn() },
+			};
+			const handleEvent = Reflect.get(InteractiveMode.prototype, "handleEvent") as (
+				this: typeof fakeThis,
+				event: { type: "compaction_queue_error"; error: string },
+			) => Promise<void>;
+
+			await handleEvent.call(fakeThis, {
+				type: "compaction_queue_error",
+				error: "Failed to deliver a message queued during compaction: no api key",
+			});
+
+			expect(fakeThis.showError).toHaveBeenCalledWith(
+				"Failed to deliver a message queued during compaction: no api key",
+			);
+		});
 	});
 
 	// Regression test for #9340.

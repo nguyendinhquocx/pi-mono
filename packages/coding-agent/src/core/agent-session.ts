@@ -281,6 +281,7 @@ export type AgentSessionEvent =
 			willRetry: boolean;
 			errorMessage?: string;
 	  }
+	| { type: "compaction_queue_error"; error: string }
 	| { type: "auto_retry_start"; attempt: number; maxAttempts: number; delayMs: number; errorMessage: string }
 	| { type: "auto_retry_end"; success: boolean; attempt: number; finalError?: string }
 	| {
@@ -301,6 +302,44 @@ export type AgentSessionEvent =
 
 /** Listener function for agent session events */
 export type AgentSessionEventListener = (event: AgentSessionEvent) => void;
+
+/** A prompt a UI surface (e.g. the interactive TUI) held while compaction was active. */
+export interface CompactionQueuedPrompt {
+	text: string;
+	mode: "steer" | "followUp";
+}
+
+/**
+ * A participant that holds prompts while compaction is active. At a terminal compaction
+ * event the session asks each participant to transfer its queue synchronously; returning
+ * the items transfers ownership and acknowledges the handoff immediately — the ack never
+ * waits for prompt admission or an LLM response.
+ */
+export interface CompactionQueueParticipant {
+	transferQueuedPrompts(): CompactionQueuedPrompt[];
+}
+
+/** State of a message held in the deferred compaction queue. */
+type DeferredCompactionEntryState = "queued" | "admitting" | "admitted" | "failed";
+
+type DeferredCompactionEntry =
+	| { kind: "tui"; state: DeferredCompactionEntryState; text: string; mode: "steer" | "followUp" }
+	| {
+			kind: "user";
+			state: DeferredCompactionEntryState;
+			text: string;
+			images: ImageContent[] | undefined;
+			deliverAs: "steer" | "followUp" | undefined;
+			expandPromptTemplates: boolean;
+			source: InputSource;
+	  }
+	| {
+			kind: "custom";
+			state: DeferredCompactionEntryState;
+			message: CustomMessage;
+			triggerTurn: boolean | undefined;
+			deliverAs: "steer" | "followUp" | "nextTurn" | undefined;
+	  };
 
 // ============================================================================
 // Types
@@ -625,6 +664,18 @@ export class AgentSession {
 	private _pendingNextTurnMessages: CustomMessage[] = [];
 	/** Context-only custom messages queued during a run, flushed once the current turn's tool results are in. */
 	private _pendingCustomMessages: CustomMessage[] = [];
+	/**
+	 * Extension-originated messages held while compaction is active or its terminal events are
+	 * being dispatched. TUI handoff items are prepended at terminal dispatch; extension items
+	 * keep FIFO order behind them. Entries are admitted at most once.
+	 */
+	private _deferredCompactionEntries: DeferredCompactionEntry[] = [];
+	/** Depth of the terminal-dispatch barrier covering compaction_end dispatch + queue handoff/drain. */
+	private _compactionTerminalBarrierDepth = 0;
+	/** Guards the drain loop so re-entrant terminal dispatches leave ordering to the outer drain. */
+	private _drainingDeferredCompactionEntries = false;
+	/** UI surfaces (e.g. InteractiveMode) that hand their compaction queue to the session at terminal events. */
+	private readonly _compactionQueueParticipants = new Set<CompactionQueueParticipant>();
 
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
@@ -1849,9 +1900,12 @@ export class AgentSession {
 		return this._sessionDataAdmissionLocked;
 	}
 
-	/** Whether the session has no active agent run, compaction, branch summary, retry, or queued continuation. */
+	/**
+	 * Whether the session has no active agent run, compaction, branch summary, retry, queued
+	 * continuation, or deferred compaction queue work (terminal dispatch + drain included).
+	 */
 	get isIdle(): boolean {
-		return !this._isAgentRunActive && !this.isCompacting;
+		return !this._isAgentRunActive && !this.isCompacting && !this._hasDeferredCompactionActivity();
 	}
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
@@ -2645,6 +2699,19 @@ export class AgentSession {
 	 * @throws Error if no model selected or no API key available (when not streaming)
 	 */
 	async prompt(text: string, options?: PromptOptions): Promise<void> {
+		await this._promptWithRunMode(text, options, "await-run");
+	}
+
+	/**
+	 * Prompt admission shared by the public `prompt()` and the deferred compaction queue drain.
+	 * `ack-start` resolves once the admitted run has started instead of when it completes, so
+	 * the drain can keep queueing further items into the now-active run.
+	 */
+	private async _promptWithRunMode(
+		text: string,
+		options: PromptOptions | undefined,
+		runMode: "await-run" | "ack-start",
+	): Promise<void> {
 		this._throwIfSessionDataLocked();
 		// Reserve admission before the first await; otherwise a handoff can pass its
 		// idle check while this prompt is still validating the cached owner guard.
@@ -2687,7 +2754,13 @@ export class AgentSession {
 			} finally {
 				this._promptPreflightCount--;
 			}
-			if (trigger) await this._startRun(trigger, () => preflightResult?.("started"));
+			if (trigger) {
+				if (runMode === "ack-start") {
+					await this._startDeferredRun(trigger, () => preflightResult?.("started"));
+				} else {
+					await this._startRun(trigger, () => preflightResult?.("started"));
+				}
+			}
 		} finally {
 			this._promptAdmissionTokens.delete(promptAdmissionToken);
 			this._promptAdmissionCount--;
@@ -2990,6 +3063,32 @@ export class AgentSession {
 			...messageSnapshot,
 			timestamp: Date.now(),
 		};
+		// Any custom message (other than nextTurn) arriving during the compaction window is
+		// deferred — including while an auto-compacted run is still streaming — so it cannot
+		// enter the Agent queue ahead of the TUI batch handed off at the terminal event.
+		if (optionsSnapshot?.deliverAs !== "nextTurn" && this._shouldDeferDuringCompaction()) {
+			this._enqueueDeferredCompactionEntry({
+				kind: "custom",
+				state: "queued",
+				message: appMessage,
+				triggerTurn: optionsSnapshot?.triggerTurn,
+				deliverAs: optionsSnapshot?.deliverAs,
+			});
+			return;
+		}
+		await this._admitCustomMessage(appMessage, optionsSnapshot);
+	}
+
+	/**
+	 * Admit a custom message through the normal session paths. Split from `sendCustomMessage`
+	 * so the deferred compaction queue can re-admit an entry exactly once without re-entering
+	 * the compaction deferral check.
+	 */
+	private async _admitCustomMessage(
+		appMessage: CustomMessage,
+		optionsSnapshot?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
+		runMode: "await-run" | "ack-start" = "await-run",
+	): Promise<void> {
 		if (optionsSnapshot?.deliverAs === "nextTurn") {
 			this._pendingNextTurnMessages.push(appMessage);
 		} else if (this.isStreaming && optionsSnapshot?.triggerTurn !== false) {
@@ -3001,11 +3100,15 @@ export class AgentSession {
 		} else if (optionsSnapshot?.triggerTurn) {
 			if (this._isEmittingAgentSettled) {
 				this._deferredSettledActions.push(
-					async () => await this.sendCustomMessage(messageSnapshot, optionsSnapshot),
+					async () => await this._admitCustomMessage(appMessage, optionsSnapshot, runMode),
 				);
 				return;
 			}
-			await this._startRun({ messageType: "custom", message: appMessage });
+			if (runMode === "ack-start") {
+				await this._startDeferredRun({ messageType: "custom", message: appMessage });
+			} else {
+				await this._startRun({ messageType: "custom", message: appMessage });
+			}
 		} else if (this.isStreaming) {
 			// Appending now would put the message between an assistant tool call and its
 			// result, which providers that validate message order reject on replay. Defer
@@ -3079,6 +3182,24 @@ export class AgentSession {
 			}
 			text = textParts.join("\n");
 			if (images.length === 0) images = undefined;
+		}
+
+		// Extension-originated user messages are held during the compaction window instead of
+		// failing admission; input hooks, command dispatch, auth, and image normalization each
+		// run exactly once at drain time against the surviving session projection.
+		if (this._shouldDeferDuringCompaction()) {
+			this._enqueueDeferredCompactionEntry({
+				kind: "user",
+				state: "queued",
+				text,
+				// Snapshot image objects too: the array copy alone would still share the
+				// mutable ImageContent objects with the caller during the deferral window.
+				images: images?.map((image) => ({ ...image })),
+				deliverAs: options?.deliverAs,
+				expandPromptTemplates: options?.expandPromptTemplates ?? false,
+				source: "extension",
+			});
+			return;
 		}
 
 		await this.prompt(text, {
@@ -3405,6 +3526,184 @@ export class AgentSession {
 	}
 
 	// =========================================================================
+	// Deferred compaction message queue
+	// =========================================================================
+
+	/** Register a UI surface that hands its compaction queue to the session at terminal events. */
+	registerCompactionQueueParticipant(participant: CompactionQueueParticipant): void {
+		this._compactionQueueParticipants.add(participant);
+	}
+
+	/** Remove a previously registered compaction queue participant. */
+	unregisterCompactionQueueParticipant(participant: CompactionQueueParticipant): void {
+		this._compactionQueueParticipants.delete(participant);
+	}
+
+	/** Number of messages currently held in the deferred compaction queue. */
+	get deferredCompactionEntryCount(): number {
+		return this._deferredCompactionEntries.length;
+	}
+
+	/** Whether the deferred queue holds a message that will start or continue a turn. */
+	get hasDeferredCompactionTriggerWork(): boolean {
+		return this._deferredCompactionEntries.some((entry) => entry.kind !== "custom" || entry.triggerTurn === true);
+	}
+
+	/** Whether manual/automatic compaction is running (branch summarization excluded). */
+	private _isCompactionInProgress(): boolean {
+		return this._compactionAbortController !== undefined || this._autoCompactionAbortController !== undefined;
+	}
+
+	/**
+	 * Whether extension-originated messages must be deferred: compaction is active, or its
+	 * terminal events are being dispatched (compaction_end listeners + queue handoff/drain).
+	 */
+	private _shouldDeferDuringCompaction(): boolean {
+		return this._isCompactionInProgress() || this._compactionTerminalBarrierDepth > 0;
+	}
+
+	private _hasDeferredCompactionActivity(): boolean {
+		return (
+			this._deferredCompactionEntries.length > 0 ||
+			this._compactionTerminalBarrierDepth > 0 ||
+			this._drainingDeferredCompactionEntries
+		);
+	}
+
+	private _enqueueDeferredCompactionEntry(entry: DeferredCompactionEntry): void {
+		this._deferredCompactionEntries.push(entry);
+	}
+
+	/**
+	 * Start a run for a message admitted from the deferred compaction queue. Resolves once the
+	 * run has started (prompt prepared and admitted), not when the run completes, so the drain
+	 * can keep queueing further items into the now-active run.
+	 */
+	private _startDeferredRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+		return new Promise<void>((resolve, reject) => {
+			let acknowledged = false;
+			void this._startRun(trigger, () => {
+				acknowledged = true;
+				onStarted?.();
+				resolve();
+			}).catch((error) => {
+				if (!acknowledged) {
+					reject(error instanceof Error ? error : new Error(String(error)));
+				}
+				// Post-start failures stay admitted; they surface through normal run events
+				// and are never replayed.
+			});
+		});
+	}
+
+	/**
+	 * Terminal compaction dispatch: take UI-held prompts first, then drain deferred entries.
+	 * Runs while the terminal barrier is held, so messages arriving during dispatch stay
+	 * ordered behind the handoff and are admitted by this drain or the next terminal one.
+	 */
+	private async _dispatchDeferredCompactionTerminal(): Promise<void> {
+		this._transferCompactionParticipantQueues();
+		await this._drainDeferredCompactionEntries();
+	}
+
+	/**
+	 * Transfer participant-held prompts into the deferred queue ahead of extension items.
+	 * The synchronous transfer acknowledges the handoff; a transfer error retains the
+	 * participant's local queue, reports once, and never blocks the barrier.
+	 */
+	private _transferCompactionParticipantQueues(): void {
+		if (this._compactionQueueParticipants.size === 0) return;
+		const transferred: DeferredCompactionEntry[] = [];
+		for (const participant of this._compactionQueueParticipants) {
+			let prompts: CompactionQueuedPrompt[];
+			try {
+				prompts = participant.transferQueuedPrompts();
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				this._emit({
+					type: "compaction_queue_error",
+					error: `Failed to hand off prompts queued during compaction: ${message}`,
+				});
+				continue;
+			}
+			for (const prompt of prompts) {
+				transferred.push({ kind: "tui", state: "queued", text: prompt.text, mode: prompt.mode });
+			}
+		}
+		if (transferred.length > 0) {
+			this._deferredCompactionEntries = [...transferred, ...this._deferredCompactionEntries];
+		}
+	}
+
+	/**
+	 * Admit deferred entries FIFO until the queue is empty or compaction becomes active again
+	 * (e.g. the admitted prompt triggered pre-prompt auto compaction — remaining entries wait
+	 * for that compaction's terminal dispatch). Each entry is admitted at most once; a
+	 * deterministic pre-admission failure is reported once and never retried.
+	 */
+	private async _drainDeferredCompactionEntries(): Promise<void> {
+		if (this._drainingDeferredCompactionEntries) return;
+		this._drainingDeferredCompactionEntries = true;
+		try {
+			while (this._deferredCompactionEntries.length > 0) {
+				if (this._isCompactionInProgress()) break;
+				const entry = this._deferredCompactionEntries[0];
+				entry.state = "admitting";
+				try {
+					await this._admitDeferredCompactionEntry(entry);
+					entry.state = "admitted";
+				} catch (error) {
+					entry.state = "failed";
+					const message = error instanceof Error ? error.message : String(error);
+					this._emit({
+						type: "compaction_queue_error",
+						error: `Failed to deliver a message queued during compaction: ${message}`,
+					});
+				}
+				const index = this._deferredCompactionEntries.indexOf(entry);
+				if (index !== -1) this._deferredCompactionEntries.splice(index, 1);
+			}
+		} finally {
+			this._drainingDeferredCompactionEntries = false;
+			this._resolveIdleWaitIfIdle();
+		}
+	}
+
+	private async _admitDeferredCompactionEntry(entry: DeferredCompactionEntry): Promise<void> {
+		if (entry.kind === "custom") {
+			await this._admitCustomMessage(
+				entry.message,
+				{ triggerTurn: entry.triggerTurn, deliverAs: entry.deliverAs },
+				"ack-start",
+			);
+			return;
+		}
+		if (entry.kind === "tui") {
+			// TUI prompts keep the mode they were submitted with (Enter vs Alt+Enter) and
+			// re-enter the same template expansion + input-hook path as a fresh submission.
+			await this._promptWithRunMode(
+				entry.text,
+				{ expandPromptTemplates: true, streamingBehavior: entry.mode, images: undefined, source: "interactive" },
+				"ack-start",
+			);
+			return;
+		}
+		// A deferred user message without an explicit mode becomes follow-up work when a run
+		// survived compaction; when idle it starts a normal new turn.
+		const deliverAs = entry.deliverAs ?? (this.isStreaming ? "followUp" : undefined);
+		await this._promptWithRunMode(
+			entry.text,
+			{
+				expandPromptTemplates: entry.expandPromptTemplates,
+				streamingBehavior: deliverAs,
+				images: entry.images,
+				source: entry.source,
+			},
+			"ack-start",
+		);
+	}
+
+	// =========================================================================
 	// Compaction
 	// =========================================================================
 
@@ -3437,6 +3736,50 @@ export class AgentSession {
 	private _clearManualCompactionState(): void {
 		this._compactionAbortController = undefined;
 		this._resolveIdleWaitIfIdle();
+	}
+
+	/**
+	 * Manual compaction terminal sequence: emit `compaction_end` (+ failure event) under the
+	 * terminal-dispatch barrier, take UI-held prompts, then drain the deferred queue against
+	 * the surviving projection. Idle state is exposed before listeners run, as before.
+	 */
+	private async _settleManualCompaction(outcome: {
+		result?: CompactionResult;
+		aborted: boolean;
+		errorMessage?: string;
+		fromExtension?: boolean;
+	}): Promise<void> {
+		this._compactionTerminalBarrierDepth++;
+		try {
+			try {
+				// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
+				this._clearManualCompactionState();
+				this._emit({
+					type: "compaction_end",
+					reason: "manual",
+					result: outcome.result,
+					aborted: outcome.aborted,
+					willRetry: false,
+					errorMessage: outcome.errorMessage,
+				});
+				if (outcome.aborted || outcome.errorMessage !== undefined) {
+					await this._emitSessionCompactFailed({
+						reason: "manual",
+						errorMessage: outcome.errorMessage,
+						aborted: outcome.aborted,
+						willRetry: false,
+						fromExtension: outcome.fromExtension ?? false,
+					});
+				}
+			} finally {
+				// Listeners throwing synchronously must not skip the handoff/drain: the queue
+				// would stay occupied and wedge idle accounting past the terminal event.
+				await this._dispatchDeferredCompactionTerminal();
+			}
+		} finally {
+			this._compactionTerminalBarrierDepth--;
+			this._resolveIdleWaitIfIdle();
+		}
 	}
 
 	/**
@@ -3567,35 +3910,13 @@ export class AgentSession {
 				details,
 			};
 			// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
-			this._clearManualCompactionState();
-			this._emit({
-				type: "compaction_end",
-				reason: "manual",
-				result: compactionResult,
-				aborted: false,
-				willRetry: false,
-			});
+			await this._settleManualCompaction({ result: compactionResult, aborted: false });
 			return compactionResult;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
 			const aborted = this._compactionAbortController.signal.aborted || cancelledByExtension;
 			const errorMessage = aborted ? undefined : `Compaction failed: ${message}`;
-			this._clearManualCompactionState();
-			this._emit({
-				type: "compaction_end",
-				reason: "manual",
-				result: undefined,
-				aborted,
-				willRetry: false,
-				errorMessage,
-			});
-			await this._emitSessionCompactFailed({
-				reason: "manual",
-				errorMessage,
-				aborted,
-				willRetry: false,
-				fromExtension,
-			});
+			await this._settleManualCompaction({ aborted, errorMessage, fromExtension });
 			throw error;
 		} finally {
 			this._clearManualCompactionState();
@@ -3710,21 +4031,28 @@ export class AgentSession {
 				const errorMessage = contextOverflow
 					? "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."
 					: "Truncated response recovery failed after one compact-and-retry attempt.";
-				this._emit({
-					type: "compaction_end",
-					reason: "overflow",
-					result: undefined,
-					aborted: false,
-					willRetry: false,
-					errorMessage,
-				});
-				await this._emitSessionCompactFailed({
-					reason: "overflow",
-					errorMessage,
-					aborted: false,
-					willRetry: false,
-					fromExtension: false,
-				});
+				this._compactionTerminalBarrierDepth++;
+				try {
+					this._emit({
+						type: "compaction_end",
+						reason: "overflow",
+						result: undefined,
+						aborted: false,
+						willRetry: false,
+						errorMessage,
+					});
+					await this._emitSessionCompactFailed({
+						reason: "overflow",
+						errorMessage,
+						aborted: false,
+						willRetry: false,
+						fromExtension: false,
+					});
+					await this._dispatchDeferredCompactionTerminal();
+				} finally {
+					this._compactionTerminalBarrierDepth--;
+					this._resolveIdleWaitIfIdle();
+				}
 				return false;
 			}
 
@@ -3928,6 +4256,17 @@ export class AgentSession {
 		} finally {
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
+			}
+			// Terminal dispatch runs after this compaction's controller clears so the drain does
+			// not see compaction as active. compaction_end listeners already ran above; queued
+			// work is admitted into the surviving run before its retry/continue decision.
+			if (started) {
+				this._compactionTerminalBarrierDepth++;
+				try {
+					await this._dispatchDeferredCompactionTerminal();
+				} finally {
+					this._compactionTerminalBarrierDepth--;
+				}
 			}
 			this._resolveIdleWaitIfIdle();
 		}
@@ -4245,6 +4584,8 @@ export class AgentSession {
 			follow_up: this._followUpMessages.length,
 			next_turn: this._pendingNextTurnMessages.length,
 			custom: this._pendingCustomMessages.length,
+			deferred_compaction: this._deferredCompactionEntries.length,
+			compaction_terminal_barrier: this._compactionTerminalBarrierDepth > 0,
 			bash: this._pendingBashMessages.length,
 			deferred_settled: this._deferredSettledActions.length,
 			agent_queue: this.agent.hasQueuedMessages(),
@@ -5440,7 +5781,8 @@ export class AgentSession {
 					}
 					void this.abort();
 				},
-				hasPendingMessages: () => this.pendingMessageCount > 0,
+				hasPendingMessages: () =>
+					this.pendingMessageCount > 0 || this.hasDeferredCompactionTriggerWork || this.agent.hasQueuedMessages(),
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},

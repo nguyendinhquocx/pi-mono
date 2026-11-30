@@ -69,6 +69,7 @@ import {
 import {
 	type AgentSession,
 	type AgentSessionEvent,
+	type CompactionQueueParticipant,
 	parseSkillBlock,
 	SessionOpenWriterConflictError,
 } from "../../core/agent-session.ts";
@@ -588,6 +589,15 @@ export class InteractiveMode {
 
 	// Messages queued while compaction is running
 	private compactionQueuedMessages: CompactionQueuedMessage[] = [];
+	/** Session instance the compaction queue participant is currently registered on. */
+	private compactionQueueParticipantSession: AgentSession | undefined;
+	/**
+	 * Hands the local compaction queue to the session at terminal compaction events; the
+	 * session then admits TUI prompts before extension-originated deferred messages.
+	 */
+	private readonly compactionQueueParticipant: CompactionQueueParticipant = {
+		transferQueuedPrompts: () => this.transferQueuedPrompts(),
+	};
 
 	// Shutdown state
 	private shutdownRequested = false;
@@ -2328,6 +2338,7 @@ export class InteractiveMode {
 		}
 
 		await this.bindCurrentSessionExtensions();
+		this.registerCompactionQueueParticipant();
 
 		if (this.session !== session) {
 			return;
@@ -4025,7 +4036,14 @@ export class InteractiveMode {
 						this.chatContainer.addChild(new ThemedText(() => theme.fg("error", errorMessage), 1, 0));
 					}
 				}
-				void this.flushCompactionQueue({ willRetry: event.willRetry });
+				// Queued TUI prompts were handed to the session by its terminal compaction dispatch
+				// (see the compaction queue participant); the session admits them after the events.
+				this.ui.requestRender();
+				break;
+			}
+
+			case "compaction_queue_error": {
+				this.showError(event.error);
 				this.ui.requestRender();
 				break;
 			}
@@ -5124,6 +5142,40 @@ export class InteractiveMode {
 		this.editor.setText("");
 		this.updatePendingMessagesDisplay();
 		this.showStatus(liCopy().status.queuedAfterCompaction);
+	}
+
+	/**
+	 * Hand queued TUI prompts to the session at a terminal compaction event. The transfer is
+	 * synchronous: returning the items transfers ownership and acknowledges the handoff. The
+	 * session admits them afterwards — this must never wait for prompt admission or an LLM run.
+	 */
+	private transferQueuedPrompts(): { text: string; mode: "steer" | "followUp" }[] {
+		const items = [...this.compactionQueuedMessages];
+		if (items.length === 0) return items;
+		this.compactionQueuedMessages = [];
+		// Ownership already moved above; a display refresh failure must not turn this into a
+		// failed transfer (the session would skip items the local queue no longer holds).
+		try {
+			this.updatePendingMessagesDisplay();
+		} catch {
+			// Keep the transfer atomic.
+		}
+		return items;
+	}
+
+	/** Keep the compaction queue participant registered on the currently bound session. */
+	private registerCompactionQueueParticipant(): void {
+		const session = this.session;
+		if (this.compactionQueueParticipantSession === session) return;
+		this.unregisterCompactionQueueParticipant();
+		session.registerCompactionQueueParticipant(this.compactionQueueParticipant);
+		this.compactionQueueParticipantSession = session;
+	}
+
+	/** Detach the compaction queue participant from the session it is registered on. */
+	private unregisterCompactionQueueParticipant(): void {
+		this.compactionQueueParticipantSession?.unregisterCompactionQueueParticipant(this.compactionQueueParticipant);
+		this.compactionQueueParticipantSession = undefined;
 	}
 
 	private isExtensionCommand(text: string): boolean {
@@ -7598,6 +7650,8 @@ export class InteractiveMode {
 	}
 
 	stop(fullscreenExitOutput = this.settingsManager.getFullscreenExitOutput()): void {
+		// Detach before teardown so the session cannot hand prompts to a stopping TUI.
+		this.unregisterCompactionQueueParticipant();
 		void this.closeOwnerBridge();
 		this.disposeActiveSelector();
 		if (this.settingsManager.getShowTerminalProgress()) {

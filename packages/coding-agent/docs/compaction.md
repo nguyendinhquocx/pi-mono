@@ -97,6 +97,16 @@ persist final assistant response
 
 If recovery compaction fails or is cancelled, Pi keeps the omission edits, appends no compaction, and schedules no internal retry. Existing queued work remains governed by ordinary steering and follow-up rules. `agent_before_settle` sees the repaired projection after recovery processing. Raw transcript history, exports, billing totals, and history-search extensions can still inspect the omitted attempt.
 
+### Queued Messages During Compaction
+
+While compaction is active — manual, automatic, or overflow recovery — and while its terminal `compaction_end` events are being dispatched, messages cannot start competing work:
+
+- **UI prompts** submitted from the interactive editor are held in the TUI compaction queue (still visible and editable). At a terminal compaction event the session takes the whole TUI batch first via a synchronous handoff; the handoff is acknowledged when ownership transfers, never after prompt admission or an LLM response.
+- **Extension messages** (`pi.sendMessage()` / `pi.sendUserMessage()`, including worker/peer results) are held in an in-memory per-session queue instead of failing or racing a second run. Extension items keep FIFO order behind the TUI batch and keep their delivery semantics: explicit `steer`/`followUp` modes are preserved, a message without a mode becomes follow-up work if a run survived compaction or starts a normal turn when idle, `triggerTurn: false` entries append without a run, and `nextTurn` keeps its next-run semantics.
+- After terminal success, cancellation (Esc), or provider failure, held messages are admitted at most once against the surviving projection — the compacted context on success, the un-compacted branch on cancel/failure (including any overflow-recovery context edits). A deterministic pre-admission failure (missing auth/model) is reported once via a `compaction_queue_error` session event and never retried; once admitted, provider failures never replay the message.
+
+This queue is process-local and in-memory, like the TUI compaction queue itself: if the process exits before terminal compaction handling completes, held messages are not delivered. Delivery is at-most-once admission, not durable or exactly-once completion.
+
 ### Split user-message spans
 
 A user-message span starts with a user message and includes all turns until the next user message. Normally, compaction cuts at user-message boundaries.
