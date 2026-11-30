@@ -1102,6 +1102,11 @@ describe("AgentSession deferred compaction message queue", () => {
 		const compaction = createGate();
 		session.agent.streamFunction = makeStreamFunction([{ gate: compaction.gate, text: "compacted summary" }]);
 
+		// A throwing observer must not prevent the following (interactive UI) listener from
+		// receiving the original admission error.
+		const unsubscribeThrowingListener = session.subscribe((event) => {
+			if (event.type === "compaction_queue_error") throw new Error("queue error observer failed");
+		});
 		const events: AgentSessionEvent[] = [];
 		session.subscribe((event) => events.push(event));
 		const inputHook = vi
@@ -1128,5 +1133,6 @@ describe("AgentSession deferred compaction message queue", () => {
 		).toBe(false);
 		expect(session.deferredCompactionEntryCount).toBe(0);
 		expect(session.isIdle).toBe(true);
+		unsubscribeThrowingListener();
 	});
 });

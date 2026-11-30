@@ -3691,10 +3691,15 @@ export class AgentSession {
 	 * drain loop or the transfer iteration — the failure is also reported via the runner.
 	 */
 	private _reportCompactionQueueError(error: string): void {
-		try {
-			this._emit({ type: "compaction_queue_error", error });
-		} catch (listenerError) {
-			this._reportCompactionObserverError("compaction_queue_error_listener", listenerError);
+		const event: AgentSessionEvent = { type: "compaction_queue_error", error };
+		// An earlier listener may fail, but every listener (including the interactive TUI)
+		// must still receive the original admission error before the queue entry is removed.
+		for (const listener of this._eventListeners) {
+			try {
+				listener(event);
+			} catch (listenerError) {
+				this._reportCompactionObserverError("compaction_queue_error_listener", listenerError);
+			}
 		}
 	}
 
