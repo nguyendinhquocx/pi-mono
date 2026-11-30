@@ -469,4 +469,57 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		expect(events.some((event) => event.type === "compaction_queue_error")).toBe(false);
 		expect(session.isIdle).toBe(true);
 	});
+
+	it("inserts mixed TUI and extension work per queue with the TUI batch admitted first", async () => {
+		seedCompactableTranscript();
+		const mainGate = createGate();
+		const compactionGate = createGate();
+		session.agent.streamFunction = makeStreamFunction([
+			{ gate: mainGate.gate, text: "first answer" },
+			{ gate: compactionGate.gate, text: "compacted summary" },
+		]);
+
+		const tui = createTuiHolder([{ text: "tui followUp item", mode: "followUp" }]);
+		session.registerCompactionQueueParticipant(tui.participant);
+
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+
+		const runPromise = session.prompt("start work");
+		await waitFor(() => session.isStreaming, "run active");
+
+		const runAutoCompaction = (
+			session as unknown as {
+				_runAutoCompaction: (reason: "overflow" | "threshold", willRetry: boolean) => Promise<boolean>;
+			}
+		)._runAutoCompaction.bind(session);
+		const autoPromise = runAutoCompaction("threshold", true);
+		await waitFor(() => session.isCompacting, "compaction active");
+
+		await session.sendUserMessage("ext steer result", { deliverAs: "steer" });
+		await session.sendUserMessage("ext followUp result", { deliverAs: "followUp" });
+
+		compactionGate.release();
+		await autoPromise;
+
+		// Admission order is TUI-first inside each Agent queue; cross-queue processing
+		// order follows the Agent's existing steering-before-followUp semantics.
+		expect(session.getFollowUpMessages()).toEqual(["tui followUp item", "ext followUp result"]);
+		expect(session.getSteeringMessages()).toEqual(["ext steer result"]);
+
+		mainGate.release();
+		await runPromise;
+		await session.waitForIdle();
+
+		// Each item was delivered exactly once inside the single surviving run.
+		const agentEnd = events.find((event) => event.type === "agent_end") as
+			| { messages: Array<{ role: string; content: unknown }> }
+			| undefined;
+		if (!agentEnd) throw new Error("agent_end event missing");
+		const flattened = JSON.stringify(agentEnd.messages);
+		expect(flattened.match(/tui followUp item/g)?.length).toBe(1);
+		expect(flattened.match(/ext steer result/g)?.length).toBe(1);
+		expect(flattened.match(/ext followUp result/g)?.length).toBe(1);
+		expect(session.isIdle).toBe(true);
+	});
 });

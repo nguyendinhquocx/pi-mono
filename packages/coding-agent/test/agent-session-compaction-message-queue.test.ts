@@ -860,8 +860,10 @@ describe("AgentSession deferred compaction message queue", () => {
 
 		compaction.release();
 		expect(await autoPromise).toBe(true);
-		// Drain admitted both into the surviving run (ack-start, not a second run).
+		// Drain admitted both into the surviving run (ack-start, not a second run) and the
+		// run-loop continuation decision must see them in the Agent queue.
 		expect(session.deferredCompactionEntryCount).toBe(0);
+		expect(session.agent.hasQueuedMessages()).toBe(true);
 		expect(session.isStreaming).toBe(true);
 
 		mainGate.release();
@@ -872,5 +874,213 @@ describe("AgentSession deferred compaction message queue", () => {
 		expect(branch.filter((entry) => JSON.stringify(entry).includes("late worker result"))).toHaveLength(1);
 		expect(branch.filter((entry) => JSON.stringify(entry).includes("late worker note"))).toHaveLength(1);
 		expect(session.isIdle).toBe(true);
+	});
+
+	it("surfaces the original error when a manual terminal listener throws and still drains the queue", async () => {
+		seedCompactableTranscript();
+		const compaction = createGate();
+		session.agent.streamFunction = makeStreamFunction([{ gate: compaction.gate, text: "compacted summary" }]);
+
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type === "compaction_end") throw new Error("listener boom");
+		});
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+
+		const compactPromise = session.compact();
+		await waitForEvent(events, "compaction_start");
+		await session.sendUserMessage("queued before listener boom");
+
+		compaction.release();
+		// The listener error surfaces — not a TypeError from the cleared controller.
+		await expect(compactPromise).rejects.toThrow(/listener boom/);
+		// The inner-finally dispatch still admitted the queued message exactly once.
+		await session.waitForIdle();
+		expect(
+			sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes("queued before listener boom")),
+		).toHaveLength(1);
+		expect(session.isIdle).toBe(true);
+		unsubscribe();
+	});
+
+	it("drains the queue when an auto terminal listener throws", async () => {
+		seedCompactableTranscript();
+		const compaction = createGate();
+		session.agent.streamFunction = makeStreamFunction([{ gate: compaction.gate, text: "compacted summary" }]);
+
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type === "compaction_end") throw new Error("auto listener boom");
+		});
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+
+		const runAutoCompaction = (
+			session as unknown as {
+				_runAutoCompaction: (reason: "overflow" | "threshold", willRetry: boolean) => Promise<boolean>;
+			}
+		)._runAutoCompaction.bind(session);
+		const autoPromise = runAutoCompaction("threshold", false);
+		await waitFor(() => session.isCompacting, "compaction active");
+		await session.sendUserMessage("queued during listener boom");
+
+		compaction.release();
+		// The listener throw converts the compaction to a failure outcome, but the terminal
+		// dispatch must still admit the queued message.
+		expect(await autoPromise).toBe(false);
+		await session.waitForIdle();
+		expect(
+			sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes("queued during listener boom")),
+		).toHaveLength(1);
+		expect(session.isIdle).toBe(true);
+		unsubscribe();
+	});
+
+	it("counts omitted-triggerTurn custom messages as trigger work and admits them once", async () => {
+		seedCompactableTranscript();
+		const mainGate = createGate();
+		const compaction = createGate();
+		session.agent.streamFunction = makeStreamFunction([
+			{ gate: mainGate.gate, text: "first answer" },
+			{ gate: compaction.gate, text: "compacted summary" },
+		]);
+
+		const runPromise = session.prompt("start work");
+		await waitFor(() => session.isStreaming, "run active");
+
+		const runAutoCompaction = (
+			session as unknown as {
+				_runAutoCompaction: (reason: "overflow" | "threshold", willRetry: boolean) => Promise<boolean>;
+			}
+		)._runAutoCompaction.bind(session);
+		const autoPromise = runAutoCompaction("threshold", true);
+		await waitFor(() => session.isCompacting, "compaction active");
+
+		// Omitted triggerTurn while the admission will resolve to steering inside the
+		// surviving run: the accounting must report pending trigger work.
+		await session.sendCustomMessage({
+			customType: "omitted-trigger",
+			content: [{ type: "text", text: "omitted trigger result" }],
+			display: true,
+		});
+		expect(session.deferredCompactionEntryCount).toBe(1);
+		expect(session.hasDeferredCompactionTriggerWork).toBe(true);
+
+		compaction.release();
+		await autoPromise;
+		expect(session.deferredCompactionEntryCount).toBe(0);
+		expect(session.agent.hasQueuedMessages()).toBe(true);
+
+		mainGate.release();
+		await runPromise;
+		await session.waitForIdle();
+
+		expect(
+			sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes("omitted trigger result")),
+		).toHaveLength(1);
+		expect(session.isIdle).toBe(true);
+	});
+
+	it("admits prompts deferred during the terminal drain window TUI-first without racing", async () => {
+		seedCompactableTranscript();
+		const compaction = createGate();
+		session.agent.streamFunction = makeStreamFunction([{ gate: compaction.gate, text: "compacted summary" }]);
+
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+
+		const compactPromise = session.compact();
+		await waitForEvent(events, "compaction_start");
+		await session.sendUserMessage("queued before terminal");
+
+		// Simulate a UI submission inside the drain window: compaction already cleared, the
+		// barrier still active. deferUserPrompt is what the TUI calls there now.
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type === "compaction_end") {
+				expect(session.isCompacting).toBe(false);
+				expect(session.isCompactionQueueActive).toBe(true);
+				session.deferUserPrompt("submitted during drain window", "steer");
+			}
+		});
+
+		compaction.release();
+		await compactPromise;
+		await session.waitForIdle();
+
+		// Both items were admitted exactly once, drain item before the drain-window prompt.
+		const branch = sessionManager.getBranch();
+		const beforeIndex = branch.findIndex((entry) => JSON.stringify(entry).includes("queued before terminal"));
+		const duringIndex = branch.findIndex((entry) => JSON.stringify(entry).includes("submitted during drain window"));
+		expect(beforeIndex).toBeGreaterThan(-1);
+		expect(duringIndex).toBeGreaterThan(beforeIndex);
+		expect(branch.filter((entry) => JSON.stringify(entry).includes("submitted during drain window"))).toHaveLength(1);
+		expect(session.isCompactionQueueActive).toBe(false);
+		expect(session.isIdle).toBe(true);
+		unsubscribe();
+	});
+
+	it("drains remaining entries at the next terminal dispatch when compaction re-activates", async () => {
+		seedCompactableTranscript();
+		const firstCompaction = createGate();
+		const secondCompaction = createGate();
+		session.agent.streamFunction = makeStreamFunction([
+			{ gate: firstCompaction.gate, text: "first summary" },
+			{ gate: secondCompaction.gate, text: "second summary" },
+		]);
+
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+
+		const runAutoCompaction = (
+			session as unknown as {
+				_runAutoCompaction: (reason: "overflow" | "threshold", willRetry: boolean) => Promise<boolean>;
+			}
+		)._runAutoCompaction.bind(session);
+
+		// Simulate the admitted-prompt path triggering a pre-prompt auto compaction: the
+		// first terminal listener starts a new compaction before the drain runs. A fresh
+		// tail message keeps the session compactable (a trailing compaction entry would
+		// refuse compact()).
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type === "compaction_end" && event.reason === "manual" && event.result) {
+				sessionManager.appendMessage({
+					role: "user",
+					content: [{ type: "text", text: "fresh tail for second compaction" }],
+					timestamp: Date.now(),
+				});
+				void runAutoCompaction("threshold", false);
+			}
+		});
+
+		const firstPromise = session.compact();
+		await waitForEvent(events, "compaction_start");
+		await session.sendUserMessage("first queued item");
+		await session.sendUserMessage("second queued item");
+
+		firstCompaction.release();
+		await firstPromise;
+
+		// The manual terminal dispatch broke on the re-activated compaction (gate B still
+		// holds it open); both entries stay queued until the second compaction's terminal
+		// dispatch drains them.
+		expect(session.isCompacting).toBe(true);
+		expect(
+			sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes("first queued item")),
+		).toHaveLength(0);
+
+		secondCompaction.release();
+		await waitForEvent(events, "compaction_start");
+		await waitFor(
+			() => events.some((event) => event.type === "compaction_end" && event.reason === "threshold"),
+			"threshold terminal",
+		);
+		await session.waitForIdle();
+
+		const branch = sessionManager.getBranch();
+		expect(branch.filter((entry) => JSON.stringify(entry).includes("first queued item"))).toHaveLength(1);
+		expect(branch.filter((entry) => JSON.stringify(entry).includes("second queued item"))).toHaveLength(1);
+		expect(branch.filter((entry) => entry.type === "compaction")).toHaveLength(2);
+		expect(session.deferredCompactionEntryCount).toBe(0);
+		expect(session.isIdle).toBe(true);
+		unsubscribe();
 	});
 });

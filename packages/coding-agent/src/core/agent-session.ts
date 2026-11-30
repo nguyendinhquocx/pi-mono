@@ -3546,7 +3546,27 @@ export class AgentSession {
 
 	/** Whether the deferred queue holds a message that will start or continue a turn. */
 	get hasDeferredCompactionTriggerWork(): boolean {
-		return this._deferredCompactionEntries.some((entry) => entry.kind !== "custom" || entry.triggerTurn === true);
+		// Custom entries with omitted triggerTurn resolve to steering/followUp work when the
+		// admission happens inside a surviving run, so only explicit false is non-trigger.
+		return this._deferredCompactionEntries.some((entry) => entry.kind !== "custom" || entry.triggerTurn !== false);
+	}
+
+	/**
+	 * Whether the compaction queue machinery is active: compaction itself, its terminal
+	 * dispatch barrier, or the drain. UI submission paths should defer while this is true
+	 * even after isCompacting has cleared, so submissions cannot race the drain.
+	 */
+	get isCompactionQueueActive(): boolean {
+		return this._shouldDeferDuringCompaction() || this._drainingDeferredCompactionEntries;
+	}
+
+	/**
+	 * Hold a UI prompt in the deferred queue during the terminal-drain window (after
+	 * isCompacting has cleared but while the barrier/drain is still active). The ongoing
+	 * or next terminal drain admits it TUI-first, exactly like the participant handoff.
+	 */
+	deferUserPrompt(text: string, mode: "steer" | "followUp"): void {
+		this._enqueueDeferredCompactionEntry({ kind: "tui", state: "queued", text, mode });
 	}
 
 	/** Whether manual/automatic compaction is running (branch summarization excluded). */
@@ -3611,6 +3631,22 @@ export class AgentSession {
 	 * The synchronous transfer acknowledges the handoff; a transfer error retains the
 	 * participant's local queue, reports once, and never blocks the barrier.
 	 */
+	/**
+	 * Report a compaction-queue failure once. A throwing session listener must not break the
+	 * drain loop or the transfer iteration — the failure is also reported via the runner.
+	 */
+	private _reportCompactionQueueError(error: string): void {
+		try {
+			this._emit({ type: "compaction_queue_error", error });
+		} catch (listenerError) {
+			this._extensionRunner.emitError({
+				extensionPath: "<compaction-terminal>",
+				event: "compaction_queue_error_listener",
+				error: listenerError instanceof Error ? listenerError.message : String(listenerError),
+			});
+		}
+	}
+
 	private _transferCompactionParticipantQueues(): void {
 		if (this._compactionQueueParticipants.size === 0) return;
 		const transferred: DeferredCompactionEntry[] = [];
@@ -3620,10 +3656,7 @@ export class AgentSession {
 				prompts = participant.transferQueuedPrompts();
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
-				this._emit({
-					type: "compaction_queue_error",
-					error: `Failed to hand off prompts queued during compaction: ${message}`,
-				});
+				this._reportCompactionQueueError(`Failed to hand off prompts queued during compaction: ${message}`);
 				continue;
 			}
 			for (const prompt of prompts) {
@@ -3655,10 +3688,7 @@ export class AgentSession {
 				} catch (error) {
 					entry.state = "failed";
 					const message = error instanceof Error ? error.message : String(error);
-					this._emit({
-						type: "compaction_queue_error",
-						error: `Failed to deliver a message queued during compaction: ${message}`,
-					});
+					this._reportCompactionQueueError(`Failed to deliver a message queued during compaction: ${message}`);
 				}
 				const index = this._deferredCompactionEntries.indexOf(entry);
 				if (index !== -1) this._deferredCompactionEntries.splice(index, 1);
@@ -3736,6 +3766,34 @@ export class AgentSession {
 	private _clearManualCompactionState(): void {
 		this._compactionAbortController = undefined;
 		this._resolveIdleWaitIfIdle();
+	}
+
+	/**
+	 * Emit terminal compaction events under the terminal-dispatch barrier and always run the
+	 * queue handoff/drain afterwards. Terminal listener exceptions are swallowed (reported via
+	 * the runner) so they neither skip the drain nor destabilize the run loop; the failure
+	 * outcome already emitted stands.
+	 */
+	private async _settleAutoCompactionTerminal(events: () => Promise<void>): Promise<void> {
+		this._compactionTerminalBarrierDepth++;
+		try {
+			try {
+				await events();
+			} catch (error) {
+				this._extensionRunner.emitError({
+					extensionPath: "<compaction-terminal>",
+					event: "compaction_terminal_listener",
+					error: error instanceof Error ? error.message : String(error),
+				});
+			} finally {
+				// Listener exceptions must not skip the handoff/drain: the queue would stay
+				// occupied and wedge idle accounting past the terminal event.
+				await this._dispatchDeferredCompactionTerminal();
+			}
+		} finally {
+			this._compactionTerminalBarrierDepth--;
+			this._resolveIdleWaitIfIdle();
+		}
 	}
 
 	/**
@@ -3914,7 +3972,9 @@ export class AgentSession {
 			return compactionResult;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			const aborted = this._compactionAbortController.signal.aborted || cancelledByExtension;
+			// The terminal settle clears the controller before listeners run; a listener throwing
+			// synchronously must surface as the original compaction error, not as a TypeError.
+			const aborted = this._compactionAbortController?.signal.aborted === true || cancelledByExtension;
 			const errorMessage = aborted ? undefined : `Compaction failed: ${message}`;
 			await this._settleManualCompaction({ aborted, errorMessage, fromExtension });
 			throw error;
@@ -4031,8 +4091,7 @@ export class AgentSession {
 				const errorMessage = contextOverflow
 					? "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."
 					: "Truncated response recovery failed after one compact-and-retry attempt.";
-				this._compactionTerminalBarrierDepth++;
-				try {
+				await this._settleAutoCompactionTerminal(async () => {
 					this._emit({
 						type: "compaction_end",
 						reason: "overflow",
@@ -4048,11 +4107,7 @@ export class AgentSession {
 						willRetry: false,
 						fromExtension: false,
 					});
-					await this._dispatchDeferredCompactionTerminal();
-				} finally {
-					this._compactionTerminalBarrierDepth--;
-					this._resolveIdleWaitIfIdle();
-				}
+				});
 				return false;
 			}
 
@@ -4119,6 +4174,7 @@ export class AgentSession {
 		let started = false;
 		let fromExtension = false;
 		let cancelledByExtension = false;
+		let continuation = false;
 
 		try {
 			if (!model) {
@@ -4222,11 +4278,10 @@ export class AgentSession {
 			};
 			this._emit({ type: "compaction_end", reason, result, aborted: false, willRetry });
 
-			if (willRetry) return true;
-
-			// Auto-compaction can complete while follow-up/steering/custom messages are waiting.
-			// Continue once so queued messages are delivered.
-			return this.agent.hasQueuedMessages();
+			// willRetry continues the interrupted turn; otherwise the queued-message decision
+			// is finalized after the terminal drain below (the drain can still queue deferred
+			// work into the surviving run, and that decision must see it).
+			continuation = willRetry;
 		} catch (error) {
 			const message = error instanceof Error ? error.message : "compaction failed";
 			const aborted = abortController?.signal.aborted === true || cancelledByExtension;
@@ -4236,23 +4291,25 @@ export class AgentSession {
 					: reason === "overflow"
 						? `Context overflow recovery failed: ${message}`
 						: `Auto-compaction failed: ${message}`;
-				this._emit({
-					type: "compaction_end",
-					reason,
-					result: undefined,
-					aborted,
-					willRetry: false,
-					errorMessage,
-				});
-				await this._emitSessionCompactFailed({
-					reason,
-					errorMessage,
-					aborted,
-					willRetry: false,
-					fromExtension,
+				await this._settleAutoCompactionTerminal(async () => {
+					this._emit({
+						type: "compaction_end",
+						reason,
+						result: undefined,
+						aborted,
+						willRetry: false,
+						errorMessage,
+					});
+					await this._emitSessionCompactFailed({
+						reason,
+						errorMessage,
+						aborted,
+						willRetry: false,
+						fromExtension,
+					});
 				});
 			}
-			return false;
+			continuation = false;
 		} finally {
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
@@ -4270,6 +4327,12 @@ export class AgentSession {
 			}
 			this._resolveIdleWaitIfIdle();
 		}
+		// Re-check after the drain: deferred work admitted above may now sit in the Agent
+		// queue, and the run loop must continue once to deliver it.
+		if (!continuation && started) {
+			continuation = this.agent.hasQueuedMessages();
+		}
+		return continuation;
 	}
 
 	/**

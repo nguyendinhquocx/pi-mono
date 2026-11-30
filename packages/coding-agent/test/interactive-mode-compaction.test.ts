@@ -303,6 +303,61 @@ describe("InteractiveMode compaction events", () => {
 				"Failed to deliver a message queued during compaction: no api key",
 			);
 		});
+
+		test("handleCompactionQueuedSubmission routes by compaction state", async () => {
+			const handleCompactionQueuedSubmission = Reflect.get(
+				InteractiveMode.prototype,
+				"handleCompactionQueuedSubmission",
+			) as (this: Record<string, any>, text: string, mode: "steer" | "followUp") => Promise<boolean>;
+
+			// Inactive: submission falls through to the normal path.
+			const inactive = {
+				session: { isCompacting: false, isCompactionQueueActive: false, prompt: vi.fn() },
+			};
+			expect(await handleCompactionQueuedSubmission.call(inactive, "text", "steer")).toBe(false);
+			expect(inactive.session.prompt).not.toHaveBeenCalled();
+
+			// During compaction: local TUI queue keeps the prompt (visible/editable).
+			const duringCompaction = {
+				session: { isCompacting: true, isCompactionQueueActive: true, prompt: vi.fn() },
+				isExtensionCommand: vi.fn().mockReturnValue(false),
+				editor: { addToHistory: vi.fn(), setText: vi.fn() },
+				queueCompactionMessage: vi.fn(),
+			};
+			expect(await handleCompactionQueuedSubmission.call(duringCompaction, "text", "steer")).toBe(true);
+			expect(duringCompaction.queueCompactionMessage).toHaveBeenCalledWith("text", "steer");
+
+			// Terminal drain window (compacting cleared, queue still active): defer into the
+			// session queue so the drain admits it without racing admission.
+			const duringDrain = {
+				session: {
+					isCompacting: false,
+					isCompactionQueueActive: true,
+					deferUserPrompt: vi.fn(),
+					prompt: vi.fn(),
+				},
+				isExtensionCommand: vi.fn().mockReturnValue(false),
+				editor: { addToHistory: vi.fn(), setText: vi.fn() },
+				showStatus: vi.fn(),
+				ui: { requestRender: vi.fn() },
+			};
+			expect(await handleCompactionQueuedSubmission.call(duringDrain, "text", "followUp")).toBe(true);
+			expect(duringDrain.session.deferUserPrompt).toHaveBeenCalledWith("text", "followUp");
+			expect(duringDrain.session.prompt).not.toHaveBeenCalled();
+
+			// Extension commands still execute immediately in both windows.
+			const command = {
+				session: {
+					isCompacting: true,
+					isCompactionQueueActive: true,
+					prompt: vi.fn().mockResolvedValue(undefined),
+				},
+				isExtensionCommand: vi.fn().mockReturnValue(true),
+				editor: { addToHistory: vi.fn(), setText: vi.fn() },
+			};
+			expect(await handleCompactionQueuedSubmission.call(command, "/cmd", "steer")).toBe(true);
+			expect(command.session.prompt).toHaveBeenCalledWith("/cmd");
+		});
 	});
 
 	// Regression test for #9340.

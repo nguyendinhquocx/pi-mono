@@ -3641,15 +3641,9 @@ export class InteractiveMode {
 				}
 			}
 
-			// Queue input during compaction (extension commands execute immediately)
-			if (this.session.isCompacting) {
-				if (this.isExtensionCommand(text)) {
-					this.editor.addToHistory?.(text);
-					this.editor.setText("");
-					await this.session.prompt(text);
-				} else {
-					this.queueCompactionMessage(text, "steer");
-				}
+			// Queue input during compaction and the terminal-drain window (extension commands
+			// execute immediately; drain-window prompts defer straight into the session queue).
+			if (await this.handleCompactionQueuedSubmission(text, "steer")) {
 				return;
 			}
 
@@ -4843,15 +4837,9 @@ export class InteractiveMode {
 		const text = (this.editor.getExpandedText?.() ?? this.editor.getText()).trim();
 		if (!text) return;
 
-		// Queue input during compaction (extension commands execute immediately)
-		if (this.session.isCompacting) {
-			if (this.isExtensionCommand(text)) {
-				this.editor.addToHistory?.(text);
-				this.editor.setText("");
-				await this.session.prompt(text);
-			} else {
-				this.queueCompactionMessage(text, "followUp");
-			}
+		// Queue input during compaction and the terminal-drain window (extension commands
+		// execute immediately; drain-window prompts defer straight into the session queue).
+		if (await this.handleCompactionQueuedSubmission(text, "followUp")) {
 			return;
 		}
 
@@ -5161,6 +5149,35 @@ export class InteractiveMode {
 			// Keep the transfer atomic.
 		}
 		return items;
+	}
+
+	/**
+	 * Handle editor submissions while compaction or its terminal-drain window is active.
+	 * Returns true when the submission was consumed (queued or dispatched) here.
+	 */
+	private async handleCompactionQueuedSubmission(text: string, mode: "steer" | "followUp"): Promise<boolean> {
+		if (!this.session.isCompacting && !this.session.isCompactionQueueActive) {
+			return false;
+		}
+		if (this.isExtensionCommand(text)) {
+			this.editor.addToHistory?.(text);
+			this.editor.setText("");
+			await this.session.prompt(text);
+			return true;
+		}
+		if (this.session.isCompacting) {
+			// Compaction itself: local TUI queue stays visible/editable until the handoff.
+			this.queueCompactionMessage(text, mode);
+			return true;
+		}
+		// Terminal drain window (isCompacting already cleared): defer straight into the
+		// session queue so the ongoing/next drain admits it TUI-first without racing.
+		this.editor.addToHistory?.(text);
+		this.editor.setText("");
+		this.session.deferUserPrompt(text, mode);
+		this.showStatus(liCopy().status.queuedAfterCompaction);
+		this.ui.requestRender();
+		return true;
 	}
 
 	/** Keep the compaction queue participant registered on the currently bound session. */
