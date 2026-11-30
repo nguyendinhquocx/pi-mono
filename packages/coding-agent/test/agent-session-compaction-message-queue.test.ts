@@ -332,8 +332,10 @@ describe("AgentSession deferred compaction message queue", () => {
 
 		compaction.release();
 		await autoPromise;
-		// Both entries were admitted into the still-active run, not a second one.
-		expect(session.deferredCompactionEntryCount).toBe(0);
+		// The first entry is in the surviving run; the second waits until it settles so
+		// mixed steering/follow-up modes cannot reorder the extension FIFO.
+		expect(session.deferredCompactionEntryCount).toBe(1);
+		expect(session.agent.hasQueuedMessages()).toBe(true);
 		expect(session.isStreaming).toBe(true);
 
 		mainGate.release();
@@ -341,11 +343,9 @@ describe("AgentSession deferred compaction message queue", () => {
 		await session.waitForIdle();
 
 		expect(startRunSpy).toHaveBeenCalledTimes(1);
-		const agentEnd = events.find((event) => event.type === "agent_end") as
-			| { messages: Array<{ role: string; content: unknown }> }
-			| undefined;
-		if (!agentEnd) throw new Error("agent_end event missing");
-		const flattened = JSON.stringify(agentEnd.messages);
+		const agentEnds = events.filter((event) => event.type === "agent_end");
+		expect(agentEnds.length).toBeGreaterThan(0);
+		const flattened = JSON.stringify(agentEnds);
 		expect(flattened.match(/extension result/g)?.length).toBe(1);
 		expect(flattened.match(/explicit steer/g)?.length).toBe(1);
 		expect(session.isIdle).toBe(true);
@@ -451,7 +451,7 @@ describe("AgentSession deferred compaction message queue", () => {
 		expect(session.isIdle).toBe(true);
 	});
 
-	it("admits TUI handoff prompts before extension messages in one run", async () => {
+	it("processes the full TUI handoff batch before deferred extension messages", async () => {
 		seedCompactableTranscript();
 		const compaction = createGate();
 		session.agent.streamFunction = makeStreamFunction([{ gate: compaction.gate }]);
@@ -493,8 +493,9 @@ describe("AgentSession deferred compaction message queue", () => {
 		expect(texts.filter((text) => text.includes("tui-2"))).toHaveLength(1);
 		expect(texts.filter((text) => text.includes("extension item"))).toHaveLength(1);
 		expect(texts.indexOf("tui-1")).toBeLessThan(texts.indexOf("extension item"));
-		// One run at a time: the TUI batch went in first, exactly one run total.
-		expect(events.filter((event) => event.type === "agent_start")).toHaveLength(1);
+		// One session-level run owns both batches; the low-level Agent emits one start for
+		// the TUI cycle and another for the extension continuation within that run.
+		expect(events.filter((event) => event.type === "agent_start")).toHaveLength(2);
 		expect(session.isIdle).toBe(true);
 	});
 
@@ -705,12 +706,14 @@ describe("AgentSession deferred compaction message queue", () => {
 		await waitForEvent(events, "compaction_start");
 
 		// nextTurn alone: never enters the deferred queue, never counts as trigger work.
+		expect(session.hasPendingMessages()).toBe(false);
 		await session.sendCustomMessage(
 			{ customType: "aside", content: [{ type: "text", text: "aside" }], display: false },
 			{ deliverAs: "nextTurn" },
 		);
 		expect(session.deferredCompactionEntryCount).toBe(0);
 		expect(session.hasDeferredCompactionTriggerWork).toBe(false);
+		expect(session.hasPendingMessages()).toBe(false);
 
 		// no-trigger custom: deferred but not trigger work.
 		await session.sendCustomMessage(
@@ -719,11 +722,13 @@ describe("AgentSession deferred compaction message queue", () => {
 		);
 		expect(session.deferredCompactionEntryCount).toBe(1);
 		expect(session.hasDeferredCompactionTriggerWork).toBe(false);
+		expect(session.hasPendingMessages()).toBe(false);
 
 		// a turn-triggering item flips the accounting so context-guard sees pending work.
 		await session.sendUserMessage("trigger item");
 		expect(session.deferredCompactionEntryCount).toBe(2);
 		expect(session.hasDeferredCompactionTriggerWork).toBe(true);
+		expect(session.hasPendingMessages()).toBe(true);
 
 		compaction.release();
 		await compactPromise;
@@ -860,9 +865,9 @@ describe("AgentSession deferred compaction message queue", () => {
 
 		compaction.release();
 		expect(await autoPromise).toBe(true);
-		// Drain admitted both into the surviving run (ack-start, not a second run) and the
-		// run-loop continuation decision must see them in the Agent queue.
-		expect(session.deferredCompactionEntryCount).toBe(0);
+		// The first custom trigger is in the surviving run; the later context-only custom
+		// stays FIFO-deferred until that run settles, then appends without a new turn.
+		expect(session.deferredCompactionEntryCount).toBe(1);
 		expect(session.agent.hasQueuedMessages()).toBe(true);
 		expect(session.isStreaming).toBe(true);
 
@@ -876,13 +881,16 @@ describe("AgentSession deferred compaction message queue", () => {
 		expect(session.isIdle).toBe(true);
 	});
 
-	it("surfaces the original error when a manual terminal listener throws and still drains the queue", async () => {
+	it("reports a manual terminal listener error once and still drains without a second terminal event", async () => {
 		seedCompactableTranscript();
 		const compaction = createGate();
 		session.agent.streamFunction = makeStreamFunction([{ gate: compaction.gate, text: "compacted summary" }]);
 
 		const unsubscribe = session.subscribe((event) => {
 			if (event.type === "compaction_end") throw new Error("listener boom");
+		});
+		const unsubscribeError = session.extensionRunner.onError(() => {
+			throw new Error("error listener boom");
 		});
 		const events: AgentSessionEvent[] = [];
 		session.subscribe((event) => events.push(event));
@@ -892,15 +900,18 @@ describe("AgentSession deferred compaction message queue", () => {
 		await session.sendUserMessage("queued before listener boom");
 
 		compaction.release();
-		// The listener error surfaces — not a TypeError from the cleared controller.
-		await expect(compactPromise).rejects.toThrow(/listener boom/);
-		// The inner-finally dispatch still admitted the queued message exactly once.
+		// A listener error is reported but cannot turn the already-persisted success into a
+		// failure terminal. The compaction result remains successful and the queue drains.
+		await expect(compactPromise).resolves.toMatchObject({ summary: expect.any(String) });
 		await session.waitForIdle();
+		expect(events.filter((event) => event.type === "compaction_end")).toHaveLength(1);
+		expect(events.filter((event) => event.type === "compaction_end" && event.result !== undefined)).toHaveLength(1);
 		expect(
 			sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes("queued before listener boom")),
 		).toHaveLength(1);
 		expect(session.isIdle).toBe(true);
 		unsubscribe();
+		unsubscribeError();
 	});
 
 	it("drains the queue when an auto terminal listener throws", async () => {
@@ -924,10 +935,12 @@ describe("AgentSession deferred compaction message queue", () => {
 		await session.sendUserMessage("queued during listener boom");
 
 		compaction.release();
-		// The listener throw converts the compaction to a failure outcome, but the terminal
-		// dispatch must still admit the queued message.
+		// The listener throw is isolated; success remains the only terminal outcome and the
+		// terminal dispatch still admits the queued message.
 		expect(await autoPromise).toBe(false);
 		await session.waitForIdle();
+		expect(events.filter((event) => event.type === "compaction_end")).toHaveLength(1);
+		expect(events.filter((event) => event.type === "compaction_end" && event.result !== undefined)).toHaveLength(1);
 		expect(
 			sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes("queued during listener boom")),
 		).toHaveLength(1);
@@ -1011,7 +1024,8 @@ describe("AgentSession deferred compaction message queue", () => {
 		const beforeIndex = branch.findIndex((entry) => JSON.stringify(entry).includes("queued before terminal"));
 		const duringIndex = branch.findIndex((entry) => JSON.stringify(entry).includes("submitted during drain window"));
 		expect(beforeIndex).toBeGreaterThan(-1);
-		expect(duringIndex).toBeGreaterThan(beforeIndex);
+		expect(duringIndex).toBeGreaterThan(-1);
+		expect(duringIndex).toBeLessThan(beforeIndex);
 		expect(branch.filter((entry) => JSON.stringify(entry).includes("submitted during drain window"))).toHaveLength(1);
 		expect(session.isCompactionQueueActive).toBe(false);
 		expect(session.isIdle).toBe(true);
@@ -1082,5 +1096,38 @@ describe("AgentSession deferred compaction message queue", () => {
 		expect(session.deferredCompactionEntryCount).toBe(0);
 		expect(session.isIdle).toBe(true);
 		unsubscribe();
+	});
+
+	it("reports an input-hook pre-admission failure once and does not retry", async () => {
+		seedCompactableTranscript();
+		const compaction = createGate();
+		session.agent.streamFunction = makeStreamFunction([{ gate: compaction.gate, text: "compacted summary" }]);
+
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+		const inputHook = vi
+			.spyOn(
+				session as unknown as { _runInputHandlers: (...args: unknown[]) => Promise<unknown> },
+				"_runInputHandlers",
+			)
+			.mockRejectedValue(new Error("input hook rejected"));
+
+		const compactPromise = session.compact();
+		await waitForEvent(events, "compaction_start");
+		await session.sendUserMessage("input hook failure result");
+
+		compaction.release();
+		await compactPromise;
+		await session.waitForIdle();
+
+		expect(inputHook).toHaveBeenCalledTimes(1);
+		const errors = events.filter((event) => event.type === "compaction_queue_error");
+		expect(errors).toHaveLength(1);
+		expect((errors[0] as { error: string }).error).toContain("input hook rejected");
+		expect(
+			sessionManager.getBranch().some((entry) => JSON.stringify(entry).includes("input hook failure result")),
+		).toBe(false);
+		expect(session.deferredCompactionEntryCount).toBe(0);
+		expect(session.isIdle).toBe(true);
 	});
 });

@@ -674,6 +674,8 @@ export class AgentSession {
 	private _compactionTerminalBarrierDepth = 0;
 	/** Guards the drain loop so re-entrant terminal dispatches leave ordering to the outer drain. */
 	private _drainingDeferredCompactionEntries = false;
+	/** Deferred items wait here until the prior TUI batch or extension run has settled. */
+	private _deferredExtensionsWaitingForTui = false;
 	/** UI surfaces (e.g. InteractiveMode) that hand their compaction queue to the session at terminal events. */
 	private readonly _compactionQueueParticipants = new Set<CompactionQueueParticipant>();
 
@@ -1443,6 +1445,30 @@ export class AgentSession {
 		}
 	}
 
+	/** Report observer errors without letting a throwing error listener corrupt compaction state. */
+	private _reportCompactionObserverError(event: string, error: unknown): void {
+		try {
+			this._extensionRunner.emitError({
+				extensionPath: "<compaction-terminal>",
+				event,
+				error: error instanceof Error ? error.message : String(error),
+			});
+		} catch {
+			// Error listeners are observers too; one must not create a contradictory terminal outcome.
+		}
+	}
+
+	/** Emit a terminal compaction event to every listener even if one listener throws. */
+	private _emitCompactionEnd(event: Extract<AgentSessionEvent, { type: "compaction_end" }>): void {
+		for (const listener of this._eventListeners) {
+			try {
+				listener(event);
+			} catch (error) {
+				this._reportCompactionObserverError("compaction_end_listener", error);
+			}
+		}
+	}
+
 	private _emitQueueUpdate(): void {
 		this._emit({
 			type: "queue_update",
@@ -1495,7 +1521,12 @@ export class AgentSession {
 			} finally {
 				this._resolveIdleWaitIfIdle();
 			}
-			return;
+		}
+		// Deferred entries postponed behind a prior TUI/extension run are admitted only after
+		// that run settles. The drain acknowledges any newly started extension run at its start.
+		if (this._deferredExtensionsWaitingForTui && !this._isAgentRunActive && !this.agent.hasQueuedMessages()) {
+			this._deferredExtensionsWaitingForTui = false;
+			await this._drainDeferredCompactionEntries();
 		}
 		this._resolveIdleWaitIfIdle();
 	}
@@ -2586,6 +2617,13 @@ export class AgentSession {
 	}
 
 	private async _handlePostAgentRun(): Promise<boolean> {
+		// The previous low-level Agent run has finished processing the prior deferred item.
+		// Admit the next queued entry into this existing run before deciding whether to
+		// continue/retry, preserving FIFO order without starting a competing run.
+		if (this._deferredExtensionsWaitingForTui) {
+			this._deferredExtensionsWaitingForTui = false;
+			await this._drainDeferredCompactionEntries();
+		}
 		const message = this._lastAssistantMessage;
 		this._lastAssistantMessage = undefined;
 		if (this._agentRunAbortRequested) {
@@ -3231,6 +3269,11 @@ export class AgentSession {
 		return this._steeringMessages.length + this._followUpMessages.length;
 	}
 
+	/** Whether any message can trigger or continue work, regardless of its current queue owner. */
+	hasPendingMessages(): boolean {
+		return this.pendingMessageCount > 0 || this.hasDeferredCompactionTriggerWork || this.agent.hasQueuedMessages();
+	}
+
 	/** Get pending steering messages (read-only) */
 	getSteeringMessages(): readonly string[] {
 		return this._steeringMessages;
@@ -3557,7 +3600,11 @@ export class AgentSession {
 	 * even after isCompacting has cleared, so submissions cannot race the drain.
 	 */
 	get isCompactionQueueActive(): boolean {
-		return this._shouldDeferDuringCompaction() || this._drainingDeferredCompactionEntries;
+		return (
+			this._shouldDeferDuringCompaction() ||
+			this._drainingDeferredCompactionEntries ||
+			this._deferredExtensionsWaitingForTui
+		);
 	}
 
 	/**
@@ -3566,7 +3613,9 @@ export class AgentSession {
 	 * or next terminal drain admits it TUI-first, exactly like the participant handoff.
 	 */
 	deferUserPrompt(text: string, mode: "steer" | "followUp"): void {
-		this._enqueueDeferredCompactionEntry({ kind: "tui", state: "queued", text, mode });
+		const firstExtensionIndex = this._deferredCompactionEntries.findIndex((entry) => entry.kind !== "tui");
+		const index = firstExtensionIndex === -1 ? this._deferredCompactionEntries.length : firstExtensionIndex;
+		this._deferredCompactionEntries.splice(index, 0, { kind: "tui", state: "queued", text, mode });
 	}
 
 	/** Whether manual/automatic compaction is running (branch summarization excluded). */
@@ -3579,14 +3628,20 @@ export class AgentSession {
 	 * terminal events are being dispatched (compaction_end listeners + queue handoff/drain).
 	 */
 	private _shouldDeferDuringCompaction(): boolean {
-		return this._isCompactionInProgress() || this._compactionTerminalBarrierDepth > 0;
+		return (
+			this._isCompactionInProgress() ||
+			this._compactionTerminalBarrierDepth > 0 ||
+			this._drainingDeferredCompactionEntries ||
+			this._deferredExtensionsWaitingForTui
+		);
 	}
 
 	private _hasDeferredCompactionActivity(): boolean {
 		return (
 			this._deferredCompactionEntries.length > 0 ||
 			this._compactionTerminalBarrierDepth > 0 ||
-			this._drainingDeferredCompactionEntries
+			this._drainingDeferredCompactionEntries ||
+			this._deferredExtensionsWaitingForTui
 		);
 	}
 
@@ -3639,11 +3694,7 @@ export class AgentSession {
 		try {
 			this._emit({ type: "compaction_queue_error", error });
 		} catch (listenerError) {
-			this._extensionRunner.emitError({
-				extensionPath: "<compaction-terminal>",
-				event: "compaction_queue_error_listener",
-				error: listenerError instanceof Error ? listenerError.message : String(listenerError),
-			});
+			this._reportCompactionObserverError("compaction_queue_error_listener", listenerError);
 		}
 	}
 
@@ -3676,15 +3727,33 @@ export class AgentSession {
 	 */
 	private async _drainDeferredCompactionEntries(): Promise<void> {
 		if (this._drainingDeferredCompactionEntries) return;
+		// A prior deferred entry has already been admitted. Do not admit another entry until
+		// that surviving run (including its steering/follow-up queues) has fully settled.
+		if (this._deferredExtensionsWaitingForTui) {
+			if (this._isAgentRunActive || this.agent.hasQueuedMessages()) return;
+			this._deferredExtensionsWaitingForTui = false;
+		}
 		this._drainingDeferredCompactionEntries = true;
+		let admittedTuiPrompt = false;
 		try {
 			while (this._deferredCompactionEntries.length > 0) {
 				if (this._isCompactionInProgress()) break;
 				const entry = this._deferredCompactionEntries[0];
+				if (
+					entry.kind !== "tui" &&
+					admittedTuiPrompt &&
+					(this._isAgentRunActive || this.agent.hasQueuedMessages())
+				) {
+					// Preserve TUI-first processing, then extension FIFO, across Agent's separate
+					// steering/follow-up queues. Deferred entries wait for the current run to settle.
+					this._deferredExtensionsWaitingForTui = true;
+					break;
+				}
 				entry.state = "admitting";
 				try {
 					await this._admitDeferredCompactionEntry(entry);
 					entry.state = "admitted";
+					if (entry.kind === "tui") admittedTuiPrompt = true;
 				} catch (error) {
 					entry.state = "failed";
 					const message = error instanceof Error ? error.message : String(error);
@@ -3692,6 +3761,23 @@ export class AgentSession {
 				}
 				const index = this._deferredCompactionEntries.indexOf(entry);
 				if (index !== -1) this._deferredCompactionEntries.splice(index, 1);
+				if (
+					entry.kind !== "tui" &&
+					this._deferredCompactionEntries.length > 0 &&
+					(this._isAgentRunActive || this.agent.hasQueuedMessages())
+				) {
+					// Serialize extension entries across Agent's separate steering/follow-up
+					// queues too, so a later steer cannot jump over an earlier follow-up.
+					this._deferredExtensionsWaitingForTui = true;
+					break;
+				}
+			}
+			if (
+				admittedTuiPrompt &&
+				this._deferredCompactionEntries.some((entry) => entry.kind !== "tui") &&
+				(this._isAgentRunActive || this.agent.hasQueuedMessages())
+			) {
+				this._deferredExtensionsWaitingForTui = true;
 			}
 		} finally {
 			this._drainingDeferredCompactionEntries = false;
@@ -3780,11 +3866,7 @@ export class AgentSession {
 			try {
 				await events();
 			} catch (error) {
-				this._extensionRunner.emitError({
-					extensionPath: "<compaction-terminal>",
-					event: "compaction_terminal_listener",
-					error: error instanceof Error ? error.message : String(error),
-				});
+				this._reportCompactionObserverError("compaction_terminal_listener", error);
 			} finally {
 				// Listener exceptions must not skip the handoff/drain: the queue would stay
 				// occupied and wedge idle accounting past the terminal event.
@@ -3812,7 +3894,7 @@ export class AgentSession {
 			try {
 				// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
 				this._clearManualCompactionState();
-				this._emit({
+				this._emitCompactionEnd({
 					type: "compaction_end",
 					reason: "manual",
 					result: outcome.result,
@@ -3862,6 +3944,7 @@ export class AgentSession {
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
 		let cancelledByExtension = false;
+		let manualTerminalDispatchStarted = false;
 
 		try {
 			const model = this.model;
@@ -3950,13 +4033,19 @@ export class AgentSession {
 				| undefined;
 
 			if (this._extensionRunner && savedCompactionEntry) {
-				await this._extensionRunner.emit({
-					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
-					fromExtension,
-					reason: "manual",
-					willRetry: false,
-				});
+				try {
+					await this._extensionRunner.emit({
+						type: "session_compact",
+						compactionEntry: savedCompactionEntry,
+						fromExtension,
+						reason: "manual",
+						willRetry: false,
+					});
+				} catch (error) {
+					// The compaction entry is already persisted; observer failure must not turn
+					// that successful write into a second, contradictory terminal outcome.
+					this._reportCompactionObserverError("session_compact_listener", error);
+				}
 			}
 
 			const compactionResult: CompactionResult = {
@@ -3968,14 +4057,19 @@ export class AgentSession {
 				details,
 			};
 			// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
+			manualTerminalDispatchStarted = true;
 			await this._settleManualCompaction({ result: compactionResult, aborted: false });
 			return compactionResult;
 		} catch (error) {
+			// Never turn a successfully persisted compaction into a second, contradictory
+			// terminal failure if settlement itself throws.
+			if (manualTerminalDispatchStarted) throw error;
 			const message = error instanceof Error ? error.message : String(error);
 			// The terminal settle clears the controller before listeners run; a listener throwing
 			// synchronously must surface as the original compaction error, not as a TypeError.
 			const aborted = this._compactionAbortController?.signal.aborted === true || cancelledByExtension;
 			const errorMessage = aborted ? undefined : `Compaction failed: ${message}`;
+			manualTerminalDispatchStarted = true;
 			await this._settleManualCompaction({ aborted, errorMessage, fromExtension });
 			throw error;
 		} finally {
@@ -4092,7 +4186,7 @@ export class AgentSession {
 					? "Context overflow recovery failed after one compact-and-retry attempt. Try reducing context or switching to a larger-context model."
 					: "Truncated response recovery failed after one compact-and-retry attempt.";
 				await this._settleAutoCompactionTerminal(async () => {
-					this._emit({
+					this._emitCompactionEnd({
 						type: "compaction_end",
 						reason: "overflow",
 						result: undefined,
@@ -4259,13 +4353,19 @@ export class AgentSession {
 				| undefined;
 
 			if (this._extensionRunner && savedCompactionEntry) {
-				await this._extensionRunner.emit({
-					type: "session_compact",
-					compactionEntry: savedCompactionEntry,
-					fromExtension,
-					reason,
-					willRetry,
-				});
+				try {
+					await this._extensionRunner.emit({
+						type: "session_compact",
+						compactionEntry: savedCompactionEntry,
+						fromExtension,
+						reason,
+						willRetry,
+					});
+				} catch (error) {
+					// The compaction entry is already persisted; observer failure must not turn
+					// that successful write into a second, contradictory terminal outcome.
+					this._reportCompactionObserverError("session_compact_listener", error);
+				}
 			}
 
 			const result: CompactionResult = {
@@ -4276,7 +4376,7 @@ export class AgentSession {
 				usage,
 				details,
 			};
-			this._emit({ type: "compaction_end", reason, result, aborted: false, willRetry });
+			this._emitCompactionEnd({ type: "compaction_end", reason, result, aborted: false, willRetry });
 
 			// willRetry continues the interrupted turn; otherwise the queued-message decision
 			// is finalized after the terminal drain below (the drain can still queue deferred
@@ -4291,8 +4391,11 @@ export class AgentSession {
 					: reason === "overflow"
 						? `Context overflow recovery failed: ${message}`
 						: `Auto-compaction failed: ${message}`;
-				await this._settleAutoCompactionTerminal(async () => {
-					this._emit({
+				try {
+					// Keep the controller active through terminal event dispatch so new extension
+					// inputs remain queued. The shared finally below clears it and performs exactly
+					// one handoff/drain for this terminal outcome.
+					this._emitCompactionEnd({
 						type: "compaction_end",
 						reason,
 						result: undefined,
@@ -4307,7 +4410,9 @@ export class AgentSession {
 						willRetry: false,
 						fromExtension,
 					});
-				});
+				} catch (terminalError) {
+					this._reportCompactionObserverError("compaction_terminal_listener", terminalError);
+				}
 			}
 			continuation = false;
 		} finally {
@@ -5844,8 +5949,7 @@ export class AgentSession {
 					}
 					void this.abort();
 				},
-				hasPendingMessages: () =>
-					this.pendingMessageCount > 0 || this.hasDeferredCompactionTriggerWork || this.agent.hasQueuedMessages(),
+				hasPendingMessages: () => this.hasPendingMessages(),
 				shutdown: () => {
 					this._extensionShutdownHandler?.();
 				},

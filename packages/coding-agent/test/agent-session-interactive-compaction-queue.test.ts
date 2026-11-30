@@ -221,7 +221,9 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		for (const text of ["tui prompt one", "tui prompt two", "extension item"]) {
 			expect(branch.filter((entry) => JSON.stringify(entry).includes(text))).toHaveLength(1);
 		}
-		expect(events.filter((event) => event.type === "agent_start")).toHaveLength(1);
+		// One session-level run owns both batches; the low-level Agent emits a start for
+		// the TUI cycle and another for the extension continuation within that run.
+		expect(events.filter((event) => event.type === "agent_start")).toHaveLength(2);
 		expect(session.isIdle).toBe(true);
 	});
 
@@ -317,7 +319,7 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		expect(session.isIdle).toBe(true);
 	});
 
-	it("queues TUI and extension work into the run that survives overflow willRetry, before its continue", async () => {
+	it("processes TUI work before extension work after overflow willRetry", async () => {
 		seedCompactableTranscript();
 		const mainGate = createGate();
 		const compactionGate = createGate();
@@ -355,9 +357,12 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		compactionGate.release();
 		const willRetry = await autoPromise;
 		expect(willRetry).toBe(true);
-		// Handoff + drain admitted everything into the still-active run before its continue.
+		// Handoff admits the TUI batch into the surviving run first. Extension work stays
+		// deferred until that TUI run has fully settled.
 		expect(tui.holder.compactionQueuedMessages).toEqual([]);
-		expect(session.deferredCompactionEntryCount).toBe(0);
+		expect(session.deferredCompactionEntryCount).toBe(1);
+		expect(session.getSteeringMessages()).toEqual(["tui steer item"]);
+		expect(session.getFollowUpMessages()).toEqual(["tui followUp item"]);
 		expect(session.isStreaming).toBe(true);
 		expect(startRunSpy).toHaveBeenCalledTimes(1);
 
@@ -365,15 +370,23 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		await runPromise;
 		await session.waitForIdle();
 
-		const agentEnd = events.find((event) => event.type === "agent_end") as
-			| { messages: Array<{ role: string; content: unknown }> }
-			| undefined;
-		if (!agentEnd) throw new Error("agent_end event missing");
-		const flattened = JSON.stringify(agentEnd.messages);
-		expect(flattened.match(/tui steer item/g)?.length).toBe(1);
-		expect(flattened.match(/tui followUp item/g)?.length).toBe(1);
-		expect(flattened.match(/extension item/g)?.length).toBe(1);
-		expect(admittedUserTexts(events).filter((text) => text.includes("tui steer item"))).toHaveLength(1);
+		const userTexts = admittedUserTexts(events).map((content) => {
+			try {
+				return (JSON.parse(content) as Array<{ text?: string }>).map((block) => block.text ?? "").join("\n");
+			} catch {
+				return content;
+			}
+		});
+		const tuiSteerIndex = userTexts.findIndex((text) => text.includes("tui steer item"));
+		const tuiFollowUpIndex = userTexts.findIndex((text) => text.includes("tui followUp item"));
+		const extensionIndex = userTexts.findIndex((text) => text.includes("extension item"));
+		expect(tuiSteerIndex).toBeGreaterThan(-1);
+		expect(tuiFollowUpIndex).toBeGreaterThan(tuiSteerIndex);
+		expect(extensionIndex).toBeGreaterThan(tuiFollowUpIndex);
+		expect(userTexts.filter((text) => text.includes("tui steer item"))).toHaveLength(1);
+		expect(userTexts.filter((text) => text.includes("tui followUp item"))).toHaveLength(1);
+		expect(userTexts.filter((text) => text.includes("extension item"))).toHaveLength(1);
+		expect(startRunSpy).toHaveBeenCalledTimes(1);
 		expect(session.isIdle).toBe(true);
 	});
 
@@ -470,7 +483,7 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		expect(session.isIdle).toBe(true);
 	});
 
-	it("inserts mixed TUI and extension work per queue with the TUI batch admitted first", async () => {
+	it("processes a TUI follow-up before a later extension steer", async () => {
 		seedCompactableTranscript();
 		const mainGate = createGate();
 		const compactionGate = createGate();
@@ -484,6 +497,10 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 
 		const events: AgentSessionEvent[] = [];
 		session.subscribe((event) => events.push(event));
+		const startRunSpy = vi.spyOn(
+			session as unknown as { _startRun: (trigger: unknown, onStarted?: () => void) => Promise<void> },
+			"_startRun",
+		);
 
 		const runPromise = session.prompt("start work");
 		await waitFor(() => session.isStreaming, "run active");
@@ -496,30 +513,44 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		const autoPromise = runAutoCompaction("threshold", true);
 		await waitFor(() => session.isCompacting, "compaction active");
 
-		await session.sendUserMessage("ext steer result", { deliverAs: "steer" });
 		await session.sendUserMessage("ext followUp result", { deliverAs: "followUp" });
+		await session.sendUserMessage("ext steer result", { deliverAs: "steer" });
 
 		compactionGate.release();
 		await autoPromise;
+		// A new extension result arriving while the TUI batch is still running must join
+		// behind the older deferred extension entries, not jump into the Agent steer queue.
+		expect(session.isCompactionQueueActive).toBe(true);
+		await session.sendUserMessage("late ext result", { deliverAs: "steer" });
 
-		// Admission order is TUI-first inside each Agent queue; cross-queue processing
-		// order follows the Agent's existing steering-before-followUp semantics.
-		expect(session.getFollowUpMessages()).toEqual(["tui followUp item", "ext followUp result"]);
-		expect(session.getSteeringMessages()).toEqual(["ext steer result"]);
+		// TUI follow-up must be fully processed before any extension entry is admitted,
+		// even though the later extension requests a higher-priority steer mode.
+		expect(session.getFollowUpMessages()).toEqual(["tui followUp item"]);
+		expect(session.getSteeringMessages()).toEqual([]);
+		expect(session.deferredCompactionEntryCount).toBe(3);
+		expect(startRunSpy).toHaveBeenCalledTimes(1);
 
 		mainGate.release();
 		await runPromise;
 		await session.waitForIdle();
 
-		// Each item was delivered exactly once inside the single surviving run.
-		const agentEnd = events.find((event) => event.type === "agent_end") as
-			| { messages: Array<{ role: string; content: unknown }> }
-			| undefined;
-		if (!agentEnd) throw new Error("agent_end event missing");
-		const flattened = JSON.stringify(agentEnd.messages);
-		expect(flattened.match(/tui followUp item/g)?.length).toBe(1);
-		expect(flattened.match(/ext steer result/g)?.length).toBe(1);
-		expect(flattened.match(/ext followUp result/g)?.length).toBe(1);
+		const deliveredUserTexts = admittedUserTexts(events).map((content) => {
+			try {
+				const parsed = JSON.parse(content) as Array<{ text?: string }>;
+				return parsed.map((block) => block.text ?? "").join("\\n");
+			} catch {
+				return content;
+			}
+		});
+		const tuiIndex = deliveredUserTexts.findIndex((text) => text.includes("tui followUp item"));
+		const extFollowUpIndex = deliveredUserTexts.findIndex((text) => text.includes("ext followUp result"));
+		const extSteerIndex = deliveredUserTexts.findIndex((text) => text.includes("ext steer result"));
+		const lateExtIndex = deliveredUserTexts.findIndex((text) => text.includes("late ext result"));
+		expect(tuiIndex).toBeGreaterThan(-1);
+		expect(extFollowUpIndex).toBeGreaterThan(tuiIndex);
+		expect(extSteerIndex).toBeGreaterThan(extFollowUpIndex);
+		expect(lateExtIndex).toBeGreaterThan(extSteerIndex);
+		expect(startRunSpy).toHaveBeenCalledTimes(1);
 		expect(session.isIdle).toBe(true);
 	});
 });
