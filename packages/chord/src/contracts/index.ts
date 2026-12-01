@@ -5,6 +5,7 @@ export type {
 	AdmittedOf,
 	AllowedOf,
 	Contract,
+	CurrentTicks,
 	EventMember,
 	EventSource,
 	EventSubscription,
@@ -14,6 +15,7 @@ export type {
 	KeyedWatchable,
 	MemberNames,
 	NamedQuery,
+	OrderedRows,
 	ParamsOf,
 	QueryPage,
 	TickInfo,
@@ -24,6 +26,7 @@ export { local, remote, type TickDeclaration, type TicksOf } from "./declare.ts"
 export { evolve } from "./evolve.ts";
 export { type Address, type HostKind, hostKind, type KindShape, type ParamsOfKind } from "./host-kind.ts";
 export type { TickImages } from "./images.ts";
+export { OrderedMember, type OrderedOptions, ordered } from "./ordered.ts";
 export {
 	arr,
 	type BooleanSchema,

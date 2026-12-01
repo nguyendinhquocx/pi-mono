@@ -4132,6 +4132,161 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   route recording stop requests on unheld addresses (more route state for a case the unheld stop's own turn answers);
   the route owning the suspension with `recover` and the lift rule (taken), not a starter's flag that cannot see route
   changes.
+- **A base change answers restart needed (ERNDL-1294; Mario, 2026-11-29, D129, reversing p3's decision 139's
+  rebuild; main session's D130):** the problem: an app records the code its processes run (the server's own code, the
+  page's and the terminal's base bundles, each worker kind's base) and an edit of any of it needs those processes to
+  run the new code. Decision 139 had an apply rebuild the client bases (pages reload) and the worker bases (workers
+  restart) without a server restart. But a change of the app's versioned API touches all three bases and needs the
+  restart anyway; a page-only or worker-only base change happens only in a source checkout (an installed release
+  changes by an upgrade, which restarts); and a server restart already restarts the workers (they resume through
+  Durable) and reloads the pages (they see a new base hash). The live rebuild (candidates, their lifetimes, concurrent
+  rollouts) was where every review round found races. The rule: any base change sets `base` and an apply answers
+  "restart needed" with the files; nothing is rebuilt or restarted live. `Plugins.changedBase(context)` names them (a
+  recorded file whose bytes differ from what a running base read, or that is gone, and a source file new in a base
+  directory, after the comparisons under way: an edit just before the apply counts); the app kit's `applyChanges`
+  answers `RolloutResult & { restartNeeded }`. A base that did not build at the start is recorded as never built, so
+  `base` stays set until a restart (the fix of its file is applied by the restart that builds it). A new source file in
+  a base directory belongs to the start's inventory: a base bundle reading it does not clear it. A file a base read and
+  a plugin uses marks both (p4's API re-exports plugin files). A root under `node_modules` (an installed app's
+  plugins) and a plugin it links are never watched. Base builds and scans run in the base child, one per request,
+  killed at their context's abort; "no answer" is decided at the child's `close`, after the IPC channel drained. The
+  surfaces take a context and a `close()`, and the kit ends the context they and its scan run in before the HTTP drain
+  (a request waiting on a stalled first build answers 503 at once). With the rebuild gone, what it would have needed and
+  stays useful also landed: the scripts objects' state is tagged (`{ kind: "building" } | { kind: "built", set }`,
+  contract version 2; it was a set with an empty `base`) and the surface's local object follows the build's state
+  (`self.follow`), so nothing is pushed and a client that holds it during the build gets the first set (a failed push
+  left it on its old code until the next apply); a plugin's published files are encoded once and shared by the sets
+  kept. Rejected: rebuilding client and worker bases on apply (above); a `PluginsState` list of bases to rebuild.
+  **Every save before an apply counts** (main session, D136 and D172, from review rounds 2 and 4): the answer, and an
+  apply's dirty set, came from the watcher's delivered events, so a save completed just before the apply (its event
+  still queued, or lost, or a failed watch) was missed until the next one, on the plugin side as on the base side.
+  Options: (A) wait one libuv poll phase before reading the marks (exact only where the OS queues events in the write,
+  Linux; lost events stay lost); (B) a stat sweep: a fingerprint (inode, size, timestamps) per tracked path, stat at
+  each apply, a file read only when its stats moved or lie within a racy window of the fingerprint (git's "racily clean"
+  rule; about 3.3 µs per path); (C) no timestamps: each apply reads and hashes every tracked file and compares its bytes
+  with each reader's hash (about 23 µs per file). (B) was built first and four review rounds found bugs in its timestamp
+  logic (the racy window's bounds, a stamp taken at registration but read at the build's start, stamps committed before
+  their marks, a revert never cleared, unverified entries committed); each fix added state. Taken: (C) (D172): correct
+  by construction and less code; an apply is a person's action that already builds (3 to 100 ms per plugin), and its
+  cost is stated (the page's 251 base files and 20 plugins about 9 ms with their discovery again, 3,000 files about 62
+  ms; `benchmarks.md`). Reversible to (B) should that cost matter. What is tracked: each file a build used (with each
+  reader's hash: every facet that read it; a discovery's `package.json` with the hash of the bytes discovery parsed),
+  the recorded base files (each record's hash), and the directories of the watched trees with their entries (a link
+  entry's own inode) and their own inode; nothing under `node_modules` (a build records no package file, a base record
+  drops them; a dependency changes by an install). A file is forgotten with its last reader, a directory with its last
+  hold. One sweep serves an apply and its base answer (`Plugins.apply` answers `restartNeeded`); `changedBase` alone
+  sweeps the base paths. With it (round 2): `changedBase` rejects an already aborted caller at once; a comparison reads
+  without blocking, so a pipe put where a file was never holds it (it differs), and a wait for comparisons ends at the
+  close, so an apply settles with the kit's close; an apply whose rollout ran answers whatever its caller does; the
+  kit's `applyChanges` waits for `baseWatched` (bounded by its context and the close), so no answer is given before the
+  start recorded its own code.
+  **The sweep's own mechanics** (main session, D154 and D172, from review rounds 3 and 4): a file is marked when its
+  bytes differ from any reader's hash (fields for one reader, a map from two); a reader's next build replaces only its
+  own hash. Each path is read once per sweep: a recorded base file's read is its comparison (in order with the
+  comparisons events start), deciding both ways (a revert clears) and checked against the plugins reading it too.
+  A directory's listing becomes the remembered one only after its changes were marked (an aborted or closed sweep
+  consumes nothing); a directory is listed once when it starts being tracked. Reads go through one limiter per
+  watcher, at most 8 descriptors at once (libuv's threadpool runs 4 reads at once by default: more adds no
+  throughput, only descriptors; every path is still read); a read waiting for a descriptor when its context or the
+  watcher ends is dropped. A file is opened without blocking and checked to be a regular file on the descriptor;
+  nothing there or something that cannot be what ran differs; no descriptor free is no answer: its marks stay, it is
+  read again by the next sweep (a new base file too, kept until a read answers) or event, and every such path of a
+  sweep goes into one `compare_failed` report. An installed root's plugins are not tracked (D26 at admission, as for
+  watches); a tree's own directory stays tracked while missing. The close ends a sweep, an apply closed before its
+  rollout runs no step, a build ending after the close registers nothing, everything tracked goes and a closed
+  watcher answers what it knew without reading.
+  **What a sweep tracks** (main session, D179, from review round 5): the read-all sweep was right for the files it
+  tracked; the gaps were in which paths it tracked. (1) A directory new to the watcher was listed synchronously twice:
+  once to find its files to compare, once to track it, so a file saved between the two was in its listing and never
+  compared, and a listing that failed left it untracked under a committed parent. Options: (a) observe, then commit:
+  the sweep lists every directory new to it through the limiter in the same sweep, recursively, compares the files
+  those listings show, and tracks each directory with that listing together with the marks; one it finds no
+  descriptor for is tracked "unlisted" (a directory state beside missing and listed), reported in the sweep's one
+  report and listed by the next sweep; (b) track new directories unlisted and let the next sweep list them. Taken: (a);
+  (b) would leave a save completed before the apply unanswered by it. The start and the event path keep their
+  synchronous walk (best effort; the sweep is the contract), a listing failure there tracking the directory unlisted.
+  (2) Discovery reads `package.json` files it does not return as plugins (a package's `chord.plugins`, an invalid one);
+  their changes went unseen. Taken: `Discovery.manifests`, every `package.json` read with the hash of the bytes read and
+  its root (replacing `Plugin.manifest`), all held as the manifest reader; a change asks for discovery again. With
+  them: every sweep compares the additions too (one removed again is no longer new); nothing under `node_modules` or
+  `.git` is tracked or read, by path (a plugin linked into `node_modules`, base paths given there) as well as by root;
+  a discovery ending after the close holds nothing; a source file in a base directory a plugin reads is read once, by
+  its comparison; a directory's identity is its inode and birth time (an inode reused at once by a directory made again
+  is another directory); files are hashed in 64 KiB steps, so a large asset never holds the event loop for its whole
+  hash.
+  **Further structural cases** (main session, from review round 6): a listing records its entries' kind, so a file
+  replaced by a directory of the same name is a changed entry and its new subtree is listed; a directory is never
+  listed through a link (a link where a tracked directory was is that directory gone, its subtree unwatched); a
+  directory gone before the sweep could list it is left out of its parent's committed listing (option (b), taken over a
+  tombstone held for it: nothing is kept, and one made there later is new); a change of any held `package.json` that is
+  not a plugin's own asks for discovery, also one a root links to outside it; a listing starts no step once its context
+  ended; a tree's own hold of a directory keeps what another tree's walk saw of it.
+  **From review round 7** (main session, D184, D185): option (b) whenever the two observations disagree, for a tracked
+  child as for a new one (its own listing finds it gone while its parent's names it as a directory; a file or link of
+  that name stays an entry); omissions indexed by parent. A positive short read is no end of file (a read may return
+  fewer bytes than asked): a read ends at a read of nothing, or at a short read once the bytes read reach the size
+  `fstat` gave (a small file stays one read). A `package.json` discovery looked for in vain where a root's link leads
+  outside the root, or where such a link leads to nothing, is a `ManifestRead` of kind missing (D185: the union `read |
+  missing`), held as absent while a link names it, so its coming back asks for discovery; inside a root the root's
+  listing already sees it come (**superseded by D191** below). A path two roots reach is the earlier root's (as plugins
+  are), so an installed root's duplicate neither holds nor drops it. A read admitted after its context ended starts
+  nothing.
+  **Every build discovers again in full** (main session, D191, from review round 8; supersedes D179 (2) and D185): the
+  problem: tracking what discovery read (manifests held as readers, missing manifests held as absent, link identity for
+  a root's links) found a third round of layouts it missed (a link retargeted with its inode reused, a linked package's
+  listed folder or a checkout restored), as the stat sweep had before D172. Options: (A) more holds, one per layout
+  discovery supports (a listed folder's missing manifest, a dangling target's directory), each with a release rule; (B)
+  as D172 did for files, run discovery again in full at every build over the roots but the installed ones (listed once,
+  D26: an installed root changes by an upgrade, which restarts) and take its result. Measured through `heavy.sh bench`:
+  about 2 ms for p3's plugin root (19 plugins), 4 ms for p2's built-in root (48), 8 ms for 100 plugins (comparing two
+  results 0.01-0.07 ms). Taken: (B): whatever discovery would find, a build finds, for any layout;
+  `Discovery.manifests`, `ManifestRead`, the watcher's manifest and missing-manifest holds go, `Plugin.manifest` (the
+  hash of the `package.json` bytes parsed) comes back so a discovery that finds other bytes asks for an install. A link
+  entry in a listing keeps an identity, its target (`readlink`), because a link inside a plugin or base tree can be
+  retargeted while a build recorded its target (esbuild resolves links): its inode is reused when a link is unlinked and
+  made again. A consequence: two roots linking one target whose installed root came first and found it dangling keep
+  that listing; the target appearing later is the other root's.
+  **Discovery follows the sweep's rules; installed is the app's flag** (main session, D207, and Mario, D210, from review
+  round 9): the problem: discovery run at every build had none of the sweep's rules. A transient EMFILE at a
+  `package.json` read made a healthy plugin an invalid one and the apply shipped its removal (or an installed root's
+  first listing was kept incomplete); its calls bypassed the watcher's limiter and went on after the close; a plugin
+  another root won with the same files kept its old root and requiredness (the build's criterion compared files only);
+  a directory plugin replaced by a single-file one kept an install mark nothing could clear; and "installed" was decided
+  twice, from the path as given (discovery) and from the real path (the watcher). Taken: (1) a call that finds no
+  descriptor (EMFILE, ENFILE on a listing, stat, real path or read) is no answer: the root it was listing keeps its last
+  complete listing whole and its path is reported once (`compare_failed`), and the `set` mark stays until a discovery
+  reads every root (review round 10: the change it stands for may be in that root); without one yet the discovery fails
+  and the next use tries again; an installed root's listing is kept only when complete; a facet file gone since a kept
+  listing fails its build. Rejected: keeping per package (a root's listing is discovery's unit). (2) `samePlugin` (root,
+  requiredness, directory, layout, facet files) replaces `sameFiles` in the build's criterion and the watcher's marks: a
+  plugin another root wins is built again with its new record; what its facets hold follows its root. Rejected:
+  re-registering without a build (the import rules depend on the root). (3) Install marks only between two directory
+  layouts; a plugin that became a single file loses its mark. (4) Every discovery call takes a descriptor of the
+  watcher's limiter (`ContentReads.perform`) under the build's context and the component's close: no call starts after
+  it, and the caller's wait ends at once. Public `discoverPlugins` calls `node:fs` directly and rejects with Node's
+  error. First uses at once share one first discovery; the watcher keys the plugins by name. (5) D207's "installed by
+  real path" was withdrawn by Mario (D210): no app has a plugin root under `node_modules` (development lists
+  `apps/p4/plugins` and the user's root, the packaged app its shipped `plugins/` and the user's), and `node_modules`
+  appears only inside a plugin, as its dependencies, which the watcher skips. So a root is installed only when the app
+  marks it (`{ path, installed: true }`), with no inference from any path: an installed root is listed once, never
+  watched and never read at an apply, and every other root is source. Installed is the app's flag; the packaged app
+  (ERNDL-732 Desktop app, installer and code signing) passes it for its shipped root. The kit takes it on its built-in
+  root (`AppOptions.root`), and p3's start passes it for its release (installed by npm).
+
+- **The plugins state names the changed base files (ERNDL-1315; main session, 2026-11-30, D222, D225 and D226 of the
+  p4 rework's decision log):** the problem: p4's owner page shows "restart needed" with the changed base files live
+  (its Plugins tab and chip, ERNDL-1312), but `PluginsState.base` was a flag, and the files came only from
+  `changedBase(context)`, which sweeps every tracked base path per call (about 21 µs per file): a page following the
+  marks would show a bare flag or sweep on every notification. The rule: `base` is the list of the files the
+  watcher's comparisons found differing or new (in order, each once, empty when none), exactly what `changedBase`
+  answers after its wait, without the sweep. It is kept from the comparisons events, recordings and sweeps start, so
+  following it reads nothing; a revert whose event was lost stays named until the next sweep. It is one array, kept
+  until a comparison makes a file enter or leave the list, and `changedBase` answers the same array: a change of plugin
+  marks only publishes marks with the same `base`, and a comparison that leaves the list as it was publishes nothing,
+  also one that changes only why a file is named (review round 1: a file new in a base directory that a record also
+  names, gaining or losing the second reason, dropped the array and republished the same list). Rejected:
+  the flag with `changedBase` on each notification (a sweep per look); `Plugins.runs(host)` and a followable discovery
+  beside it (briefly added by D224, withdrawn by D225: the owner page needs neither).
 
 - **A facade re-exposes a reference's named queries (ERNDL-1290; main session, 2026-11-29, D32 and D102 of the p4
   decision log; replaces slice 14's "a `queries` member cannot be re-exposed"):** the problem: a narrow read-only view
@@ -4386,3 +4541,113 @@ Everything else from earlier lists is decided (see the entries above and `packag
 - **The owner's own `self.query` pauses (D134):** in a version with followed members it loads at the reader step only
   when something follows it, and then reads only while something does. Admission readers run for their decision's
   life (a decision always runs).
+
+## Lists over an ordered source (ERNDL-1317, 2026-11-30; the main session's D231 and D232 for the owner)
+
+- **The problem:** p4's lists (things here or above, the management listing, children, roots, people) come from the
+  things layer's access index, in memory. Chord's lists paged only named SQL queries. Paging SQL over the index's
+  visible ids restarts every window at each change of the visible set (x-lists' bench, `/tmp/rework/lists-q1`: a
+  screen with 150 loaded rows back to 50 after one grant, 30 SQL restarts for 30 screens); a second implementation of
+  lists in the index would copy every rule of design §11. Rejected both (D231; owner: "a and b would mean we query
+  sql again and the in memory shit is for nothing").
+- **An own member kind (D232 1):** `ordered(Row, { key, order, direction })`, local only, as `queries`; its
+  implementation is `self.ordered(attach)`, a reference's member a handle only `self.list` reads. Rejected: a
+  followed state member with order metadata, which would have reused 1242's reference members, but those pass frames
+  on at delivery, where a list changing its value can deliver a derive twice in one batch; a list takes a source's
+  change in the commit's adopt phase.
+- **The ops (D232 2):** the provider tells changes as Chord ops on the whole array; top-level splices in ascending
+  order are the cheap path, any other op takes the window's rows whole from the new value (correct, O(window)).
+  `sortedSplices` makes those ops for a provider that recomputes whole and puts equal rows back as the old objects in
+  the handed-over new array. Rejected: provider in-row ops as the cheap path (an index across a sequence of ops needs
+  the arrays between them), and returning a copy of the array (a second O(n) array per change).
+- **The order (D232 3):** as a query's: the declared fields, then the key fields not among them (total), one
+  direction; strings by UTF-16 code unit, `false` before `true`; `compare` on the declaration for providers.
+- **Failures (D232 4):** a failed call fails the lists with their last rows until the next value; an attachment that
+  fails is reported `follow_failed` once per episode and attached again after follow-over's backoff (no new numbers);
+  the object stays live. Rejected: failing the provider `transient`, as a plain `self.follow`.
+- **Restarts (D232 5):** a provider's successor attaches when the lists move to it after it went live; no
+  object-level pre-attach as followed members have. The lists keep their rows meanwhile; a `more` asked then is the
+  successor's.
+- **Limits (D232 6):** a facade re-exposing an ordered member and a list over the object's own source are refused at
+  declaration; `evolve` and `accepts` edits for ordered members are deferred with the `queries` members' ([ERNDL-1318
+  Chord: evolve and accepts edits for ordered and queries members](https://linear.app/earendil/issue/ERNDL-1318);
+  nothing depends on them: p4's sources change in place until its first deploy).
+- **`bool` index columns (D231, D232 7):** table and column-set indexes take non-`opt` `bool()` columns; keys and
+  `orderBy` stay `str()`/`int()`.
+- **The reader generalized:** `query-reader.ts`'s `Reader` reads a `Given<T>` (a named query with its arguments, or an
+  ordered member), so both kinds of list share one lifecycle; `list-ops.ts` holds the splice ops both lists send;
+  `ListRequests`' `ReadKey` and the object's kept end are tagged by the read's kind.
+- **Review round 1 (D241):** both lists share one lifecycle piece (`ListLifecycle`, in `list-lifecycle.ts` since review
+  round 2: requests, kept end, the gap, failure, retirement, pause, the attempt's end, `more`'s wait), each keeping its
+  windows and its `ask`; a lifecycle fix is made once (D3, D96, D125 each touched these bodies). Staging refuses a
+  facade re-exposing an ordered member as the member check does. What a list reads is named when the member resolves
+  (the reference bound), not at the factory. A source reads a change's ops once (`ascendingSplices`) and each window
+  walks the splices only until the first past it; requests carried to a window's first value are read with one copy; a
+  kept end is the window's end before its first value. A failed call before the attachment resolved fails the member of
+  an attachment that stays; the attachment lets go of that call once resolved; a deferred attach starts only with a
+  window still open; a list lets go of a retired source's window at once (the gap keeps its value, end and requests; a
+  pause ends the gap). The own-source refusal (6c) stays a runtime check (declaration policy): two brands would need
+  local references to map ordered members apart from `Implementation<C>`, a second mapped type for one refusal.
+- **Review round 2 (D250):** a window walks a change's splices as far as the new sorted rows can still reach it: an
+  unchanged row behind its rows that no splice took out, or a row put in past its end once no later splice can take a
+  window row out, stops the walk (a removal crossing the end lets a later splice where it stopped reach the window; a
+  run put in at the end costs one comparison per window). A deferred attach skipped for no demand leaves the source
+  idle (a later window attaches it); the calls an attachment made before it resolved are let go of also when it is
+  let go of or rejects; an attach that throws at its call fails as one that rejects. Staging tells this factory's own
+  `self.ordered` from another's (a handle per recording). A pause ends a list's gap, pinned for both lists.
+- **Review round 3 (D254):** a source reads splices that touch as one (their rows put in the op's own array, or one
+  slice of the new rows when several ops brought them) and drops splices that change nothing, so a window's walk costs
+  the splices that reach it and at most two more (one at its length, the first past it; review round 5) whatever form a
+  provider writes a change in (a run of single-row removals behind every window, no-op splices, single-row inserts past
+  the end before a removal). Taken over the alternative, a stop when the window's last row is its end row: that covers
+  removal runs alone, and runs at the source bound every form with one pass per change. An attachment's observer and
+  settlement reach the source through its token, cut when the source lets the attachment go, so neither keeps a source
+  let go of. Staging compares with this recording's own `self.ordered` handle; another's falls to `oneSource`'s refusal
+  (no module set).
+- **Review round 4 (D263):** the token the runtime's observer keeps holds neither the source nor anything of the host:
+  the report a late attachment's detach needs is the settlement's alone, until it settled. The slices of the runs
+  several ops brought are made once the whole change read as splices, so a change that falls back to whole rows copies
+  none. Every change of the source's state goes through one setter, which cuts the token of an attachment the next
+  state does not hold.
+
+## A message of any namespace, formatters per options, preferences by the host's key (ERNDL-1320, 2026-11-30; the main session's D280, D281, D282, D286 for the owner)
+
+- **The problem:** a page renders other plugins' messages (a denial, a tick's label, an author line), and Chord
+  rendered only through a plugin's own bound `t`. p4's hand-made renderer called catalog functions outside the
+  language (`formatTime` in the process locale: "Nov 3, 2026" for a German reader where `t` gives "03.11.2026"),
+  crashed on a contributed message that throws, read inherited keys (`constructor`) and fell back to the
+  first-inserted catalog (a pack sorting first by plugin name). Found in ERNDL-1244's round-2 review (Opus S1, Astra
+  must 3).
+- **The bound `t` over the declaration (D281 (b), D282 Q1 and its addendum, D286 must 1):** `renderMessage(message,
+  language)` calls the bound `t.render`'s own function (`renderData`) with the declaration `defineMessages` made
+  (`MessagesSource`: its own catalogs by canonical locale and its first). That object rides on the first entry of
+  `t.translations` (`Translation.declaration`, set by position, so one catalog object under two locales is marked once)
+  and the composed index keeps it per namespace (`TranslationIndex.own`, with its plugin; the first by plugin name, a
+  second reported `registry_conflict`), in the one pass over the table. Same function, same object: `renderMessage`
+  renders as `t` does by construction. Rejected: fixing p4's copy (a hand-made version of a Chord primitive); English
+  then the key; the first-inserted catalog; only the first catalog in the index (round 0: a partial override made
+  `renderMessage` fall to English where `t` takes its own catalog of the locale); rebuilding the own catalogs from a
+  contribution's rows (round 1: an override in the plugin's own contribution replaced its own catalog, and a bundle of N
+  namespaces was walked N times); positional parts for the lookup (round 1: a larger change of the shared code than
+  passing the declaration). `Translations` stays version 1: the field is optional in contributions and only Chord reads
+  `own`.
+- **A `Language` required (D282 Q2 (a)):** before a host follows a language the caller shows the key. A namespace the
+  host has no declaration of shows the key, reported `unknown`: a plugin whose messages others show contributes its
+  catalogs on every client kind that shows them (D286 should 5).
+- **Formatters per language and options object (D281, Opus S2):** a `WeakMap` by the options object inside the one by
+  the language; the defaults are constants in the same maps. A formatter costs about 34 µs, a format about 1 µs.
+  Outside a render nothing is kept (D282 Q4): no hot path, and the platform's default locale can change. **Accepted
+  cost (D286):** an options literal per call is about 7 µs slower than before (its formatter is made as before and
+  also filed under a key that dies at once); nothing tells a literal from a constant at the call, and a cache by the
+  options' content would compare them serialized (refused by the code rules). Docs point to constants, one per variant.
+- **Preferences by the host's key (D280 (a), D282 Q3 (a)):** `FacetHost.principalKey(principal, context)` exposes the
+  host's key function (valid for the host's life); `preferenceFacet` keys picks by it, so an app whose key leaves the
+  sign-in out keeps one pick per person. Rejected: per-device choices; giving remote factories the key. **Stored keys
+  (D286 must 2, D294 must 1):** every pick is stored under `~` and the host's key: an object lists array-index keys
+  (`"42"`) first, so such a chooser counted as the earliest and was evicted at once at the 10,000 bound. Round 2 kept a
+  key starting with `{` bare so default-key stores stayed readable; but a custom key that is itself JSON then met
+  another principal's old entry (an app keying profile "notes" as `{"id":"local:notes",...}` read what profile
+  "local:notes" chose before the upgrade). Old stores don't matter (Mario, D294: p4 isn't deployed; p2 and p3 lose a
+  language or theme pick once), so one rule: old picks are never read again and age out under the bound. Rejected: an
+  order list beside the picks (a splice per choice); the `{` carve-out; migrating old entries (they can't be told
+  apart from a custom JSON key).

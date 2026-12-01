@@ -60,7 +60,8 @@ versions and adapters · 28 building: slices · 29 telemetry · 30 cost model ·
 | derive | a value computed from watchables |
 | named query | a query a store offers under a name, its argument schema in the contract (`queries`, `self.queries`, section 11; slice 14) |
 | live query | rows kept current by commits: the owner's own window (`self.query`), or a named query read by any object on the store's host (`self.liveQuery`) (section 11) |
-| list | a named query a screen loads more of: its rows from the start of the order through one end (`self.list`, section 11; slice 14) |
+| list | a named query or an ordered member a screen loads more of: its rows from the start of the order through one end (`self.list`, section 11; slice 14, ERNDL-1317) |
+| ordered member | rows a provider keeps in memory in a declared, total order, which lists read (`ordered(Row, { key, order })`, `self.ordered`, section 5, 11; ERNDL-1317) |
 | column set | the columns of a table its contract declares for other plugins' conditions and joins (`defineColumns`, section 10; slice 14) |
 | probe | one keyed statement by which a commit asks whether a written row can be in a read, before running the read again (section 10; slice 14) |
 | admission | a remote type's, or a route's, decision before anything is built or started: a typed value for the factory, or a denial (sections 3, 6; slice 14) |
@@ -282,7 +283,7 @@ background, as a tagged `HostError`: `listener_error` (a watch listener threw), 
 threw), `activation_failed { object, failure }`, `close_failed { object, native, error }`, `close_timeout { object,
 native }`, `drain_timeout { object }`, `protocol_error { error }`, `link_closed { reason: "heartbeat", role }` (slice 15
 §4), `resolve_failed { address, error }`; later routine
-errors (slice 5), `derive_failed { object, member?, error }` (a derive's compute threw, once per failure episode, slice 6a), the registries' `registry_conflict { registry, message, plugins }`, `registry_failed { registry, error }`, `contribution_failed { registry, plugin, type?, error }` and `contribution_refused { registry, plugin, type?, version }` (each once per episode, slice 8), `object_failed { object, failure }` (a live object failing, slice 6a, `broken`; `transient` when a `self.follow` source failed, slice 6b R4; `failure` where the value is a `FailureCause`, `error` otherwise, 2026-10-27), `follow_failed { object, error }` (a `self.follow(over, attach)` source failed while live: the member is failed, the object live; once per failure episode, ERNDL-1191), `job_interrupted { object, job, id, restarts }` (a persisted run ended at the restart limit, slice 6b D6), `parked_long { object, waitingFor, state, since }` (an attempt parked longer than its `readyTimeout`, whatever its blocker, once per parking episode: a diagnostic of a ring across hosts started at the same moment or a long wait, slice 7a, audit A11, §6), the reports of mistakes that would otherwise look like slowness (decision "Mistakes that wait are reported at once", 2026-11-03): `registry_undeclared { registry, plugins }` (at a publication, or when a host-lifetime object's contributions enter, a registry with contributions and no provider here, naming its contributing plugins; again only once they change), `unbound_long { waitingFor, error, since }` (a request waiting unbound after the publication, below) and `transaction_cancelled { object, error }` (§8), and `storage_failed { error }`
+errors (slice 5), `derive_failed { object, member?, error }` (a derive's compute threw, once per failure episode, slice 6a), the registries' `registry_conflict { registry, message, plugins }`, `registry_failed { registry, error }`, `contribution_failed { registry, plugin, type?, error }` and `contribution_refused { registry, plugin, type?, version }` (each once per episode, slice 8), `object_failed { object, failure }` (a live object failing, slice 6a, `broken`; `transient` when a `self.follow` source failed, slice 6b R4; `failure` where the value is a `FailureCause`, `error` otherwise, 2026-10-27), `follow_failed { object, error }` (a `self.follow(over, attach)` source failed while live: the member is failed, the object live; once per failure episode, ERNDL-1191; also an ordered source's failure, once per episode for the source while its lists fail quietly, ERNDL-1317), `query_failed { object, query, error }` (a live read's run failed after its object went live, once per episode; for a list over an ordered member only a failure of its path, `query` the member's label), `job_interrupted { object, job, id, restarts }` (a persisted run ended at the restart limit, slice 6b D6), `parked_long { object, waitingFor, state, since }` (an attempt parked longer than its `readyTimeout`, whatever its blocker, once per parking episode: a diagnostic of a ring across hosts started at the same moment or a long wait, slice 7a, audit A11, §6), the reports of mistakes that would otherwise look like slowness (decision "Mistakes that wait are reported at once", 2026-11-03): `registry_undeclared { registry, plugins }` (at a publication, or when a host-lifetime object's contributions enter, a registry with contributions and no provider here, naming its contributing plugins; again only once they change), `unbound_long { waitingFor, error, since }` (a request waiting unbound after the publication, below) and `transaction_cancelled { object, error }` (§8), and `storage_failed { error }`
 (slice 6a), which every app must handle: Chord never ends the process,
 the app exits with its own code for its supervisor or reopens.
 
@@ -628,8 +629,9 @@ drops, folds or resets.
   and links": no guest kind; what a person may reach is data, read by admissions).
 - **Links stamp principals.** A caller's own data never sets its principal.
 - **The principal key** maps a principal to its object identity (`principalKey`, default canonical JSON; cached per
-  principal object; the same function on every host). It should include connection provenance and grant revision, so
-  a revoked grant's objects are distinct from a new grant's **(carried over)**.
+  principal object; the same function on every host; a facet reads it as `host.principalKey`, §16). It should include
+  connection provenance and grant revision, so a revoked grant's objects are distinct from a new grant's **(carried
+  over)**.
 - **Principals on holds** (slice 4a; owner, 2026-10-23): a `hold` carries `principal?` and `incarnation?`. The receiver
   uses them **only on its parent link**; everywhere else they are ignored and the link's principal and peer
   incarnation apply (a tab cannot claim to be the owner; a relay overwrites what a client sent). Calls carry neither: a
@@ -701,7 +703,7 @@ export const NoteStore = local("notes.store", { version, params, members });
 | factory | `(params, principal, self)` returning every member; `(params, principal, admitted, self)` for a type with an admission (declared `admission` or ticks) | `(params, self)` returning the members |
 | arguments | validated once at the provider for every caller (compiled closed schema, R7, Q12); unknown fields rejected; passed by reference on the same host | validated the same way (Q15), never copied |
 | results | not validated; passed by reference on the same host | not validated, not copied |
-| members | state (JSON), methods (JSON plus bytes) and events (JSON) | plain-data state, methods and events (`event(schema)`); no `opaque`, no callbacks |
+| members | state (JSON), methods (JSON plus bytes) and events (JSON) | plain-data state, methods and events (`event(schema)`), keyed, `queries` and ordered members; no `opaque`, no callbacks |
 | `ctx.principal` in methods | the caller | the host's principal (none on a client); references a local object makes act as the host |
 
 ```ts
@@ -719,34 +721,35 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
 }), { admit: (params, principal) => constant(principal.kind === "owner" ? allow({ granted: ["manage"] }) : allow({})) });
 ```
 
-- **Ticks** (D149, superseding slice 15's `grantable(...)` and `flags`; decisions "Ticks replace grantable members and
-  flags", "Ticks across versions"): a remote contract declares one shape for every caller and `ticks: { name: { label?,
-  gives? } }`, what an admission may grant. `gives` names members (state, event or method) and other ticks of the same
-  contract; a member some tick gives (a **given**, or grantable, member) exists for a caller only if a granted tick
-  gives it, directly or through the ticks it gives; a member no tick gives is plain, there for everyone admitted; a
-  tick that gives nothing is a right of its own (a permission or contribution that is no member, as notes' Export).
-  Chord takes the closure: granting `manage` above grants `write` and `export` and the members they give; a tick that
-  reaches itself is refused (`notes.ticks.b.gives: a cycle of ticks (a → b → a)`, named at the tick that closes it), as
-  an unknown name or a name given twice. The label is a message as data (`MessageData`, §23: `messages.message("tickWrite")` of the plugin's
-  `defineMessages`, typed by its catalog), optional in Chord, which the access UI renders in the viewer's language
-  (decision "Flag labels are messages", 2026-11-26); declaration refuses a label that is no message (`MessageSchema`,
-  the shape only). A contract file may import its plugin's `messages.ts` (`plugin-authoring.md`, "What a plugin may
-  import"). A name is one member or one tick, never both, across the whole history (types and declaration; D153 Q5): an
-  older version's names are read by name. `TickName<C>` is the union of a contract's ticks, `GrantedName<C>` of its
-  ticks and the members they give. `ticksOf(contract)` lists the current version's ticks with their labels and what
-  they give (the things layer's Who may table reads them). A contract with ticks takes an admission (`admit` required,
-  §6). `local` contracts have none. **The types read `gives` exactly** (D183): it is absent, `undefined` or a literal
-  tuple (inline, `as const`, or `as const satisfies TickDeclaration<...>`); an optional or widened one (a
-  `TickDeclaration<"photo">` variable, a `"photo"[]`) could hold any of its names at runtime, while a provider returns
-  a builder for exactly the members a tick gives, so it is refused, its `gives` typed as the message `"declare gives as
-  a literal tuple: inline, as const, or as const satisfies TickDeclaration<...>"`; `evolve`'s `addTick`, `changeTick`
-  and `splitTick` take the same, and a union refuses (a slot that may be either name, `[choose(flag)] as const`, a
-  union of tuples, of declarations, also where one alternative is assignable to another, or of whole tick tables:
-  each alternative may give other members). A generic wrapper that declares
-  contracts for its callers (p4's `defineThing`) passes their ticks through a `const` type parameter, so the literals
-  reach `remote()`, and types that parameter as `remote`'s checked input (`Parameters<typeof remote<…, { show: D
-  }>>[1]["ticks"]`, example in `test/contracts/declare.test.ts` "let a generic wrapper ..."), so the check reaches its
-  callers.
+- **Ticks** (superseding slice 15's `grantable(...)` and `flags`; decisions "Ticks replace grantable members and
+  flags", "Ticks across versions"): a remote contract declares one shape for every caller and `ticks: { name: {
+  label?, gives? } }`, what an admission may grant. `gives` names members (state, event or method) and other ticks of
+  the same contract; a member some tick gives (a **given**, or grantable, member) exists for a caller only if a
+  granted tick gives it, directly or through the ticks it gives; a member no tick gives is plain, there for everyone
+  admitted; a tick that gives nothing is a right of its own (a permission or contribution that is no member, as notes'
+  Export). Chord takes the closure: granting `manage` above grants `write` and `export` and the members they give; a
+  tick that reaches itself is refused (`notes.ticks.b.gives: a cycle of ticks (a → b → a)`, named at the tick that
+  closes it), as an unknown name or a name given twice. The label is a message as data (`MessageData`, §23:
+  `messages.message("tickWrite")` of the plugin's `defineMessages`, typed by its catalog), optional in Chord, which
+  the access UI renders in the viewer's language (decision "Flag labels are messages", 2026-11-26); declaration
+  refuses a label that is no message (`MessageSchema`, the shape only). A contract file may import its plugin's
+  `messages.ts` (`plugin-authoring.md`, "What a plugin may import"). A name is one member or one tick, never both,
+  across the whole history (types and declaration): an older version's names are read by name. `TickName<C>` is the
+  union of a contract's ticks, `GrantedName<C>` of its ticks and the members they give, and `CurrentTicks<C>` (type
+  only) the current version's ticks with what each gives, for a helper that narrows a reference by ticks (p4's
+  `withTicks`). `ticksOf(contract)` lists the current version's ticks with their labels and what they give (the things
+  layer's Who may table reads them). A contract with ticks takes an admission (`admit` required, §6). `local`
+  contracts have none. **The types read `gives` exactly**: it is absent, `undefined` or a literal tuple (inline, `as
+  const`, or `as const satisfies TickDeclaration<...>`); an optional or widened one (a `TickDeclaration<"photo">`
+  variable, a `"photo"[]`) could hold any of its names at runtime, while a provider returns a builder for exactly the
+  members a tick gives, so it is refused, its `gives` typed as the message `"declare gives as a literal tuple: inline,
+  as const, or as const satisfies TickDeclaration<...>"`; `evolve`'s `addTick`, `changeTick` and `splitTick` take the
+  same, and a union refuses (a slot that may be either name, `[choose(flag)] as const`, a union of tuples, of
+  declarations, also where one alternative is assignable to another, or of whole tick tables: each alternative may
+  give other members). A generic wrapper that declares contracts for its callers (p4's `defineThing`) passes their
+  ticks through a `const` type parameter, so the literals reach `remote()`, and types that parameter as `remote`'s
+  checked input (`Parameters<typeof remote<…, { show: D }>>[1]["ticks"]`, example in `test/contracts/declare.test.ts`
+  "let a generic wrapper ..."), so the check reaches its callers.
 - **Followed state members** (ERNDL-1242; decisions 138, 141): `listOf(Row)` declares a list member (its value
   `{ rows: Row[], moreAfter: boolean }`) and `whileFollowed(schema)` any other state member that is costly to keep
   live; both mark the member *followed*: a holder has its value, and the provider runs the reads behind it, only while
@@ -773,17 +776,31 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   provider returns a keyed document handle; a consumer on the same host takes `ref.notes.at(key)` in its factory (a
   counted pin: the key stays loaded while the consumer lives) or `ref.notes.watch(key, ctx)`/`get(key, ctx)` anywhere;
   an absent key reads `initial()`, a retirement arrives as the `retired` flag (a derive over it carries the flag on).
-  Across links, a view per entity (`NoteView { session, id }`) is held as an ordinary remote object.
-  **Named queries** (slice 14; `local` contracts only): `members: { sessions: queries(SessionRow, { visible:
-  argsSchema, one: argsSchema }) }`; the provider returns what `self.queries` gave, or, as a facade, a reference's
-  `queries` member (`persons: store.persons`, listing a subset with the owner's schemas: section 11); a consumer on the
-  same host reads one with `self.liveQuery`, `self.count` or `page` (section 11).
-  **Host-keyed members** (decision "Documents and table rows can belong to a host", 2026-11-09; spec
-  `host-keyed/spec.md` §1): `keyed(schema, Session)` keys the member by addresses of a host kind; its implementation is
-  a handle of a definition keyed by that kind (`keyed: Session`; another key kind fails the activation), the
-  reference's member takes addresses (`ref.meta.at(Session({ id }))`, checked and encoded to the canonical key), and
-  the kind's name joins the member's normal form (`{ keyed, key }`; string-keyed members keep their fingerprints). A
-  changed key kind is a change `accepts` can only refuse (a value mapping cannot map keys).
+  Across links, a view per entity (`NoteView { session, id }`) is held as an ordinary remote object. **Named queries**
+  (slice 14; `local` contracts only): `members: { sessions: queries(SessionRow, { visible: argsSchema, one: argsSchema
+  }) }`; the provider returns what `self.queries` gave, or, as a facade, a reference's `queries` member (`persons:
+  store.persons`, listing a subset with the owner's schemas: section 11); a consumer on the same host reads one with
+  `self.liveQuery`, `self.count` or `page` (section 11). **Ordered members** (ERNDL-1317, D231, D232; `local` contracts
+  only, refused in a remote one's state and events): `members: { rows: ordered(ThingRow, { key: ["thing"], order:
+  ["hidden", "name"] }) }` declares rows a provider keeps in memory in a total order: the `order` fields, then the `key`
+  fields not among them (as a query's order), one `direction` (`"asc"` by default). Key and order fields are required
+  fields of the row (an `obj(...)`) of `str()`, `int()`, `num()`, `bool()` or `oneOf(...)` of one type; strings compare
+  by UTF-16 code unit, numbers by value, `false` before `true`. The declaration's `compare(a, b)` is that order, for
+  providers to sort with. The member's node in the normal form is `{ ordered: { item, key, order, direction } }`
+  (contracts without one keep their fingerprints); `evolve` carries it over unchanged (its edits and `accepts` mappings
+  are deferred with the `queries` members', [ERNDL-1318 Chord: evolve and accepts edits for ordered and queries
+  members](https://linear.app/earendil/issue/ERNDL-1318), D232 6b). The provider returns what `self.ordered(attach)`
+  gave (section 11, "Lists over an ordered source"); a consumer on the same host reads it only with `self.list(name,
+  ref.rows, { first })`: the reference's member is a handle, no watchable. **Limits** (D232 6a, 6c): an ordered member
+  is what the factory's own `self.ordered` returned, so a facade re-exposing a reference's ordered member is refused at
+  the member check; and a list reads an ordered member through a reference, so `self.list` over the object's own
+  `self.ordered` source is refused (both also in a reload's staging). **Host-keyed members** (decision "Documents and
+  table rows can belong to a host", 2026-11-09; spec `host-keyed/spec.md` §1): `keyed(schema, Session)` keys the member
+  by addresses of a host kind; its implementation is a handle of a definition keyed by that kind (`keyed: Session`;
+  another key kind fails the activation), the reference's member takes addresses (`ref.meta.at(Session({ id }))`,
+  checked and encoded to the canonical key), and the kind's name joins the member's normal form (`{ keyed, key }`;
+  string-keyed members keep their fingerprints). A changed key kind is a change `accepts` can only refuse (a value
+  mapping cannot map keys).
 - **Methods:** `method()` (no arguments, no result), `method(args)`, `method(args, result)`, `method(undefined,
   result)`. A method without arguments omits them in the API (`ref.bump(ctx)`, implemented as `bump: async (ctx) =>
   …`); `null` is their internal and wire form (owner, 2026-10-22).
@@ -791,12 +808,13 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   a derive, a reference member, `constant(...)`), never a getter; a method is a function `(args, ctx)` or `(ctx)`; an
   event member is an `EventSource<T>` of the attempt's own (`self.events<T>()`) or a reference's `EventMember<T>`
   (re-exposed); a `queries` member is what `self.queries` returned or a reference's `queries` member (re-exposed: a
-  facade, section 11). Activation checks what the factory returned (plugin code): exactly the members it exposes for what
-  was granted (the plain ones and the granted ones; a given state or event member is a builder `() => …` called
-  right after the factory, with declarations open, only if granted; slice 15 §1.3), methods as
-  functions, state members as JSON watchables (a `NativeWatchable` or anything else fails the object `broken` naming
-  the member, Q14), event members as one of those Chord-made values (anything else, another attempt's source included,
-  fails it `broken` naming the member), a re-exposed `queries` member against its source's schemas.
+  facade, section 11); an ordered member is what the attempt's own `self.ordered` returned. Activation checks what the
+  factory returned (plugin code): exactly the members it exposes for what was granted (the plain ones and the granted
+  ones; a given state or event member is a builder `() => …` called right after the factory, with declarations open,
+  only if granted; slice 15 §1.3), methods as functions, state members as JSON watchables (a `NativeWatchable` or
+  anything else fails the object `broken` naming the member, Q14), event members as one of those Chord-made values
+  (anything else, another attempt's source included, fails it `broken` naming the member), a re-exposed `queries` member
+  against its source's schemas.
 - **Event members** (decision "Events: fire-and-forget members", owner, 2026-11-11): the third member kind, a JSON value
   an object emits, delivered once to each reference that was bound to the object before the emit and still is when the
   event is sent, never folded, never kept, never sent to a later holder, dropped for a holder that cannot keep up. Over
@@ -822,11 +840,11 @@ host.serve(Notes, ({ session }, principal, admitted, self) => ({
   labels: a changed tick (added, removed, renamed, split, another `gives`) needs a new version, as a member change
   does. A consumer whose contract does not
   fit waits on its own request; the provider object and its other bindings are not affected.
-- **One kind per name:** a member name has one kind (state, keyed, method or event) for the whole history, and a name
-  is a member or a tick, never both, across the whole history. Enforced at the type level in `remote(...)` and at
-  declaration at runtime. A remote factory returns every member; the reference has the plain ones always and the given
-  ones while granted (§7). A call to a given method not granted fails `forbidden` (the member exists), another unknown
-  one `invalid/member`.
+- **One kind per name:** a member name has one kind (state, keyed, method, event, `queries` or ordered) for the whole
+  history, and a name is a member or a tick, never both, across the whole history. Enforced at the type level in
+  `remote(...)` and at declaration at runtime. A remote factory returns every member; the reference has the plain ones
+  always and the given ones while granted (§7). A call to a given method not granted fails `forbidden` (the member
+  exists), another unknown one `invalid/member`.
 - **Params** (owner, 2026-10-21/22): a flat record of required fields, each `str()`, `int()`, `bool()` or `oneOf(...)`
   of string literals, constraints allowed (`str({ pattern })`, `int({ min: 0 })`); no defaults, optional, nested or
   unknown fields. Checked for every caller with one compiled closed-object pi-schema check (a missing or extra field
@@ -1784,6 +1802,8 @@ Spec `host-keyed/spec.md` §2 to §5.
 | live query (named) | the first `n` rows of a named query, live | `self.liveQuery(namedQuery, args, { first })` |
 | count | the exact number of rows of a named query: every matching row read on each run | `self.count(namedQuery, args)` |
 | list | a named query a screen loads more of; backs a `listOf` member, runs only while followed | `self.list(name, [[namedQuery, args]], { first })` |
+| ordered member | rows another runtime keeps in memory in a declared order (an access index), attached while a list reads them | `ordered(Row, { key, order })`, `self.ordered(attach)` |
+| list over an ordered member | the member's rows a screen loads more of, no store read | `self.list(name, ref.rows, { first })` |
 | plugin database | derived data only: full-text search, caches (rebuilt, never synced) | a native opened by its owner |
 
 App state lives in Chord documents; only transcript-bound data (entries, documents that fork and rewind with a
@@ -1878,17 +1898,19 @@ self.liveQuery(self.get(People, {}).persons.ofIds, { persons: ids }, { first: 50
   over a facade is a holder of the inner one.
 - **When a facade ends** (its seal at a reload, after the drain's open part; its failure; its removal; the end of its
   object), its follows end and its holders are told `gone` for its re-exposed members. A reader that read through it
-  retires its read, as a direct reader's read retires with its provider: a live query or count ends its subscription
-  and keeps its last value (no failure call), a list lets go of its windows (their queries, rows and decoding: a run
+  retires its read, as a direct reader's read retires with its provider: a live query or count ends its subscription and
+  keeps its last value (no failure call), a list lets go of its windows (their queries, rows and decoding: a run
   computed before adopts into nothing) and keeps its rows, its kept end and its requests, so a `more` asked in the gap
-  is the successor's (as one asked while a provider restarts). When the successor is live the readers are told
-  (`instance` through their own reference, `moved` from a restarted inner facade) and read through the new path: a
-  list from its kept end with the requests asked meanwhile. A removed facade's readers keep their rows. The owner
-  tells no `gone`: its reads retire with its attempt, for direct and facade readers alike. **Restart cost:** a facade's
-  restart costs its readers what a provider's restart costs a direct reader: each live query or count it alone held
-  runs again on the successor (a read a direct reader keeps open is taken at once), each list reopens through its
-  kept end; equal rows send no frame. The owner's restart under a live facade costs facade readers what it costs
-  direct ones. A list through a facade keeps its end by the facade's path (the facade, its member, the name).
+  is the successor's (as one asked while a provider restarts), unless nobody follows the list meanwhile: a pause ends
+  the gap, its waiting and later `more` calls answer `null` and it opens a first page when followed again (D3). When the
+  successor is live the readers are told (`instance` through their own reference, `moved` from a restarted inner facade)
+  and read through the new path: a list from its kept end with the requests asked meanwhile. A removed facade's readers
+  keep their rows. The owner tells no `gone`: its reads retire with its attempt, for direct and facade readers alike.
+  **Restart cost:** a facade's restart costs its readers what a provider's restart costs a direct reader: each live
+  query or count it alone held runs again on the successor (a read a direct reader keeps open is taken at once), each
+  list reopens through its kept end; equal rows send no frame. The owner's restart under a live facade costs facade
+  readers what it costs direct ones. A list through a facade keeps its end by the facade's path (the facade, its member,
+  the name).
 - **A gap in the path is no failure** (D125): a reader that reads again (a move, or its arguments changed) while
   resolving its path finds a reference or object on it not live yet (by its state: unbound, waiting with no failure,
   or activating with no old attempt serving; the resolution answers `loading`, `failed` or the declaration, before
@@ -2017,6 +2039,116 @@ range is in that commit's frame (no cap: what a commit reads follows what it wro
   has loaded. A keyed document's keys still have no live list. Lists over several named queries merged into one,
   and windows shared by readers of the same target (ERNDL-1176) are carry-over
   (`slices.md`).
+
+**Lists over an ordered source** (ERNDL-1317; D231, D232; `host/ordered-source.ts`, `ordered-member.ts`,
+`ordered-window.ts`, `ordered-list.ts`, `sorted-splices.ts`). Problem: rows that live in memory (the things layer's
+access index: who sees what, computed there) cannot be a named query, and paging them by SQL over the index's ids
+restarts every window at each change of the visible set (x-lists' bench: 150 loaded rows back to 50 after one Read
+granted; 30 SQL restarts for 30 screens), while a second implementation of lists in the index would copy every rule
+below. So Chord lists read an ordered member:
+
+```ts
+export const ThingRows = ordered(ThingRow, { key: ["thing"], order: ["hidden", "name"] });
+export const ThingsSource = local("things.things-source", { version: 1, params: { workspace: str(), caller: str() },
+  members: { rows: ThingRows } });
+host.serve(ThingsSource, (params, self) => ({
+  rows: self.ordered((observer, ctx) => index.source(params, observer, ctx)),
+}));
+// the index: after a change, the new sorted array and the ops on the one before
+observer.advance({ kind: "value", value: after, ops: sortedSplices(before, after, ThingRows), retired: false }, ctx);
+host.serve(ThingsList, ({ workspace, view }, principal, _admitted, self) => {
+  const list = self.list("things", self.get(ThingsSource, { workspace, caller: keyOf(principal) }).rows, { first: 50 });
+  return { list: list.value, more: (ctx) => list.more(ctx) };
+});
+```
+
+- **The source** (`self.ordered(attach)`): `attach` has `self.follow`'s shape, a `FollowAttach` resolving with the
+  attachment `{ value, detach }` (`undefined`: absent), its value every row in the member's order (immutable by
+  convention), each change a `WatchCall` whose ops are Chord ops on that array (its `retired` flag is ignored: an
+  ordered member is no document). **Demand** (as ERNDL-1242's readers): it attaches on the microtask after the first
+  list's window opened (a list reads only while followed; outside the window's batch, since the runtime may call Chord),
+  when a window still reads it then (a window opened and closed in one turn attaches nothing, and the source is idle
+  again: a window opening later attaches it), and detaches a microtask after the last window closed, if none opened
+  meanwhile; detached it keeps no rows. Every list over the member of one provider object (screens with equal params)
+  shares one attachment; each list has its own window. A call inside a running batch (a provider adopting in the store's
+  commit step) is applied there, a call outside one in one batch on the next microtask (as `self.follow`'s); applying it
+  tells every window inside that batch's adopt phase, so each list's frame is in the commit. Calls of an attachment let
+  go of count nothing; of the calls before the attachment resolved only the last counts, and is let go of once the
+  attachment resolved, failed or was let go of. **Failures:** a `failed` call fails the source (the windows' lists fail
+  with their last rows, the waiting `more` calls reject), reported `follow_failed { object, error }` once per failure
+  episode; its next value heals it, taken whole; a `failed` call made before the attachment resolved is the same failure
+  of an attachment that stays (its next value heals it). An attach that throws, rejects or answers `undefined`, and a
+  runtime ending the observer `failed`, fail it the same way and attach again after follow-over's backoff (1 s doubling
+  to 60 s, `nextDelay`) while a window is open; the object stays live (D232 4). `end({ kind: "ended" })` is final for
+  that attachment: its rows stay while lists read them, and once none does the source lets them go, and the next window
+  attaches again. The attempt's end detaches it and retires its windows. An attachment's observer and its pending
+  settlement reach the source only through the attachment's token, which the source cuts when it lets the attachment go:
+  a runtime keeping an old observer, or an attach still pending, keeps no source (a superseded provider's source is
+  collected while its attach pends), and a late attachment is detached once, its errors reported.
+- **The ops the windows follow:** top-level splices `["p", [], at, removed, rows]` in ascending order (each at or after
+  the rows the one before put in) are the cheap path, read once by the source as splices of the rows before
+  (`ascendingSplices`: one pass over the ops, whatever the number of windows): splices that touch (one starting where
+  the one before stopped in the rows before) are read as one, whose rows put in are the op's own array when one op
+  brought them, else one slice of the new rows (they stand together there; made once the whole change read as splices,
+  so a change that falls back to whole rows copies none), and a splice that changes nothing is dropped; so two splices a
+  window sees have an unchanged row between them, and a run of single-row ops costs it one splice. Any other ops (`["r",
+  value]`, a move, `s` of a whole row, in-row ops, splices out of order) make each window take its rows from the new
+  value (the rows through its end: a binary search and one slice, then the list's frame a diff of its rows: O(window)).
+  Nothing checks the provider's order: rows out of order are the provider's bug, as any value is its provider's.
+  **`sortedSplices(before, after, ordered)`** gives a provider that recomputes its rows whole those ops by a merge walk,
+  O(before + after): a row of a key at the same place equal to its row before (`sameJson`) is put back into `after` as
+  `before`'s object (`after` is the caller's new array, handed over), so it sends nothing; a changed one is a splice of
+  one row out and one in. A provider that knows what changed (the index's incremental sources) writes the splices
+  itself.
+- **The window** (one per list, `ordered-window.ts`): the source's rows from the start of the order through the end, a
+  position (the end row's values of the effective order, `OrderedEnd`), or all rows while it has none. The first value
+  is a first page (`first` rows, the end at the last of them when more rows follow) or, opening through a kept end, the
+  rows through it exactly (a binary search; the kept end is the window's end from the start, also while its first value
+  has not come or failed); then the pages of the requests carried over, all at once (the count through them, one slice:
+  one copy whatever the number of pages; each request served, also past the source's end). **A change:** the source's
+  splices are walked as far as the new rows, sorted, can still reach the window: the walk stops at an unchanged row
+  behind the window's rows that no splice took out (every later row sorts after it, past the end), or at a row put in
+  past the end once no later splice can take a window row out (a removal that crosses the end lets a splice where it
+  stopped still reach the window: `b, c` out of `a b | c d` and `aa` in where `c` was joins). Each splice is clipped to
+  the window (the rows it takes out before the window's length; the rows it puts in at or before the end, a sorted run,
+  so its front; a splice behind the window's rows puts them in at its length), and within a splice the rows of a key it
+  takes out and puts back that keep their order send their own diff at `["rows", i]` (the SQL list's rule,
+  `list-ops.ts`); the window's rows are one flat copy when a splice reached it (D70's one O(n) term), none otherwise: a
+  change outside the window walks no window row and costs at most two splice visits and at most one row comparison: none
+  for a no-op, one for a single run or a change wholly behind the window (two for a run at its length and another behind
+  it), copies nothing and sends nothing (at most `["s", ["moreAfter"], v]`). **`moreAfter` is exact:** rows follow the
+  window's rows in the source now. **`more`** takes `first` rows behind the end from the source's current rows at its
+  call, in a batch of its own (`batch.within`), the end moved to the last of them or gone when none follows (also with
+  no row behind it: rows arriving later then join); there is no load, so its place among the commits is its call (D77)
+  by construction, and two calls in one turn are two pages.
+- **The list** (`ordered-list.ts`) is read as a reader reads (`query-reader.ts`'s `Reader`, generic over what it reads:
+  `GivenQuery` for a named query, `GivenOrdered` for an ordered member, no arguments): wanted at activation when
+  something follows it, armed, paused and resumed as a named query's list, closed at its attempt's end. Its reference's
+  member (`ReferenceOrdered`) resolves through the binding to the serving instance's source (`resolveOrdered`, D125's
+  states: the source, a gap while nothing serves yet, a failure), and another live instance of its object (a provider's
+  restart) moves it: the list reads the successor's source. What a list reads (the provider object, the member, its
+  order) is named when the member resolves, its reference bound. **The lifecycle** (a failure of what it reads, a
+  retirement, a pause, its attempt's end, the wait of a `more`, the kept end) is every list's, `list-lifecycle.ts`'s
+  `ListLifecycle`, shared with the SQL list (D241). When its source's attempt ends the list lets go of that window, and
+  so of the source and its provider, keeping its value, its kept end and its requests: a `more` asked in the gap is the
+  successor's; a pause ends the gap (its `more` answers `null`). **Requests** (`ListRequests`, its `ReadKey` an
+  `OrderedRead`: provider, member, effective order): a `more` asked while no window can read it (the window's source
+  attaching, a provider restart's gap) is the next window's of the same read, a page per request when it has rows.
+  **Failure:** the list fails with its last rows; a `more` on it with an end rejects with the failure and its page is
+  read at the value that heals it, one without an end (or without a window: its path failed) rejects at once and asks
+  nothing, as the SQL list's; a paused list's `more` answers `null` (D3). **The kept end:** `ChordObject.listMemory`
+  keeps `{ read, end }` by the list's name (a tagged `KeptEnd`); the list's object's successor, and the list reading a
+  provider's successor, open through it exactly; another provider, member or order opens a first page; a paused list
+  drops it (D96 Q6). A provider's successor attaches when the lists move to it, once it is live (no object-level
+  pre-attach, D232 5): the lists show their rows meanwhile and switch in one frame.
+- **Cost:** per change one pass over its ops at the source, and one slice of the new rows per run several ops brought
+  (made once the change read as splices: a change that falls back to whole rows copies none; shared by every window);
+  per list, the splices that reach its window and at most two more, one at its length and the first past it (a
+  comparison per row put in, to the end, and one for the first row past it), and one flat copy of its rows when one did;
+  for a change outside it, at most two splice visits and at most one row comparison: none for a no-op, one for a single
+  run or a change wholly behind the window; per `more` one copy of the window's rows and a slice of the source's; per
+  open list its window's rows (references to the source's rows, shared with the provider) and its end. No store, no SQL,
+  no index of keys. Measured: `benchmarks.md`, "Lists over an ordered source".
 
 ### Followed members and demand (ERNDL-1242; decisions 138, 141; ERNDL-1180's option C)
 
@@ -2514,10 +2646,12 @@ export default defineFacet((host, self) => {         // `self` (contributions) a
   web, TUI) imports it from there; `host.load` accepts only facets typed for the host's `P`, so a factory's `principal`
   reads what it was granted. Nothing is checked at runtime: the principal a factory receives is the one the link stamped.
 - A plugin's per-host setup, **declarations only** (owner, 2026-10-26): `host.serve`, `self.contribute` (slice 8),
-  `host.references`; no natives, no documents (C16 accepted), no routines, no jobs. Everything a plugin does at runtime
-  is done through objects: shared or persisted state and standing behaviour live in a `local` store object with empty
-  params (host lifetime, its own failure domain; its dependents park while it is failed and go on when it recovers), as p2 does (its 63 facets take only
-  `host`). A facet cannot fail after `load`.
+  `host.references`, `host.principalKey(principal, context)` (the host's key function, §4, for data kept per principal
+  as remote objects are: valid for the host's life, in factories too; ERNDL-1320); no natives, no documents (C16
+  accepted), no routines, no jobs. Everything a plugin does at runtime is done through objects: shared or persisted
+  state and standing behaviour live in a `local` store object with empty params (host lifetime, its own failure domain;
+  its dependents park while it is failed and go on when it recovers), as p2 does (its 63 facets take only `host`). A
+  facet cannot fail after `load`.
 - `host.serve(Type, factory, { linger?, accepts?, admit? })` (`admit`: §6, "Admission"): `linger` (milliseconds, 0
   by default; slice 3b) keeps a live object with
   params alive that long after its last reference, so a new reference within that time reuses it with its documents
@@ -2966,7 +3100,7 @@ worker (the reload suite), not only by unit tests. "The page" is any client over
 | code that serves an admission source (slice 14) | nothing while the source only reloads (the last decision is kept); a successor that fails or parks, or a contract the readers' version does not fit, seals the objects that read it until it heals | rejected `unavailable` on a seal | unchanged |
 | a contract change not accepted, or a type removed | the reference waits with its last values (`failed { waiting }`) until the page's code updates or the type returns | calls fail at once with the cause (`contract_mismatch`, `unavailable` not served; §7) | unchanged |
 | a web or terminal plugin | the other plugins untouched, scroll kept; the reloaded plugin's components remount; a page fetches the plugin's new stylesheet inactive before the reload (beside its old one, at most 10 s), applies it with the new code and retires the old one a frame after the reload (a plugin whose new script failed keeps its old stylesheet with its old code, the new one never applied); a remounted reference is live at once if it joins an already live eligible remote object (§7), otherwise it sees that object's loading or failure, or makes a fresh hold; limitation: UI an object contributes stays until its successor is live and can show unstyled during that restart | the reloaded plugin's calls as above | component state starts over; `usePageState`/`scope.pageState` survive |
-| base code (the app's client and worker entries, Chord, React) | applied by restarting the server (the kit builds the base bundles and each worker kind's worker base right after the server listens; no reload applies them, and a worker forked meanwhile runs the server's boot code); the page reconnects to a new base and reloads (the terminal restarts its sandbox): the only case losing what is on screen | calls in flight end with the link | page state lost; in-memory server and worker state lost; stores unchanged |
+| base code (the app's client and worker entries, Chord, React) | applied by restarting the server: an apply answers "restart needed" with the changed files (the kit's `applyChanges`, `restartNeeded`) and rebuilds nothing (the kit builds the base bundles and each worker kind's worker base right after the server listens; no reload applies them, and a worker forked meanwhile runs the server's boot code); the page reconnects to a new base and reloads (the terminal restarts its sandbox): the only case losing what is on screen | calls in flight end with the link | page state lost; in-memory server and worker state lost; stores unchanged |
 
 Order: the server, then every running worker by the same rules, then the clients' scripts.
 
@@ -2994,17 +3128,96 @@ Order: the server, then every running worker by the same rules, then the clients
   coding-agent does: `--omit=dev --legacy-peer-deps --ignore-scripts`). esbuild is an optional peer dependency.
 - **The reload loop:** a watcher marks plugins dirty from the files each facet used (a copied contract dirties every
   user; "Builds staying current" below; a plugin whose build fails stays dirty until an apply ships a successful build)
-  and flags changes of base code (the app restarts its hosts): `base` is content-compared (p3 step 0a), true while a
-  file differs from the bytes a running base artifact read (each base bundle hashes what its loader hands esbuild; the
-  server's own code is recorded after the start by bundling its entry, nothing written or run), is gone, or is a source
-  file new in a base directory; compared once when its watch starts and at each event (reads of one path in order, the
-  latest deciding), so a rewrite with the same bytes or a change and its revert leave no mark. One exception, latched: a
-  file of the server's own code whose timestamps show an edit after the process started is recorded as differing
-  whatever its bytes, since Node may have loaded other bytes than the scan read; it marks `base` until the next restart,
-  even when its bytes are restored (the exact rule: `src/node/app/README.md`, "Plugins"). A build is per plugin (a
-  failed one keeps its old code); `rollout` runs the app's steps in order (server, workers, clients; decision "Slice
-  7b's open points" (3)). A reload control (a button, a CLI, an agent tool) is the app's. One base bundle per surface
-  (host packages and the app runtime) is an app's startup optimization, the web's in slice 11.
+  and names changes of base code (the app restarts its hosts):
+  `base` is content-compared (p3 step 0a), the files, in order (empty when none), that differ from the bytes a running
+  base artifact read (each base bundle hashes what its loader hands esbuild; the server's own code is recorded after the
+  start by bundling its entry, nothing written or run), are gone, or are source files new in a base directory (ones the
+  start's inventory lacks, whatever a base bundle's record names), each named once; compared once when its watch starts,
+  at each event and at each sweep (reads of one path in order, the latest deciding), so a rewrite with the same bytes or
+  a change and its revert leave no mark. The list is kept from those comparisons and never sweeps on its own
+  (ERNDL-1315): following the marks reads nothing, a page shows "restart needed" with the files live, and a revert whose
+  event was lost stays named until the next sweep (an apply's, `changedBase`'s). It is one array, kept until a
+  comparison makes a file enter or leave it: a change of plugin marks only publishes marks with the same `base`, and a
+  comparison that leaves the list as it was publishes nothing, also one that changes only why a file is named (new in a
+  base directory, and now also differing from a record). The identity holds on the watcher's host; a follower over a
+  link gets a new array with every frame.
+  **Every save before an apply counts** (D136, D154, D172, D179, D191, D207, D210): events are not relied on alone
+  (one may not be delivered yet when the apply starts, a watch may have failed, an event may be lost), and no timestamp
+  is trusted either. The watcher keeps what each reader read of every file it tracks: each file a build used (each
+  reader's hash: every facet that read it; a reader's hash goes with that reader, a file with its last), the recorded
+  base files (each record's hash), and what it last saw of each directory of its trees: missing, not listed yet (no
+  descriptor to list it), or listed (its identity, inode and birth time, and its entries with their kind, a link entry
+  with its target (`readlink`: a link unlinked and made again elsewhere, which may reuse its inode, is another); a
+  directory is never listed through a link: a link where a tracked directory was is that directory gone); a tree's own
+  directory stays tracked while it is missing, so it is seen coming back. Nothing under `node_modules` or `.git` is
+  tracked, listed or read: a build's files there (a plugin linked into `node_modules`), base paths given there, and
+  those directories in a
+  tree; a dependency changes by an install. A root is installed only when the app marks it (`{ path, installed: true }`:
+  shipped with the app, changed only by an upgrade, which restarts; D26, D210); Chord infers nothing from a path, and
+  every other root is source. Installed is the app's flag; the packaged app (ERNDL-732 Desktop app, installer and code
+  signing) passes it for its shipped root. An installed root's plugins are never tracked, as they are never watched.
+  What discovery reads (`package.json` files, a package's `chord.plugins`, a checkout's folders, a root's links) is not
+  tracked at all (D191, as D172 did for files): every build (an apply's, a reload's) runs discovery again in full over
+  the roots but the installed ones (each listed once, its first complete listing kept) and takes its result: whatever
+  discovery would find, a build finds, for any layout. A plugin that builds otherwise now is built again with its new
+  record: its files moved, or another root wins it with the same files (its import rules and `load`'s requiredness are
+  that root's; what its facets hold for the sweeps follows the root, D207); a directory plugin whose `package.json` has
+  other bytes asks for an install, and one that became a single-file plugin loses its install mark (it has no manifest
+  to install from). Discovery follows the sweep's rules (D207): each of its calls takes a descriptor of the watcher's
+  limiter under the build's context and the component's close (no call starts after the close, and a caller waiting for
+  the discovery stops at once); a call that finds no descriptor is no answer, never a missing entry or an invalid
+  manifest: the root it was listing keeps its last complete listing whole (its path goes into the `compare_failed`
+  report) and the plugin-set mark (`set`) stays until a discovery reads every root (the change it stands for may be in
+  that root), and a discovery of a root with no complete listing yet fails (the next use tries again); a facet file gone
+  since a kept listing fails its build, the plugin keeping its loaded facet. First uses at once share one first
+  discovery. It costs about 2 ms per build for p3's plugin root (19 plugins), 4
+  ms for p2's built-in root (48), 8 ms for a root of 100 plugins (`benchmarks.md`). An apply (`Plugins.apply`) first
+  reads and hashes every tracked file (in 64 KiB steps, so the event loop turns between steps of a large file) and lists
+  every tracked directory, one read per path (about 21 µs per file: an apply over the page's 251 base files and 20
+  plugins about 9 ms, their discovery again included, 3,000 files about 62 ms; a large file about 0.7 ms per MiB, its
+  longest event-loop turn about 0.06 ms; about 100 B kept per tracked file of a build; `benchmarks.md`), and marks what
+  changed as its event would have: a directory's entries that came, went, are another kind (a file now a directory) or
+  another link, a directory gone or replaced, a file whose bytes are not the ones one of its readers got (a same-bytes
+  save rebuilds nothing; a reader still on older bytes is rebuilt whatever another reader read since, also one whose
+  file was saved during its build after the build read it). A base file's read is its comparison, both ways (a revert
+  clears its mark), also for a file a plugin reads; every known base file is compared, an addition too (removed again,
+  it is no longer new). A directory new to the watcher (appeared, replaced, or found in a listing) is listed in the same
+  sweep through the same limiter, recursively, and tracked with that listing, the one that named its files to compare: a
+  file saved there after it is new to the next sweep; one gone before it could be listed (a new one, or a tracked one
+  its own listing finds gone while its parent's names it) is left out of its parent's listing, so one made there later
+  is new (nothing is kept for it; a file or link of that name stays). What a sweep saw becomes what was last seen only
+  after its changes were marked: an aborted or closed sweep marks, tracks and consumes nothing, and a query beside a
+  sweep that has not marked yet sees the change too. Reads go through one limiter per watcher, at most 8 open at once
+  (reads run on libuv's threadpool, 4 threads by default: more in flight adds no throughput while each holds a
+  descriptor; every path is still read, 8 at a time; a read still waiting when the apply's context or the watcher ends
+  is dropped, one admitted after it starts nothing, one under way stops at its next step, a listing starts no step after
+  it; a file's read ends at a read of nothing, or at a short read once the size `fstat` gave is in: a small file in one
+  read, a partial read reads on), each opened without blocking and checked to be a regular file on its descriptor (a
+  pipe put where a file was differs, also one whose read ends at once). A read that finds nothing there or something
+  that cannot be what ran differs; one that finds no descriptor (the process is out of them elsewhere) is no answer: the
+  path keeps its marks, is read again at the next sweep (a new base file too) or event; a directory new to the watcher
+  that could not be listed is tracked unlisted and listed by the next sweep (never taken for an empty one); every such
+  path of a sweep is reported in one report (`PluginsError` `compare_failed`).
+  `changedBase(context)` sweeps the base paths, waits for the comparisons it and the events started (bounded by its
+  context and the close) and names the files: what an app answers as "restart needed" (decision "A base change answers
+  restart needed": no base is rebuilt or restarted live, any base change is applied by a restart), the same array the
+  marks' `base` holds once its comparisons ended; an apply answers them too (`restartNeeded`, after its own sweep). At
+  the close it has three cases: closed while its sweep runs, it rejects with the close's reason (the close ends a sweep
+  under way); closed after its sweep, its wait for the comparisons under way ends and it answers what the comparisons
+  that finished before the close found (one still reading is dropped); called once closed, it answers what the watcher
+  knew at its close, reading nothing. An apply closed before its rollout runs no step; a build or a discovery ending
+  after the close leaves nothing tracked. A file a base read and a plugin uses marks both (an API re-exporting plugin
+  files). Every comparison reads without blocking: a pipe put where a file was
+  never holds it (it differs). One exception, latched: a file of the server's own code whose timestamps show an edit
+  after the process started is recorded as differing whatever its bytes, since Node may have loaded other bytes than the
+  scan read; `base` names it until the next restart, even when its bytes are restored (the exact rule:
+  `src/node/app/README.md`, "Plugins").
+  That rule alone trusts the file system's timestamps: an edit in that window whose timestamps do not show it (a coarse
+  or skewed clock) goes unseen there. A root the app marks installed (D210) and a plugin it links are discovered once
+  and built, never watched. A build is per plugin (a failed one keeps its old code); `rollout` runs the app's steps in
+  order (server, workers, clients; decision "Slice 7b's open points" (3)). A reload control (a button, a CLI, an agent
+  tool) is the app's. One base bundle per surface (host packages and the app runtime) is an app's startup optimization,
+  the web's in slice 11.
 - Project plugins, trust, snapshots, scopes and npm/git package installs: `apps/p2/docs/plugin-loading.md` (still the
   reference for those; not in 7c).
 
@@ -3414,9 +3627,11 @@ draining old holder without polling).
   that wants them mapped passes the flag in `execArgv`, at that cost. `execArgv` and `env` apply to every fork as before (modules an `--import` names load from disk at each fork).
   The files live in one private temporary directory (0700, written again into a new one when a cleaner removed one of
   them), removed at `close`. The worker's side alone is `@earendil-works/chord/workers/child` (`workerMain`,
-  `processLock`, and the crossing of errors and reports over the control channel, `crossed`, `uncrossed`,
-  `crossedReport`, `uncrossedReport`, which an app's own runner uses to cross them as the component does): a worker
-  entry importing it loads no esbuild. Plugins are unaffected: workers evaluate the server's
+  `processLock`, and what an app's own runner uses to work as the component does: the crossing of errors and reports
+  over the control channel, `crossed`, `uncrossed`, `crossedReport`, `uncrossedReport`, and the rollout's comparison
+  of what a worker runs with a set, `startSetOf`, `sameStart` (a starting worker by its start set, D144) and `runsAll`
+  (a ready one by what it says); such a runner's process link is the root's `TellingLink`, which tells who closed it,
+  ERNDL-1309): a worker entry importing it loads no esbuild. Plugins are unaffected: workers evaluate the server's
   built scripts. Cost: a build at start (the kit's test worker 55-100 ms, p2's session worker 215-250 ms, 4.2 MB of
   code); a fork then loads the entry and its static chunks (the kit's test worker 60 ms instead of 360 ms from source,
   p2's 350 ms instead of 760 ms; on a phone, splitting and the child entry took p2's fork from 690 to 301 loaded
@@ -3548,20 +3763,28 @@ entry. Opinionated and small: an app is its API, its built-in plugins and a star
   "apply changes" call builds and rolls out to the server, then every running worker. The kit serves it to the owner
   as a remote object on the server, `AppChanges` (`chord.app.changes`, params `{}`; decision "The kit serves the reload
   control", owner, 2026-11-11; not built yet): state `marks` (the plugins component's state: `dirty`, `install`, `set`,
-  `base`) and `apply()`, which runs `applyChanges` and answers each step's host and the plugins whose new code failed
-  and kept the old; any other principal is refused `forbidden`. Pages, terminals and agent tools use the one object.
-- **Restart needed:** `plugins.state.base` compares base code with what runs by content (§21, the reload loop, with
-  its one latched exception): the app's `base` files and directories hashed at start, the server's own code (a
-  best-effort static scan of its entry, `process.argv[1]`, bundled by esbuild with the server's conditions only to
-  record what it reads: the literal imports of the start script's graph, lazy ones included, never a computed
-  `import(x)` or a loader's module; an unresolved import left out, a failed scan reported), and the bytes each base
-  read (the page's, the terminal's, each worker kind's), compared once when the kit watches them and at every change.
-  The bases' records and the scan are added after the start, off its path (`app.baseWatched`; until it settles `base`
-  is not known; the close does not wait for it): the server answers meanwhile. The latched exception covers the
-  window between Node loading the server's modules and the scan reading them; an edit whose timestamps do not show it
-  (a coarse or skewed file system clock) goes unseen there. The page's and the terminal's base resolve packages with
-  the server process's conditions (`--conditions`/`-C` of its flags and `NODE_OPTIONS`), or the app's
-  `web.conditions`/`tui.conditions`; a worker kind's with its own `execArgv`.
+  `base`, the changed base files) and `apply()`, which runs `applyChanges` and answers each step's host, the plugins
+  whose new code failed and kept the old, and the base files a restart would apply (`restartNeeded`); any other
+  principal is refused `forbidden`. Pages, terminals and agent tools use the one object.
+- **Restart needed** (decision "A base change answers restart needed"): `plugins.state.base` names the base files that
+  differ from what runs, compared by content (§21, the reload loop, with its one latched exception): the app's `base`
+  files and directories hashed at start, the server's own code (a best-effort static scan of its entry,
+  `process.argv[1]`, bundled by esbuild with the server's conditions only to record what it reads, in the base child,
+  killed at the close: the literal imports of the start script's graph, lazy ones included, never a computed `import(x)`
+  or a loader's module; a static import of a file that does not resolve recorded as gone, any other unresolved import
+  left out, a failed scan reported), and the bytes each base read (the page's, the terminal's, each worker kind's),
+  compared once when the kit watches them and at every change. A base that did not build is recorded as never built (its
+  entry with a hash no bytes have), so `base` names it until a restart builds it. `applyChanges` answers the rollout's
+  result and `restartNeeded`, the base files changed (in order, after the apply's sweep: every save completed before the
+  call counts); nothing is rebuilt or restarted live. An apply during the start's recording (before `app.baseWatched`
+  settled) waits for it, bounded by its context and the close, so its answer covers the code the start records; once its
+  rollout ran it never rejects (the answer waits for comparisons under way or the close, not the caller). The bases'
+  records and the scan are added after the start, off its path (`app.baseWatched`; until it settles `base` is not known,
+  an empty list may mean "not compared yet"; the close does not wait for it): the server answers meanwhile. The latched
+  exception covers the window between Node loading the server's modules and the scan reading them; an edit whose
+  timestamps do not show it (a coarse or skewed file system clock) goes unseen there. The page's and the terminal's base
+  resolve packages with the server process's conditions (`--conditions`/`-C` of its flags and `NODE_OPTIONS`), or the
+  app's `web.conditions`/`tui.conditions`; a worker kind's with its own `execArgv`.
 - **Startup cost:** `startServer` resolves once the server listens; nothing it built is kept between starts (owner
   decision "A"). The web and terminal base bundles and each worker kind's worker base are built right after the listen,
   at once, from the files as they are then (`app.basesBuilt` settles once every build ended): a page request (the page,
@@ -3569,7 +3792,9 @@ entry. Opinionated and small: an app is its API, its built-in plugins and a star
   kind's. A base that fails to build is reported (`AppError` `base_build`) and fails only what needs it: the page and
   the surface's files answer 503, the kind's workers fail their start; the server runs on, and a restart builds again.
   An Apply waiting at a surface's step for its initial build stops when its context is aborted (the build goes on: it
-  is shared). The scan of the server's own code runs after the builds. Workers are forked with
+  is shared). The kit's close first ends its own work, the context its surfaces were made with and its scan runs in: a
+  surface's build under way and the scan stop, their children killed, before HTTP drains the requests, so a request
+  waiting for a stalled build answers 503 and the close does not wait for it. The scan of the server's own code runs after the builds. Workers are forked with
   `NODE_COMPILE_CACHE=<dataDir>/cache/node`, and each kind's worker base is written to
   `<dataDir>/cache/workers/<kind>/` at its first fork (emptied first, removed at close), only while the start holds the
   data directory's lock: a build that ends after its start closed writes nothing. The path stays the same, so Node's compile
@@ -3587,11 +3812,15 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   with its connection loop (p2's `keepConnected`), loading and applying the plugins' web facets. A base bundle per
   client kind built on the server from the app's entry (content-hashed; packages resolved with the server process's
   conditions unless the app gives its own, so a page runs the Chord source the server runs; the fonts, images and
-  WebAssembly its stylesheets name are files under `assets/`, named by their content); at page load the kind's
+  WebAssembly its stylesheets name are files under `assets/`, named by their content; built in the base child, which a
+  surface's `close()` or its context's abort kills); at page load the kind's
   current plugin set as one combined file named by its hash, later changed plugins one script each, each a script that
   registers itself (no eval); new scripts apply in place (`host.reload` in the page), their stylesheets (named by their
   content) loaded before and each plugin left with the stylesheet of the code it runs; pages learn of them through an
-  object the web component serves (the current set); a base code change reloads the page. A client starts without its
+  object the web component serves (`WebScripts`, version 2; `TuiScripts` for terminals), whose state says where the
+  scripts stand: `{ kind: "building" }` until the surface's first set, then `{ kind: "built", set }`; the surface's
+  local object follows the build's state (`self.follow`), so nothing is pushed and a client holding it during the build
+  gets the first set when it lands; a page reloads when it sees another base (after the server's restart). A client starts without its
   server (a page renders offline, a service worker's kept page): it follows the scripts object in the background and
   applies the set shown when following begins as well as later ones.
 - **The connection loop** (`surfaces/connection.ts`, decision "Slice 11, P6"; the same loop in a page and a terminal's
@@ -3604,7 +3833,7 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
   network just woken), one question at a time (closes while one is open ask nothing more); a "no" stops the loop, and
   an attempt it ends is reported `waiting`. A client asks the server's base there: another one stops the loop, then
   calls `outdated` (a page reloads). States: `connecting`, `connected` (the socket opened), `waiting`.
-- An app with an HTTP stack of its own (p2) serves the surface's files itself (`webSurface(..., { routes: false })`:
+- An app with an HTTP stack of its own (p2) serves the surface's files itself (`webSurface({ routes: false, ... }, context)`:
   the surface contributes no `Http` routes and gives `file`, `pageAssets` and `base`); a page styling itself turns the
   kit's themes off (`startPage({ themes: false })`: no `Themes` provider, nothing written on `:root`); a page built
   offline and served elsewhere (p2's Cloud Brain page)
@@ -3614,9 +3843,9 @@ Decision "Slice 11's points", "Slice 11, P3" to "P9", and "Tutorial gaps" (1) (p
 - **Looks and themes** (decision "Looks and themes", 2026-11-02; `src/surfaces/`): a theme is data in one registry,
   `Themes` (version 1; `Theme`: `{ id, name, mode, colors, web?, tui? }`), with the base roles `accent`, `bg`, `fg`,
   `muted`, `error`, `warning`, `success` (apps add roles; a later role is a version bump mapping old entries from the
-  fallback theme); plugins contribute themes, never the app's base CSS or components. A principal picks one dark and
-  one light theme (`ThemeChoice`, remote on the server, a preference kept per principal key like the locale choice),
-  the system preference chooses between them; a page writes the active theme as CSS variables on `:root`
+  fallback theme); plugins contribute themes, never the app's base CSS or components. A principal picks one dark and one
+  light theme (`ThemeChoice`, remote on the server, a preference kept per the host's principal key like the locale
+  choice), the system preference chooses between them; a page writes the active theme as CSS variables on `:root`
   (`--<role>`, its `web` extras), a terminal looks a role up (`terminalColor`: true colour or the nearest of 256).
   Plugins scope their CSS with CSS modules.
 - `chord/react`: `HostProvider`, `useHold`, `useWatch`, `useRegistry`, `useRefState`, `useEvents(member, listener)`
@@ -3665,8 +3894,13 @@ draft.notice = messages.message("saved", note.title, note.at);   // { namespace:
   types from it, and a missing key, an unknown one or a wrong argument is a type error (when only strings differ,
   TypeScript may report a missing key at the first catalog's line). Values are strings or functions; `formatTime(at,
   options?)` (a `Date`, milliseconds or an ISO string; `timeStyle: "short"` by default) and `formatNumber(value,
-  options?)` use `Intl` with the locale being rendered, the platform's outside a render (a language's default
-  formatters are made once, kept in a `WeakMap` by the language).
+  options?)` use `Intl` with the locale being rendered, the platform's outside a render. A language keeps one formatter
+  per options object (ERNDL-1320; a `WeakMap` by the options object inside the `WeakMap` by the language, the defaults
+  constants kept the same way): a formatter costs about 34 µs, a format about 1 µs, so callers declare their options
+  once as a constant (`const WRITTEN = { dateStyle: "medium", timeStyle: "short" }`), and options that vary with a
+  message's params (a currency) as one constant per variant; an inline literal is a new formatter per call, collected
+  with the literal (about 7 µs more than before the cache: its `WeakMap` entry, accepted). Outside a render nothing is
+  kept (no hot path, and the platform's default locale can change, a browser's).
 - **`t` is per host** (refinement (3)): `useMessages(t)` returns `{ t, locale }` bound to the `HostProvider`'s host and
   its language; `scope.messages(t)` returns a `t` reading the host's language at each call, its change calling
   `changed`; `t.in(language)` binds to any `Language`. The plain `t(key, ...args)` renders in the language of the
@@ -3677,27 +3911,44 @@ draft.notice = messages.message("saved", note.title, note.at);   // { namespace:
   and locale, else the plugin's own; else the first catalog. Each key found further down is reported (`fallback`), a
   contributed message that throws is reported (`failed`, naming its plugin) and the chain goes on (use sites guard
   contributions, §17).
+- **A message of any namespace** (ERNDL-1320): a page renders other plugins' messages (a denial's, a tick's label, an
+  author line) with `renderMessage(message, language)`: the bound `t.render` over the declaration the namespace's
+  `defineMessages` made (its own catalogs and its first, `MessagesSource`), which its first entry in `t.translations`
+  carries (`declaration`) and the host's index keeps (`TranslationIndex.own`). The same function with the same object,
+  so it renders exactly as the plugin's `t.in(language).render` does (the chain, the fallbacks, own keys only, every
+  function inside the language's render scope, the reports). A namespace the host has no declaration of shows the key,
+  reported `unknown`: a plugin whose messages others show (a denial, a tick's label, data in state) contributes
+  `t.translations` from a facet on every client kind that shows them, even one that renders nothing else there.
+  `renderMessage` takes a `Language`: before its host follows one (`hostLanguage` is `undefined` until the follower
+  starts) the caller shows the key.
 - **Translations** (refinements (1), (2)): a registry (`chord.translations`, version 1) whose contribution is a list of
-  `{ namespace, locale, messages, override? }` (a contributor contributes once per registry, and one translation
-  plugin translates several namespaces). A plugin's own catalogs are its built-in contributions literally: each
-  rendering facet contributes `t.translations`, so the registry knows every locale offered (for the device default and
-  a settings list); `t` still renders its own catalogs if a facet forgot. The composed `TranslationIndex` keeps one
-  catalog per namespace and canonical locale: the first by plugin name wins and the other is reported
-  (`registry_conflict`), `override: true` wins over a catalog without it; an invalid locale is left out, reported;
-  `locales` lists every locale offered. Catalogs may be partial (`MessagesOf<typeof t>` is the full shape a translation
-  fills); contributions are per host, so a translation plugin keeps them in a shared file and contributes them from
-  each facet that renders. Catalogs never cross links.
+  `{ namespace, locale, messages, override?, declaration? }` (a contributor contributes once per registry, and one
+  translation plugin translates several namespaces). A plugin's own catalogs are its built-in contributions literally:
+  each rendering facet contributes `t.translations`, so the registry knows every locale offered (for the device default
+  and a settings list), and the first entry carries the namespace's declaration (`declaration`, set by `defineMessages`
+  on the first catalog's entry by position, never by a translation); `t` still renders its own catalogs if a facet
+  forgot. The composed `TranslationIndex` keeps one catalog per namespace and canonical locale: the first by plugin name
+  wins and the other is reported (`registry_conflict`), `override: true` wins over a catalog without it; an invalid
+  locale is left out, reported; `own` keeps each namespace's declaration with its plugin, as the entry carried it, in
+  the one pass over the table (the first by plugin name; a second is reported `registry_conflict`; an override, also one
+  in the plugin's own contribution, never touches it); `locales` lists every locale offered. Catalogs may be partial
+  (`MessagesOf<typeof t>` is the full shape a translation fills); contributions are per host, so a translation plugin
+  keeps them in a shared file and contributes them from each facet that renders. Catalogs never cross links.
 - **The locale:** `LocaleChoice` (remote on the server, params `{}`, per principal: `pick`, a language tag of at most 35
   characters or `null`, and `choose`), kept like the theme choice: both are a **preference** (`preferenceContract`,
-  `preferenceFacet`: one persisted document of picks by principal key, the last 10,000 choosers). A client's
+  `preferenceFacet`: one persisted document of picks by the serving host's principal key, `host.principalKey`, the last
+  10,000 choosers; ERNDL-1320: an app whose key leaves a principal's sign-in out keeps one pick per person on all their
+  devices, in one slot). A pick is stored under `~` and the key: no stored key is an array index, which an object would
+  list first and so evict first whatever its age (`"42"`). Picks stored before (under the bare canonical JSON) are never
+  read again, so every app's picks reset once with this change, and age out under the bound. A client's
   `followActiveLanguage(host, preferred, changed, report, ctx)` resolves the locale: the pick when a catalog offers it
   (or a base or another region of its language), else the first of the device's languages offered (`navigator.languages`
   on a page, followed on `languagechange`; the system locale in the terminal: the launcher's `locales`, by default
-  `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`, then `Intl`'s, passed in the bridge's start), else English (the source
-  of truth), else the first offered. The result, a `Language` (`{ locale, dir, chain, translations, report }`; `dir`
-  from the locale's likely script), is the host's page state under `chord.language`, which `useMessages` and
-  `scope.messages` follow; it changes only when the locale or the index does, nothing reloads. A page writes `lang`
-  and `dir` on its root element. Reports go to the client's `onError` once each (`{ kind: "messages", report }`).
+  `LANGUAGE`, `LC_ALL`, `LC_MESSAGES`, `LANG`, then `Intl`'s, passed in the bridge's start), else English (the source of
+  truth), else the first offered. The result, a `Language` (`{ locale, dir, chain, translations, report }`; `dir` from
+  the locale's likely script), is the host's page state under `chord.language`, which `useMessages` and `scope.messages`
+  follow; it changes only when the locale or the index does, nothing reloads. A page writes `lang` and `dir` on its root
+  element. Reports go to the client's `onError` once each (`{ kind: "messages", report }`).
 - **Messages as data:** `t.message(key, ...args)` returns `MessageData<"notes", "saved">` (`{ namespace, key, params }`;
   `Message` is the link protocol's), only for keys whose arguments are JSON scalars (`MessageParam`), so a `Date`
   argument does not compile. A contract member uses `MessageSchema` (any namespace and key). Both live in the kernel's
@@ -3873,6 +4124,7 @@ Apps (p3), from the functionality map, decided per domain when p3 is designed:
 | native | none | the object restarts on reload |
 | column set (slice 14) | none | checked by column name and type when a read opens, and again when its binding changes |
 | named query (slice 14) | its contract's (the argument schemas are in the fingerprint) | as any member; edits and `accepts` for named queries are carry-over |
+| ordered member (ERNDL-1317) | its contract's (row schema, key, effective order and direction in the fingerprint) | as any member; edits and `accepts` deferred with the named queries' ([ERNDL-1318 Chord: evolve and accepts edits for ordered and queries members](https://linear.app/earendil/issue/ERNDL-1318)) |
 | admission (slice 14) | none on the wire | `evolve`'s `admission(schema)`; a reload's staging compares its fingerprint |
 | Durable tasks and documents | `version` | Durable's `migrate` |
 | link protocol | protocol version | refused; hosts update together |
@@ -4181,6 +4433,7 @@ before/after per hop: `apps/p2/docs/p3-reviews/v2-cost-model.md`.
 | a commit writing a table nothing reads live | one map lookup per written table |
 | a commit writing a table with reads (slice 14) | per read the skip test: a set lookup, then at most one keyed probe (about 4 µs through Chord, `benchmarks.md`); one run per read not skipped. Linear in the reads the assigned columns cannot rule out |
 | a commit a list's window follows (D61, D70) | per written row one keyed statement (`ReadPlan.paired`); per changed row a binary search for its place, a map update, a decode (rows put in) and one op; per list one flat copy of its row array and of its value's rows (the one O(n) term, the value being a JSON array readers keep: 3 to 4.5 µs per 1,000 loaded rows); no whole-value diff |
+| a change of an ordered source (ERNDL-1317) | one pass over its ops at the source and one slice of the new rows per run several ops brought (none when the change falls back to whole rows); per list over it, the splices that reach its window and at most two more, one at its length and the first past it (a comparison per row put in, to its end, and one for the first past it) and one flat copy of its rows when one did; for a change outside its window, at most two splice visits and at most one row comparison: none for a no-op, one for a single run or a change wholly behind the window; any other ops: a binary search and one slice of the new rows, then a diff of the window |
 | `exists` | one index probe per row tested |
 | a join | the own rows the own condition admits, one key lookup each, a sort when the order uses a partner column (a team page of 300: 0.3 ms a run) |
 | a count | every row matching its condition, on each run |
