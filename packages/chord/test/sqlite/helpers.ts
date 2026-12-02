@@ -1,4 +1,4 @@
-import { DatabaseSync } from "node:sqlite";
+import { DatabaseSync, type SQLInputValue } from "node:sqlite";
 import type { DurableObjectSqliteStorage } from "../../src/sqlite/cloudflare.ts";
 import type { SqliteExecutor } from "../../src/sqlite/index.ts";
 import { NodeSqliteDatabase } from "../../src/sqlite/node.ts";
@@ -121,4 +121,60 @@ export function compileCounting(): { readonly db: NodeSqliteDatabase; compiles()
 		return SQLITE_OK;
 	});
 	return { db: new NodeSqliteDatabase(database), compiles: () => compiles };
+}
+
+/**
+ * A Node SQLite facade on `:memory:` counting the list values the `SELECT`s over `json_each(?)` bind: every element of
+ * the JSON array bound to each `json_each(?)` placeholder, per run, what SQLite parses (and an `IN` list sorts) at
+ * every run of the statement. Other parameters (a cursor, an `eq` operand) are never counted, whatever their text.
+ */
+export function listCounting(): { readonly db: NodeSqliteDatabase; listed(): number } {
+	const database = new DatabaseSync(":memory:");
+	let listed = 0;
+	const prepare = database.prepare.bind(database);
+	// The facade binds positional values only (`NodeSqliteExecutor`): the wrappers take the overloads' positional form.
+	database.prepare = ((sql: string) => {
+		const statement = prepare(sql);
+		const slots = listSlots(sql);
+		if (!sql.startsWith("SELECT") || slots.length === 0) return statement;
+		const count = (params: SQLInputValue[]): void => {
+			// A `json_each(?)` slot holds a list's JSON array text (`whereSql`, `getManyColumns`).
+			for (const slot of slots) listed += (JSON.parse(params[slot] as string) as unknown[]).length;
+		};
+		const all = statement.all.bind(statement);
+		const get = statement.get.bind(statement);
+		statement.all = ((...params: SQLInputValue[]) => {
+			count(params);
+			return all(...params);
+		}) as typeof statement.all;
+		statement.get = ((...params: SQLInputValue[]) => {
+			count(params);
+			return get(...params);
+		}) as typeof statement.get;
+		return statement;
+	}) as typeof database.prepare;
+	return { db: new NodeSqliteDatabase(database), listed: () => listed };
+}
+
+const LIST_PLACEHOLDER = "json_each(";
+
+/**
+ * The positions of the parameters `sql` binds to `json_each(?)`: its `?`s counted in order outside quoted identifiers
+ * and string literals (Chord's statements bind positionally, `?` alone).
+ */
+function listSlots(sql: string): number[] {
+	const slots: number[] = [];
+	let parameter = 0;
+	let quote: string | undefined;
+	for (let at = 0; at < sql.length; at++) {
+		const char = sql[at]!;
+		if (quote !== undefined) {
+			if (char === quote) quote = undefined;
+		} else if (char === '"' || char === "'") quote = char;
+		else if (char === "?") {
+			if (sql.endsWith(LIST_PLACEHOLDER, at)) slots.push(parameter);
+			parameter++;
+		}
+	}
+	return slots;
 }
