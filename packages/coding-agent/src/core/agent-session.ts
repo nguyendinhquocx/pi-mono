@@ -725,7 +725,7 @@ export class AgentSession {
 	/** Queued user messages whose images are normalized when they are delivered. */
 	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
-	private _pendingNextTurnMessages: CustomMessage[] = [];
+	private _pendingNextTurnMessages: AgentMessage[] = [];
 	/** Context-only custom messages queued during a run, flushed once the current turn's tool results are in. */
 	private _pendingCustomMessages: CustomMessage[] = [];
 	/**
@@ -746,6 +746,10 @@ export class AgentSession {
 	private _abortRecoveryPending = false;
 	/** Extension-user admissions in flight while the recovery preflight is still open. */
 	private _recoveryRunPreparing = false;
+	/** True while the recovery/batch run itself is the active run (cleared at settle). */
+	private _recoveryBatchActive = false;
+	/** Set by a repeated Esc: the next recovery pass demotes epoch deliveries instead of re-running them. */
+	private _escapeDemotePending = false;
 	private _recoveryAdmissionCount = 0;
 	private _recoveryAdmissionWaiters: Array<() => void> = [];
 	/** Monotonic provider-request generation; delivery inclusion is reconciled per generation. */
@@ -1618,6 +1622,7 @@ export class AgentSession {
 	private async _emitAgentSettled(): Promise<void> {
 		this._cacheWarmer?.onAgentSettled();
 		this._isAgentRunActive = false;
+		this._recoveryBatchActive = false;
 		this._isEmittingAgentSettled = true;
 		try {
 			const aborted = this._agentRunAbortRequested;
@@ -1744,6 +1749,19 @@ export class AgentSession {
 		message.content = content;
 	}
 
+	/** Repeated-Esc stop: keep the content for the next real user prompt instead of auto-running it. */
+	private _demoteRecordToNextTurn(record: ExternalDeliveryRecord): void {
+		if (record.kind === "user") {
+			const content: (TextContent | ImageContent)[] = [{ type: "text", text: record.text ?? "" }];
+			if (record.images?.length) content.push(...record.images);
+			this._pendingNextTurnMessages.push({ role: "user", content, timestamp: Date.now() });
+		} else if (record.kind === "custom" && record.message) {
+			this._pendingNextTurnMessages.push(record.message);
+		}
+		record.deliverAs = "nextTurn";
+		record.handled = true;
+	}
+
 	/**
 	 * Build one follow-up run that reconciles every delivery of the aborted epoch that never
 	 * reached a settled provider request. Trigger-eligible deliveries start the run together with
@@ -1795,6 +1813,27 @@ export class AgentSession {
 		}
 		if (candidates.length === 0) {
 			this._abortRecoveryPending = false;
+			this._escapeDemotePending = false;
+			this._closeEpoch();
+			this._resolveIdleWaitIfIdle();
+			return;
+		}
+		if (this._escapeDemotePending) {
+			// Repeated Esc = "really stop": model work stays stopped. No-trigger notifications
+			// persist on the transcript; trigger-eligible deliveries are demoted to nextTurn and
+			// ride along with the next real user prompt instead of starting another request.
+			this._escapeDemotePending = false;
+			this._abortRecoveryPending = false;
+			for (const record of candidates) {
+				if (record.kind === "custom" && record.message && !record.persistedOnTranscript) {
+					this._appendCustomMessage(record.message);
+				} else if ((record.kind === "user" || record.triggerEligibleAtReceipt) && !record.persistedOnTranscript) {
+					this._demoteRecordToNextTurn(record);
+				}
+			}
+			for (const record of candidates) {
+				if (record.state === "persisted" || record.handled) this._externalDeliveries.delete(record.id);
+			}
 			this._closeEpoch();
 			this._resolveIdleWaitIfIdle();
 			return;
@@ -2852,6 +2891,8 @@ export class AgentSession {
 		if (!this._epochActive) {
 			// Abort epoch of this run: every external delivery received from now on — plus the
 			// external initiating message — belongs to it until the run settles or Esc recovers.
+			// A fresh epoch also disarms a stale repeated-Esc demotion from an earlier abort.
+			this._escapeDemotePending = false;
 			this._epochActive = true;
 			this._epochStartSeq = Math.min(
 				this._externalDeliverySeq,
@@ -2860,7 +2901,10 @@ export class AgentSession {
 			this._epochInitiatingId = runOptions?.epochInitiatingId;
 		}
 		let messages: AgentMessage[];
-		if (runOptions?.recoveryBatch) this._recoveryRunPreparing = true;
+		if (runOptions?.recoveryBatch) {
+			this._recoveryRunPreparing = true;
+			this._recoveryBatchActive = true;
+		}
 		try {
 			messages = await this._prepareRun(trigger, runOptions);
 			if (runOptions?.recoveryBatch) await this._finalizeAbortRecoveryMessages(messages);
@@ -2868,6 +2912,7 @@ export class AgentSession {
 			this._isAgentRunActive = false;
 			if (runOptions?.recoveryBatch) {
 				this._recoveryRunPreparing = false;
+				this._recoveryBatchActive = false;
 				this._abortRecoveryPending = false;
 				for (const record of this._collectEpochDeliveries()) record.handled = true;
 				this._closeEpoch();
@@ -4022,6 +4067,11 @@ export class AgentSession {
 	}
 
 	private async _abortWithRecovery(recoverExternalDeliveries: boolean): Promise<void> {
+		// A repeated Esc — recovery still pending, or aborting a running recovery batch — means
+		// "really stop": the next recovery pass demotes remaining epoch deliveries to nextTurn
+		// (content preserved for the next real user prompt) instead of starting another request.
+		const escapeDemoteArmed = recoverExternalDeliveries && (this._abortRecoveryPending || this._recoveryBatchActive);
+		if (escapeDemoteArmed) this._escapeDemotePending = true;
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
 			if (recoverExternalDeliveries) {

@@ -1360,4 +1360,97 @@ describe("AgentSession Esc delivery (abort recovery)", () => {
 		expect(harness.session.isIdle).toBe(true);
 		expect(harness.session.hasPendingMessages()).toBe(false);
 	});
+
+	it("a repeated Esc during the recovery run demotes deliveries to nextTurn instead of re-running", async () => {
+		const requests: TranscriptContext[] = [];
+		let releaseRecovery: (() => void) | undefined;
+		const recoveryGate = new Promise<void>((resolve) => {
+			releaseRecovery = resolve;
+		});
+		let resolveRecoveryStarted: (() => void) | undefined;
+		const recoveryStarted = new Promise<void>((resolve) => {
+			resolveRecoveryStarted = resolve;
+		});
+		const { harness, release, waitForSecondTool, promptPromise } = await createBlockingHarness();
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" });
+			},
+			(context) => {
+				requests.push(context);
+				resolveRecoveryStarted?.();
+				return new Promise((resolve) => {
+					void recoveryGate.then(() => resolve(fauxAssistantMessage("recovered", { stopReason: "aborted" })));
+				});
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("after next prompt");
+			},
+		]);
+		await waitForSecondTool;
+		await harness.session.sendCustomMessage({
+			customType: "result",
+			content: "held-result",
+			display: true,
+			details: { id: "held" },
+		});
+		const first = harness.session.abortForEscape();
+		await recoveryStarted;
+		// Second Esc while the recovery batch run itself is active: really stop.
+		const second = harness.session.abortForEscape();
+		releaseRecovery?.();
+		await first;
+		await second;
+		await harness.session.waitForIdle();
+		// Run1's second request plus the aborted recovery attempt — no re-run after the stop.
+		expect(requests).toHaveLength(2);
+
+		// Content is preserved: the next real user prompt carries the demoted delivery.
+		await harness.session.prompt("next");
+		release();
+		await promptPromise;
+		expect(requests).toHaveLength(3);
+		expect(providerUserTexts(requests[2]).filter((text) => text === "held-result")).toHaveLength(1);
+		expect(harness.session.isIdle).toBe(true);
+	});
+
+	it("a repeated Esc while recovery is pending skips the recovery run entirely", async () => {
+		const requests: TranscriptContext[] = [];
+		const { harness, release, waitForSecondTool, promptPromise } = await createBlockingHarness();
+		harnesses.push(harness);
+		harness.setResponses([
+			fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" }),
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage(fauxToolCall("wait", {}), { stopReason: "toolUse" });
+			},
+			(context) => {
+				requests.push(context);
+				return fauxAssistantMessage("after next prompt");
+			},
+		]);
+		await waitForSecondTool;
+		await harness.session.sendCustomMessage({
+			customType: "result",
+			content: "pending-result",
+			display: true,
+			details: { id: "pending" },
+		});
+		void harness.session.abortForEscape();
+		// Second Esc lands while recovery is still pending (no batch started yet).
+		await harness.session.abortForEscape();
+		await harness.session.waitForIdle();
+		expect(requests).toHaveLength(1);
+
+		await harness.session.prompt("next");
+		release();
+		await promptPromise;
+		expect(requests).toHaveLength(2);
+		expect(providerUserTexts(requests[1]).filter((text) => text === "pending-result")).toHaveLength(1);
+		expect(harness.session.isIdle).toBe(true);
+	});
 });
