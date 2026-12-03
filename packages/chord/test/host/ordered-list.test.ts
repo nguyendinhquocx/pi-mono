@@ -5,7 +5,8 @@
 // through the kept end; a failure keeps the last rows and the next value heals; screens of one provider share one
 // source; a list over the object's own source and a re-exposed ordered member are refused. Over a source of the owner's
 // values (ERNDL-1381), a `project` that throws fails the lists it was making rows for, as a list's mapping. Over a
-// changing input (ERNDL-1399), a new input starts the window again from a first page within the same list.
+// changing input (ERNDL-1399), a new input starts the window again from a first page within the same list. A whole list
+// (ERNDL-1411, no options) shows every row from its first value, with no end and no `more`.
 
 import { describe, expect, it, vi } from "vitest";
 import { BACKGROUND_CONTEXT as context } from "../../src/context/index.ts";
@@ -25,6 +26,7 @@ import { ListRequests, type OrderedRead } from "../../src/host/list-requests.ts"
 import { OrderedList } from "../../src/host/ordered-list.ts";
 import type { ReferenceOrdered } from "../../src/host/ordered-member.ts";
 import { memoryLinkPair } from "../../src/link/index.ts";
+import { constant } from "../../src/state/index.ts";
 import { Batch } from "../../src/state/internal.ts";
 import {
 	valuesOf as callValues,
@@ -564,7 +566,12 @@ describe("failures", () => {
 	it("rejects a more on a list whose path failed (no window to read), as the SQL list does", async () => {
 		const w = await world("abcd", 2);
 		const ref = await w.host.get(Source, { group: "g" }, context);
-		const kept = { name: "rows", first: 2, memory: { memory: { kind: "none" } as const }, serving: () => true };
+		const kept = {
+			name: "rows",
+			pages: { kind: "pages", first: 2 } as const,
+			memory: { memory: { kind: "none" } as const },
+			serving: () => true,
+		};
 		const owner = { label: "app.screen", report: () => {} };
 		const list = new OrderedList(
 			new Batch(() => {}, undefined),
@@ -1524,6 +1531,231 @@ describe("a project that throws (ERNDL-1381)", () => {
 			["the view is down"],
 			[],
 		]);
+		await w.host.close(context);
+	});
+});
+
+describe("a whole list (ERNDL-1411)", () => {
+	/**
+	 * The screens' plugin reading the whole list (`self.list(name, rows)`, no options); `handles` gets each list
+	 * handle's keys. `Screen`'s `more` answers `null`: a whole list has none.
+	 */
+	function wholePlugin(handles: string[][] = []) {
+		return {
+			name: "@test/screen",
+			facet: defineFacet((h) => {
+				h.serve(Screen, ({ group }, self) => {
+					const list = self.list("rows", self.get(Source, { group }).rows);
+					// @ts-expect-error a whole list has no `more`
+					void list.more;
+					handles.push(Object.keys(list));
+					return { list: list.value, more: async () => null };
+				});
+			}),
+		};
+	}
+
+	/** A host serving group "g" over `rows` and whole screens of it. */
+	async function wholeWorld(rows: Row[], handles?: string[][]) {
+		const runtime = new Runtime(rows);
+		const runtimes = new Map([["g", runtime]]);
+		const errors: HostError[] = [];
+		const counts = { sources: 0, screens: 0 };
+		const host: Host = createHost({ onError: (error) => errors.push(error) });
+		await host.load([sourcePlugin(runtimes, counts), wholePlugin(handles)], context);
+		const screen = async (view: string) => following(await host.get(Screen, { view, group: "g" }, context), "list");
+		return { runtime, runtimes, counts, errors, host, screen };
+	}
+
+	/** `count` rows named r000, r001, …: their order is their names'. */
+	const numbered = (count: number): Row[] =>
+		Array.from({ length: count }, (_, at) => row(`r${String(at).padStart(3, "0")}`));
+
+	it("shows every row from its first value, moreAfter false, and its handle has no more", async () => {
+		const handles: string[][] = [];
+		const rows = numbered(200);
+		const w = await wholeWorld(rows, handles);
+		const screen = await w.screen("v");
+		expect(screen.list.value).toEqual({ rows, moreAfter: false });
+		expect(handles).toEqual([["value"]]);
+		expect(w.errors).toEqual([]);
+		await w.host.close(context);
+	});
+
+	it("takes every row that arrives, in front, between and behind", async () => {
+		const w = await wholeWorld(rowsOf("bdf"));
+		const screen = await w.screen("v");
+		w.runtime.set([...w.runtime.rows, row("a"), row("c"), row("e"), row("z")]);
+		await delivered();
+		expect(screen.list.value).toEqual({ rows: rowsOf("abcdefz"), moreAfter: false });
+		await w.host.close(context);
+	});
+
+	it("sends one frame per change: a row put in, a row's own diff, a row taken out", async () => {
+		const w = await wholeWorld(rowsOf("abcdef"));
+		const screen = await w.screen("v");
+		const frames: unknown[] = [];
+		(await screen.list.watch(context)).start(async (call) => {
+			if (call.kind === "value") frames.push(call.ops);
+		});
+		w.runtime.set([...w.runtime.rows, row("cc")]);
+		await delivered();
+		w.runtime.set(w.runtime.rows.map((each) => (each.id === "b" ? { ...each, name: "bb" } : each)));
+		await delivered();
+		w.runtime.set(w.runtime.rows.filter((each) => each.id !== "e"));
+		await delivered();
+		expect(frames).toEqual([
+			[["p", ["rows"], 3, 0, [row("cc")]]],
+			[["a", ["rows", 1, "name"], "b"]],
+			[["p", ["rows"], 5, 1, []]],
+		]);
+		expect(screen.list.value.rows).toEqual([
+			row("a"),
+			{ ...row("b"), name: "bb" },
+			row("c"),
+			row("cc"),
+			row("d"),
+			row("f"),
+		]);
+		await w.host.close(context);
+	});
+
+	it("attaches its source only while read: unwatched no window, read again every row", async () => {
+		const w = await wholeWorld(rowsOf("abc"));
+		const screen = await w.host.get(Screen, { view: "v", group: "g" }, context);
+		await flushed();
+		expect(w.runtime.attaches).toBe(0);
+		const watch = await screen.list.watch(context);
+		watch.start(async () => {});
+		expect([w.runtime.attaches, idsOf(screen.list.value)]).toEqual([1, "abc"]);
+		await watch.stop();
+		await flushed();
+		await flushed();
+		expect([w.runtime.attached, w.runtime.detaches]).toEqual([[], 1]);
+		w.runtime.set(rowsOf("abcd"));
+		const again = await screen.list.watch(context);
+		again.start(async () => {});
+		expect([w.runtime.attaches, idsOf(again.value as never)]).toEqual([2, "abcd"]);
+		await w.host.close(context);
+	});
+
+	it("shows every row when its object's successor reads it whole after pages: the kept end is ignored", async () => {
+		const w = await world("abcdefgh", 2);
+		const screen = await w.screen("v");
+		await screen.more(context);
+		expect([idsOf(screen.list.value), screen.list.value.moreAfter]).toEqual(["abcd", true]);
+		await w.host.reload([w.plugins.source, wholePlugin()], context);
+		await flushed();
+		expect([idsOf(screen.list.value), screen.list.value.moreAfter]).toEqual(["abcdefgh", false]);
+		w.runtime.set([...w.runtime.rows, row("z")]);
+		await delivered();
+		expect(idsOf(screen.list.value)).toBe("abcdefghz");
+		await w.host.close(context);
+	});
+
+	// Round 1 (Opus S1, Astra): the whole list's object kept "no end", and a paged successor opened through it with
+	// every row.
+	it("keeps no end: its object's successor reading pages opens a first page", async () => {
+		const w = await wholeWorld(rowsOf("abcdefgh"));
+		const screen = await w.screen("v");
+		expect(screen.list.value).toEqual({ rows: rowsOf("abcdefgh"), moreAfter: false });
+		expect(
+			(await w.host.reload([sourcePlugin(w.runtimes, w.counts), screenPlugin(2, w.counts)], context)).failed,
+		).toEqual([]);
+		await flushed();
+		expect(screen.list.value).toEqual({ rows: rowsOf("ab"), moreAfter: true });
+		await screen.more(context);
+		expect(screen.list.value).toEqual({ rows: rowsOf("abcd"), moreAfter: true });
+		await w.host.close(context);
+	});
+
+	it("forgets an end paged code kept before it: pages, whole, then pages again is a first page", async () => {
+		const w = await world("abcdefgh", 2);
+		const screen = await w.screen("v");
+		await screen.more(context);
+		expect(idsOf(screen.list.value)).toBe("abcd");
+		await w.host.reload([w.plugins.source, wholePlugin()], context);
+		await flushed();
+		expect(idsOf(screen.list.value)).toBe("abcdefgh");
+		await w.host.reload([w.plugins.source, screenPlugin(2, w.counts)], context);
+		await flushed();
+		expect(screen.list.value).toEqual({ rows: rowsOf("ab"), moreAfter: true });
+		await w.host.close(context);
+	});
+
+	// Round 2 (Astra must): the end paged code kept was forgotten only once the whole list published a value; one
+	// never followed left it to the next paged successor.
+	it("forgets an end paged code kept from its declaration, also never followed: a paged successor opens a first page", async () => {
+		const Panel = local("app.panel", {
+			version: 1,
+			params: {},
+			members: { overview: listOf(Row), details: listOf(Row), more: method() },
+		});
+		const runtime = new Runtime(rowsOf("abcdefgh"));
+		const source = sourcePlugin(new Map([["g", runtime]]), { sources: 0, screens: 0 });
+		// The same named list, paged in the watched overview, or whole in the details nobody watches.
+		const panels = (whole: boolean) => ({
+			name: "@test/panel",
+			facet: defineFacet((h) =>
+				h.serve(Panel, (_params, self) => {
+					const rows = self.get(Source, { group: "g" }).rows;
+					const none = constant({ rows: [] as Row[], moreAfter: false });
+					if (whole) return { overview: none, details: self.list("rows", rows).value, more: async () => null };
+					const list = self.list("rows", rows, { first: 2 });
+					return { overview: list.value, details: none, more: (ctx) => list.more(ctx) };
+				}),
+			),
+		});
+		const host: Host = createHost({ onError: () => {} });
+		await host.load([source, panels(false)], context);
+		const panel = await following(await host.get(Panel, {}, context), "overview");
+		await panel.more(context);
+		expect(panel.overview.value).toEqual({ rows: rowsOf("abcd"), moreAfter: true });
+		expect((await host.reload([source, panels(true)], context)).failed).toEqual([]);
+		await flushed();
+		expect([panel.state.value.kind, panel.overview.value.rows, runtime.attached]).toEqual(["live", [], []]);
+		expect((await host.reload([source, panels(false)], context)).failed).toEqual([]);
+		await flushed();
+		expect(panel.overview.value).toEqual({ rows: rowsOf("ab"), moreAfter: true });
+		await host.close(context);
+	});
+
+	it("keeps its rows while its source failed; the next value heals it whole", async () => {
+		const w = await wholeWorld(rowsOf("abcd"));
+		const screen = await w.screen("v");
+		const calls: string[] = [];
+		(await screen.list.watch(context)).start(async (call) => {
+			calls.push(call.kind);
+		});
+		w.runtime.fail(new Error("index down"));
+		await delivered();
+		expect([calls, w.errors.map((error) => error.kind)]).toEqual([["failed"], ["follow_failed"]]);
+		w.runtime.set(rowsOf("Xabcdz"));
+		await delivered();
+		expect(screen.list.value).toEqual({ rows: rowsOf("Xabcdz"), moreAfter: false });
+		expect(calls).toEqual(["failed", "value"]);
+		await w.host.close(context);
+	});
+
+	it("shows every row of its provider's successor, switching in one frame", async () => {
+		const w = await wholeWorld(rowsOf("abcd"));
+		const screen = await w.screen("v");
+		const frames: unknown[] = [];
+		(await screen.list.watch(context)).start(async (call) => {
+			if (call.kind === "value") frames.push(call.ops);
+		});
+		const gate = Promise.withResolvers<void>();
+		w.runtime.gate = gate.promise;
+		await w.host.reload([sourcePlugin(w.runtimes, w.counts), wholePlugin()], context);
+		await flushed();
+		expect(idsOf(screen.list.value)).toBe("abcd");
+		w.runtime.rows = rowsOf("Aabcdz");
+		gate.resolve();
+		await flushed();
+		await delivered();
+		expect(screen.list.value).toEqual({ rows: rowsOf("Aabcdz"), moreAfter: false });
+		expect(frames).toHaveLength(1);
+		expect(w.errors).toEqual([]);
 		await w.host.close(context);
 	});
 });

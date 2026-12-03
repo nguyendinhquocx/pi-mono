@@ -1,10 +1,10 @@
 // One web view showing the Pi's page, and everything that lives and dies with it: the host bridge into it
-// (WebViewBridge.cs) and WebView2's navigation, message and process events, each told to the window's model of the page
+// (WebViewBridge in Pi.Core, which runs its scripts with WebView2), the pointer as the page hears of it (PagePointer in
+// Pi.Core) and WebView2's navigation, message and process events, each told to the window's model of the page
 // (PageModel in Pi.Core), which signs in, says what the window shows and decides what to do. This is the model's view:
-// it does what the model asks with WebView2. The window (PiWindow.xaml.cs) measures, draws the cover and marks the
-// caption; it makes a new PageHost when this one is done (WebView2's browser process ended, or the model asked for a
-// web view with a renderer: WebViewEnd). A host that is closed changes nothing more: its late events are dropped and
-// its unfinished work ends quietly.
+// it does what the model asks with WebView2. The window (PiWindow.xaml.cs) measures, follows the cursor, draws the
+// cover and marks the caption; it makes a new PageHost when this one is done (WebView2's browser process ended). A host
+// that is closed changes nothing more: its late events are dropped and its unfinished work ends quietly.
 //
 // Whether the browser process ended is read from the process itself (held by its handle from the web view's start),
 // never guessed from time: WebView2 may fail a call because it ended before it raises `ProcessFailed`, and a browser
@@ -20,16 +20,15 @@ using Windows.UI;
 
 namespace Pi;
 
-/// <summary>What the window hears from its page: what it shows, the page's controls, the web view gone.</summary>
+/// <summary>
+/// What the window hears from its page: what it shows, where it may drag, the page's appearance, the web view gone.
+/// </summary>
 /// <param name="State">What the window shows now (the cover in every state but shown).</param>
-/// <param name="Controls">
-/// The page's controls in the titlebar area (none while the current document reported none).
-/// </param>
-/// <param name="Gone">
-/// This web view is done (its browser ended, or no script in place serves the Pi): it is closed and shows nothing more.
-/// </param>
+/// <param name="Drag">The point the window may drag from (none: nowhere), as the page answered it.</param>
+/// <param name="Follow">The page's light or dark preference, which the window follows.</param>
+/// <param name="Gone">This web view's browser ended: it is closed and shows nothing more.</param>
 sealed record PageEvents(
-	Action<WindowState> State, Action<IReadOnlyList<CssRect>> Controls, Action<PageHost, WebViewEnd> Gone);
+	Action<WindowState> State, Action<CssPoint?> Drag, Action<Appearance> Follow, Action<PageHost> Gone);
 
 /// <summary>One web view showing the Pi's page.</summary>
 sealed class PageHost : IPageView
@@ -45,6 +44,8 @@ sealed class PageHost : IPageView
 	CoreWebView2? core;
 	WebViewBridge? bridge;
 	SafeAreas? areas;
+	/// <summary>The pointer as the page hears of it; given before the bridge is set up, it goes nowhere.</summary>
+	readonly PagePointer pointer;
 	/// <summary>WebView2's environment, once started: it says when its browser ended.</summary>
 	CoreWebView2Environment? environment;
 	/// <summary>WebView2's browser process as known last: unknown, held by its handle, or found ended.</summary>
@@ -68,19 +69,21 @@ sealed class PageHost : IPageView
 		this.events = events;
 		this.prepare = prepare;
 		key = channel.Key;
+		pointer = new PagePointer((ask, at) => bridge?.Pointer(ask, at), events.Drag);
 		model = new PageModel(channel, this, budget, TimeSpan.FromSeconds(1));
 	}
 
 	/// <summary>Starts the web view in <paramref name="started"/>, then signs in.</summary>
 	public async Task StartAsync(Task<CoreWebView2Environment> started)
 	{
-		var ready = await started;
-		if (model.Closed) return;
-		environment = ready;
-		ready.BrowserProcessExited += OnBrowserProcessExited;
-		// From the environment's start to the web view set up, a browser that ends is caught here, wherever it ended.
+		// From the environment's start to the web view set up, a browser that ends is caught here, wherever it ended, and
+		// any failure once the window closed meanwhile is dropped (the environment's own start among them).
 		try
 		{
+			var ready = await started;
+			if (model.Closed) return;
+			environment = ready;
+			ready.BrowserProcessExited += OnBrowserProcessExited;
 			HoldBrowser(ready);
 			await View.EnsureCoreWebView2Async(ready, PiWebView.ControllerOptions(ready, key));
 			if (model.Closed) return;
@@ -94,13 +97,13 @@ sealed class PageHost : IPageView
 			// Closed while it started (the window closed in its first moments).
 			return;
 		}
-		catch (Exception) when (BrowserExited)
+		catch (Exception) when (BrowserGone)
 		{
 			model.BrowserExited();
 			return;
 		}
 		// One that ended before ProcessFailed was subscribed is never told by it.
-		if (BrowserExited)
+		if (BrowserGone)
 		{
 			model.BrowserExited();
 			return;
@@ -120,7 +123,7 @@ sealed class PageHost : IPageView
 		started.Settings.IsPinchZoomEnabled = false;
 		started.Settings.IsSwipeNavigationEnabled = false;
 		started.Settings.IsStatusBarEnabled = false;
-		bridge = new WebViewBridge(started, ObserveScript);
+		bridge = new WebViewBridge(source => started.ExecuteScriptAsync(source).AsTask(), ObserveScript);
 		if (areas is not null) bridge.Update(areas);
 		prepare(started);
 		started.NavigationStarting += OnNavigationStarting;
@@ -153,6 +156,14 @@ sealed class PageHost : IPageView
 		Hold(processes.FirstOrDefault(info => info.Kind == CoreWebView2ProcessKind.Browser)?.ProcessId);
 	}
 
+	/// <summary>
+	/// The cursor is at <paramref name="at"/> in the titlebar area (none: not in it): given to the page when it moved.
+	/// </summary>
+	public void PointerAt(CssPoint? at)
+	{
+		if (!model.Closed) pointer.Give(at);
+	}
+
 	/// <summary>The window's safe areas changed: to the page, and the owner link loaded if it waited for them.</summary>
 	public void Update(SafeAreas measured)
 	{
@@ -166,6 +177,8 @@ sealed class PageHost : IPageView
 	public void Close()
 	{
 		model.Close();
+		// Nothing waiting in the bridge runs in the closed web view.
+		bridge?.Trust(null);
 		if (environment is not null) environment.BrowserProcessExited -= OnBrowserProcessExited;
 		View.Close();
 		if (browser is BrowserProcess.Held held) held.Process.Dispose();
@@ -203,7 +216,7 @@ sealed class PageHost : IPageView
 	}
 
 	/// <inheritdoc/>
-	public bool BrowserExited => browser switch
+	public bool BrowserGone => browser switch
 	{
 		BrowserProcess.Held held => held.Process.HasExited,
 		BrowserProcess.Ended => true,
@@ -219,10 +232,12 @@ sealed class PageHost : IPageView
 	}
 
 	/// <inheritdoc/>
-	public void Show(WindowState state) => events.State(state);
-
-	/// <inheritdoc/>
-	public void Controls(IReadOnlyList<CssRect> controls) => events.Controls(controls);
+	public void Show(WindowState state)
+	{
+		// The page's pointer leaves as the cover rises, before the window hears of it.
+		pointer.Cover(state is not WindowState.Shown);
+		events.State(state);
+	}
 
 	/// <inheritdoc/>
 	public void Trust(Uri? origin) => bridge!.Trust(origin);
@@ -231,31 +246,50 @@ sealed class PageHost : IPageView
 	public long? TakeNumber() => bridge!.TakeNumber();
 
 	/// <inheritdoc/>
-	public void AskForReady(long number) => bridge!.Show(number);
+	public void SendHello(long number)
+	{
+		bridge!.Hello(number);
+		pointer.Hello(number);
+	}
 
 	/// <inheritdoc/>
-	public Task InstalledAsync() => bridge!.InstalledAsync();
+	public void GiveAgain() => pointer.GiveAgain();
 
 	/// <inheritdoc/>
-	public void Navigate(Uri link) => core!.Navigate(link.ToString());
+	public void Answered(PageMessage.Pointer answer) => pointer.Take(answer);
 
 	/// <inheritdoc/>
-	public bool ScriptServes(Uri origin) => bridge!.ScriptServes(origin);
+	public void Follow(Appearance preference) => events.Follow(preference);
 
 	/// <inheritdoc/>
-	public void Gone(WebViewEnd reason) => events.Gone(this, reason);
+	public void Report(string why) => Trace.WriteLine($"Pi: the host bridge: {why}");
+
+	/// <inheritdoc/>
+	public void Navigate(string link) => core!.Navigate(link);
+
+	/// <inheritdoc/>
+	public void Gone()
+	{
+		// Nothing waiting in the bridge runs in a web view that is done.
+		bridge?.Trust(null);
+		events.Gone(this);
+	}
 
 	/// <inheritdoc/>
 	public void EndApp(Exception error) => App.End(error);
 
 	/// <summary>
 	/// Tells the model if the script <paramref name="sent"/> fails, with what it was sent to (taken now), on a later
-	/// turn of the dispatcher (ScriptFailure): never in the middle of the event that sent it.
+	/// turn of the dispatcher (ScriptFailure): never in the middle of the event that sent it; and only while its failure
+	/// still <paramref name="counts"/> then (a pointer a newer one replaced meanwhile fails no one: the browser's end,
+	/// if that was why, the model hears from WebView2's own events).
 	/// </summary>
-	void ObserveScript(Task sent)
+	void ObserveScript(Task sent, Func<bool> counts)
 	{
 		var to = model.Sending;
-		Run.Unawaited(ScriptFailure.ObserveAsync(sent, error => model.ScriptFailed(error, to)));
+		Unawaited.Run(
+			ScriptFailure.ObserveAsync(sent, counts, error => model.ScriptFailed(error, to)),
+			App.End);
 	}
 
 	void OnNavigationStarting(CoreWebView2 sender, CoreWebView2NavigationStartingEventArgs args)
@@ -283,7 +317,10 @@ sealed class PageHost : IPageView
 	}
 
 	void OnContentLoading(CoreWebView2 sender, CoreWebView2ContentLoadingEventArgs args) =>
-		model.ContentLoading(args.NavigationId, args.IsErrorPage);
+		// The new document's address: WebView2 raises SourceChanged before ContentLoading. With two commits queued back
+		// to back, the first may be told the second's address: only a document replaced already is mislabelled, and the
+		// second's own ContentLoading follows.
+		model.ContentLoading(args.NavigationId, args.IsErrorPage, sender.Source);
 
 	void OnNavigationCompleted(CoreWebView2 sender, CoreWebView2NavigationCompletedEventArgs args) =>
 		model.NavigationCompleted(args.NavigationId, !args.IsSuccess && Unreachable(args.WebErrorStatus));

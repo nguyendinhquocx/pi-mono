@@ -124,7 +124,7 @@ export function compileCounting(): { readonly db: NodeSqliteDatabase; compiles()
 }
 
 /**
- * A Node SQLite facade on `:memory:` counting the list values the `SELECT`s over `json_each(?)` bind: every element of
+ * A Node SQLite facade on `:memory:` counting the list values the reads over `json_each(?)` bind: every element of
  * the JSON array bound to each `json_each(?)` placeholder, per run, what SQLite parses (and an `IN` list sorts) at
  * every run of the statement. Other parameters (a cursor, an `eq` operand) are never counted, whatever their text.
  */
@@ -136,7 +136,7 @@ export function listCounting(): { readonly db: NodeSqliteDatabase; listed(): num
 	database.prepare = ((sql: string) => {
 		const statement = prepare(sql);
 		const slots = listSlots(sql);
-		if (!sql.startsWith("SELECT") || slots.length === 0) return statement;
+		if (!reads(sql) || slots.length === 0) return statement;
 		const count = (params: SQLInputValue[]): void => {
 			// A `json_each(?)` slot holds a list's JSON array text (`whereSql`, `getManyColumns`).
 			for (const slot of slots) listed += (JSON.parse(params[slot] as string) as unknown[]).length;
@@ -154,6 +154,11 @@ export function listCounting(): { readonly db: NodeSqliteDatabase; listed(): num
 		return statement;
 	}) as typeof database.prepare;
 	return { db: new NodeSqliteDatabase(database), listed: () => listed };
+}
+
+/** Whether `sql` reads rows: a `SELECT`, or one with its lists in CTEs first (`WITH`). */
+function reads(sql: string): boolean {
+	return sql.startsWith("SELECT") || sql.startsWith("WITH");
 }
 
 const LIST_PLACEHOLDER = "json_each(";
@@ -177,4 +182,32 @@ function listSlots(sql: string): number[] {
 		}
 	}
 	return slots;
+}
+
+/**
+ * A Node SQLite facade on `:memory:` counting the rows the `SELECT`s' own-table loops reach (`node:sqlite` has no step
+ * counter): each `SELECT` is prepared with `visit()` first in the `WHERE` of each own-table select (`AS t`, every arm
+ * of a compound; never an `exists`' `AS e…`), a function SQLite calls for every row its loop reaches, before testing
+ * the rest. The plan is SQLite's own: `visit()` constrains no index.
+ */
+export function visitCounting(): { readonly db: NodeSqliteDatabase; visits(): number } {
+	const database = new DatabaseSync(":memory:");
+	let visits = 0;
+	database.function("visit", { deterministic: false }, () => {
+		visits++;
+		return 1;
+	});
+	const prepare = database.prepare.bind(database);
+	database.prepare = ((sql: string) => prepare(reads(sql) ? visiting(sql) : sql)) as typeof database.prepare;
+	return { db: new NodeSqliteDatabase(database), visits: () => visits };
+}
+
+/** An own-table select's `FROM … AS t` (a join's `CROSS JOIN … ON …` included) and what follows it. */
+const OWN_FROM = / AS t((?: CROSS JOIN .*? ON .*?)?)( WHERE | ORDER BY | LIMIT |\)|$)/gs;
+
+/** `sql` with `visit()` first in each own-table select's `WHERE` (one added where it has none). */
+function visiting(sql: string): string {
+	return sql.replace(OWN_FROM, (_, join: string, next: string) =>
+		next === " WHERE " ? ` AS t${join} WHERE visit() AND ` : ` AS t${join} WHERE visit()${next}`,
+	);
 }

@@ -3,7 +3,8 @@
 // (`defineComponent`, `Components`, `useComponent`), the page's address (`route.ts`: `Target`, `Route`, `useRoute`,
 // `targetPath`, `navigate`, `redirect`, a view's piece `ViewRoute`, `RouteShape`, `OnPiece`), and the icons p4 offers.
 // The built-in plugins' web contracts (target-api.md §2, §18): the things layer's (`thingPage`, `pluginTitle`, its
-// hooks and props); later items add theirs. Browser only.
+// hooks and props), the environments plugin's machine picker (`useMachines`) and the sessions plugin's status mark
+// (`markOf`, `SessionMark`); later items add theirs. Browser only.
 
 /// <reference path="./css.d.ts" />
 
@@ -92,6 +93,8 @@ export type { ConversationView, EntryRecord, LiveState } from "@earendil-works/p
 // page's one React DOM, which a web facet also imports as the host package `react-dom`.
 export { createPortal } from "react-dom";
 export { TopBarSlot, WorkspaceSwitcher } from "../../../plugins/chrome/contract.web.ts";
+export { useMachines } from "../../../plugins/environments/contract.web.ts";
+export { LinkBase, useLinkHref } from "../../../plugins/host-bridge/contract.web.ts";
 export {
 	activatePane,
 	closePanes,
@@ -117,25 +120,28 @@ export {
 	useStoredGrid,
 } from "../../../plugins/layout/contract.web.ts";
 export {
+	ModelPicker,
+	type ModelPickerProps,
+	useNewSessionModels,
+	useSessionModels,
+} from "../../../plugins/providers/contract.web.ts";
+export { SessionMark, type SessionMarkProps } from "../../../plugins/sessions/contract.web.ts";
+export { markOf, type RowStatus, type SessionStatus } from "../../../plugins/sessions/status.ts";
+export {
 	type Action,
 	AddThing,
-	type AppEntry,
-	type AppRegistry,
-	type AppShows,
-	composeAppEntries,
+	type AppProps,
+	Apps,
+	type AppView,
+	appView,
+	compareNames,
 	FromLabel,
 	type GroupViewProps,
 	groupView,
-	type HomeOwner,
-	type HomeShowing,
-	type HomeView,
-	type HomeViewProps,
 	HostedView,
 	type HostedViewProps,
 	headingOf,
-	homeView,
 	InHostedView,
-	type InheritedAppAnswer,
 	type InterfaceHold,
 	type InterfaceView,
 	type InterfaceViewProps,
@@ -144,23 +150,31 @@ export {
 	interfaceViews,
 	KindMake,
 	type KindMakeProps,
+	keepsApp,
 	type ListFrom,
-	type ListHold,
 	type ListOf,
 	type ListScreen,
 	type MakeProps,
 	ManageDialog,
+	matchesWords,
+	messageOf,
 	type Names,
 	type PageContent,
+	type PagedHold,
 	type PageHoldEntry,
 	PageHolds,
+	PageHostBinding,
 	type PageShown,
 	PageView,
 	type PartyKind,
+	type PathRows,
+	PersonDetails,
 	type PersonViewProps,
 	pageHold,
 	personView,
 	pluginTitle,
+	type RegisteredApp,
+	type RegisteredApps,
 	Settings,
 	SettingsButton,
 	type SettingsTarget,
@@ -175,12 +189,13 @@ export {
 	thingPage,
 	useAction,
 	useAgentName,
-	useChildren,
+	useAgentsPicker,
+	useArchived,
+	useDescendants,
 	useErrorText,
 	useGroup,
 	useHostedRoute,
 	useHostedView,
-	useInheritedApp,
 	useLinkable,
 	useLocate,
 	useMakeIn,
@@ -190,21 +205,26 @@ export {
 	useNames,
 	useOpenWorkspace,
 	usePageView,
+	usePathRows,
+	usePeople,
+	usePerson,
 	usePicker,
-	useRoots,
+	useSelection,
 	useThing,
 	useThingAs,
 	useThings,
 	useViewChoices,
+	useViewHost,
 	useViewOrder,
 	useWhoMay,
 	useWorkspace,
-	useWorkspacePeople,
 	type ViewChoice,
-	type ViewOwner,
+	type ViewHost,
+	ViewHostProvider,
 	type ViewPick,
 	WhatIsHere,
 	WhoIsHere,
+	type WholeHold,
 	type WhoMayHold,
 	type WhoMayParties,
 	type WorkspaceKindView,
@@ -214,16 +234,19 @@ export {
 	workspacePage,
 	workspaceView,
 } from "../../../plugins/things/contract.web.ts";
-export { HELD_LINGER_CAP, HELD_LINGER_MS, type HeldOutcome, useHeld, useHeldOutcome } from "./held.ts";
-export { type Popup, usePopup } from "./page-history.ts";
+export { HELD_LINGER_CAP, HELD_LINGER_MS, type HeldOutcome, useHeld, useHeldAll, useHeldOutcome } from "./held.ts";
+export { type Popup, usePopup } from "./popup.ts";
 export {
 	type Face,
+	followLink,
 	homePath,
+	type LinkClick,
 	navigate,
 	type OnPiece,
 	type Route,
 	type RouteShape,
 	redirect,
+	startPageHistory,
 	type Target,
 	targetPath,
 	useRoute,
@@ -232,7 +255,6 @@ export {
 } from "./route.ts";
 export { type Sheet, useSheet } from "./sheet.ts";
 export { pageSignIn, signOut } from "./sign-out.ts";
-export { useViewHost, type ViewHost, ViewHostProvider } from "./view-host.ts";
 export { useNarrowViewport } from "./viewport.ts";
 
 /**

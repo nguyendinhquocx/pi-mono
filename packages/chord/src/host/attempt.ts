@@ -111,7 +111,6 @@ import { OwnLiveQuery } from "./own-query.ts";
 import { QueryFacade } from "./query-facade.ts";
 import type { Reader } from "./query-reader.ts";
 import {
-	firstOf,
 	listName,
 	listReader,
 	listSource,
@@ -120,6 +119,7 @@ import {
 	openReaders,
 	orderedListReader,
 	orderedSite,
+	pagesOf,
 	type ReaderSite,
 	readerSite,
 	rowsReader,
@@ -243,6 +243,16 @@ export interface Self<P extends Principal = Principal> extends RoutineDeclaratio
 	 */
 	count<T, A>(query: NamedQuery<T, A>, args: A | Watchable<A>): Watchable<number>;
 	/**
+	 * A list read whole (ERNDL-1411): every row of a named query from its first value, with no end, so there is
+	 * no `more` (`moreAfter` stays false); otherwise a list as the paged one below: it backs a followed member, runs
+	 * only while followed, follows each commit by the rows it wrote, and keeps through failures and restarts. The
+	 * whole forms come first: the paged forms stay last, so `Parameters<Self["list"]>` and `ReturnType<Self["list"]>`
+	 * keep reflecting them.
+	 */
+	list<T, A>(name: string, sources: readonly (readonly [NamedQuery<T, A>, A | Watchable<A>])[]): WholeList<T>;
+	/** A list over a reference's ordered member read whole: every row of the member, no end, no `more`. */
+	list<T>(name: string, rows: OrderedRows<T>): WholeList<T>;
+	/**
 	 * A list a screen loads more of (slice 14 §4): the rows of a named query from the start of its order through the
 	 * list's end, `options.first` rows at first and that many more per `more`, all of them once none follows. Loaded
 	 * rows stay live, rows that arrive in front of the end join, and a list that shows everything takes every row that
@@ -323,6 +333,12 @@ export type ListHandle<T> = {
 	readonly value: Watchable<{ rows: T[]; moreAfter: boolean }>;
 	/** Loads one more page behind the last one; resolves once its rows are in `value`. */
 	more(context: Context): Promise<null>;
+};
+
+/** What `self.list` returns for a list read whole: its value for a state member; nothing to load, so no `more`. */
+export type WholeList<T> = {
+	/** Every row in order (`moreAfter` is always false). */
+	readonly value: Watchable<{ rows: T[]; moreAfter: boolean }>;
 };
 
 /** What a named query's builder returns: a query of the table (`C`, `K`), joined or not. */
@@ -827,14 +843,22 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 		return source as unknown as Watchable<number>;
 	}
 
+	list<T, A>(name: string, sources: readonly (readonly [NamedQuery<T, A>, A | Watchable<A>])[]): WholeList<T>;
+	list<T>(name: string, rows: OrderedRows<T>): WholeList<T>;
+	list<T, A>(
+		name: string,
+		sources: readonly (readonly [NamedQuery<T, A>, A | Watchable<A>])[],
+		options: ListOptions,
+	): ListHandle<T>;
+	list<T>(name: string, rows: OrderedRows<T>, options: ListOptions): ListHandle<T>;
 	list<T, A>(
 		name: string,
 		sources: readonly (readonly [NamedQuery<T, A>, A | Watchable<A>])[] | OrderedRows<T>,
-		options: ListOptions,
-	): ListHandle<T> {
+		options?: ListOptions,
+	): ListHandle<T> | WholeList<T> {
 		this.#assertDeclaring("list");
 		const { host, label } = this.#object;
-		const first = firstOf(label, "list", options);
+		const pages = pagesOf(label, options);
 		const source = listSource(label, sources);
 		// Checked last: a list refused for another reason does not take its name.
 		this.#more().listed ??= new Set();
@@ -847,14 +871,15 @@ export class Attempt implements StoreSelf, KeyDeclarer, RegistryWaiter {
 						orderedSite(host, label, () => this.dependencyMoved()),
 						listed,
 						source.member,
-						first,
+						pages,
 						memory,
 						serving,
 					)
-				: listReader(this.#readerSite(), listed, source.source, first, memory, serving);
+				: listReader(this.#readerSite(), listed, source.source, pages, memory, serving);
 		this.#readers = appended(this.#readers, reader);
 		// Its value is `{ rows, moreAfter }` of the query's items, or of the ordered member's rows.
-		return { value: list as unknown as Watchable<{ rows: T[]; moreAfter: boolean }>, more: (ctx) => list.more(ctx) };
+		const value = list as unknown as Watchable<{ rows: T[]; moreAfter: boolean }>;
+		return pages.kind === "whole" ? { value } : { value, more: (ctx) => list.more(ctx) };
 	}
 
 	ordered<T extends JsonValue>(

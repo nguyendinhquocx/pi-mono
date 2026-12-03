@@ -21,6 +21,7 @@ import {
 	rejection,
 	tableIn,
 	tableOwner,
+	visitCountingStore,
 } from "../support.ts";
 
 const Edits = defineTable("edits", {
@@ -203,6 +204,18 @@ describe("rows over a list of keys (ERNDL-1403)", () => {
 		}
 	});
 
+	// Round 1 of ERNDL-1406 (Astra): the arms bound a second list once per arm (708 values where n + rows is 502).
+	it("binds each of two lists once a page, the arms reading them from one place", async () => {
+		const counting = await listCountingStore();
+		const links = await linked(counting.store, 2, () => 200);
+		const ats = Array.from({ length: 13 }, (_, at) => at);
+		const q = query(Links).where((l) => and(inArray(l.workspace, keysOf(2)), inArray(l.at, ats)));
+		let rows = 0;
+		for await (const _ of links.rows(q, context)) rows++;
+		// 400 rows in pages of 100 (15 values listed): 4 pages, each binding both lists once.
+		expect([rowsPage(q), rows, counting.listed()]).toEqual([100, 400, 60]);
+	});
+
 	it("binds a short list once per 100 rows", async () => {
 		const counting = await listCountingStore();
 		const links = await linked(counting.store, 10, () => 30);
@@ -238,6 +251,23 @@ describe("rows over a list of keys (ERNDL-1403)", () => {
 			expect(new Set(whole).size).toBe(whole.length);
 		}
 		expect((await links.page(query(Links), 1_000, context)).items).toHaveLength(500);
+	});
+});
+
+describe("rows within one key (ERNDL-1406)", () => {
+	// Before, each page tested the cursor row by row over the key's rows before it: 3,000 rows, 49,500 visits.
+	it("reads one key's rows in pages that seek to their cursor: about one visit a row", async () => {
+		const counting = await visitCountingStore();
+		const links = await linked(counting.store, 1, () => 3_000);
+		const before = counting.visits();
+		let rows = 0;
+		for await (const _ of links.rows(
+			query(Links).where((l) => eq(l.workspace, workspaceKey(0))),
+			context,
+		))
+			rows++;
+		// 30 pages of 100, each but the last fetching 101 rows (whether more follow): 29 visits more.
+		expect([rows, counting.visits() - before]).toEqual([3_000, 3_029]);
 	});
 });
 
