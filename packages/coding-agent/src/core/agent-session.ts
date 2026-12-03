@@ -332,14 +332,74 @@ type DeferredCompactionEntry =
 			deliverAs: "steer" | "followUp" | undefined;
 			expandPromptTemplates: boolean;
 			source: InputSource;
+			deliveryId?: number;
 	  }
 	| {
 			kind: "custom";
 			state: DeferredCompactionEntryState;
 			message: CustomMessage;
-			triggerTurn: boolean | undefined;
+			triggerEligible: boolean;
 			deliverAs: "steer" | "followUp" | "nextTurn" | undefined;
+			deliveryId?: number;
 	  };
+
+/** Extra start-run options for initiating delivery tracking, recovery batches, and nextTurn retention. */
+interface RunStartOptions {
+	/** Delivery id of the external message that initiated this run, when one did. */
+	epochInitiatingId?: number;
+	/** Lowest sequence boundary to include when a prebuilt batch starts a new epoch. */
+	epochStartSeq?: number;
+	/** Keep callbacks in the preflight queue until one provider-request cutoff is frozen. */
+	recoveryBatch?: boolean;
+	/** Do not poll queues at prompt start; items received after a frozen batch cutoff wait later. */
+	skipInitialSteeringPoll?: boolean;
+	/** Prebuilt starting messages (abort recovery / compaction cancel batch); skips trigger message build + image normalization. */
+	startMessages?: AgentMessage[];
+	/** Keep `_pendingNextTurnMessages` for the next real user prompt instead of consuming them here. */
+	keepNextTurn?: boolean;
+}
+
+/**
+ * Delivery lifecycle of an external result received through `sendCustomMessage`/`sendUserMessage`.
+ * `received` = owned by the session at the API boundary; `accepted` = input/command gates ran once;
+ * `queued` = waiting in an Agent/session queue or context buffer; `persisted` = exactly one canonical
+ * transcript entry; `included` = content is part of a provider request input snapshot.
+ */
+type ExternalDeliveryState = "received" | "accepted" | "queued" | "persisted" | "included";
+
+interface ExternalDeliveryRecord {
+	id: number;
+	kind: "custom" | "user";
+	/** Identity-stable canonical message for custom deliveries (same object queued/sent). */
+	message?: CustomMessage;
+	/** Text (after input-hook transform/expansion) and images for user deliveries. */
+	text?: string;
+	images?: ImageContent[] | undefined;
+	deliverAs?: "steer" | "followUp" | "nextTurn";
+	triggerTurn?: boolean;
+	/** Whether this delivery may trigger a request, resolved at receipt rather than compaction drain. */
+	triggerEligibleAtReceipt: boolean;
+	expandPromptTemplates?: boolean;
+	source: InputSource;
+	state: ExternalDeliveryState;
+	/** Request generation whose input snapshot first contained this delivery. */
+	includedGeneration?: number;
+	/** Input hooks reported `handled`: no prompt exists, never replayed. */
+	handled?: boolean;
+	/** Canonical transcript entry ID, when persistence has happened. */
+	canonicalEntryId?: string;
+	/** Set once images went through _normalizePromptImages so retries never re-resize/re-append hints. */
+	imagesNormalized?: boolean;
+	/** A canonical transcript entry already exists for this delivery; never append a duplicate. */
+	persistedOnTranscript?: boolean;
+}
+
+interface PreparedCompactionDelivery {
+	record?: ExternalDeliveryRecord;
+	message?: AgentMessage;
+	userTrigger?: BeforeAgentStartTrigger;
+	triggerEligible: boolean;
+}
 
 // ============================================================================
 // Types
@@ -656,14 +716,48 @@ export class AgentSession {
 
 	/** Tracks pending steering messages for UI display. Removed when delivered. */
 	private _steeringMessages: string[] = [];
+	/** Delivery IDs aligned with `_steeringMessages`; undefined marks human/TUI input. */
+	private _steeringDeliveryIds: Array<number | undefined> = [];
 	/** Tracks pending follow-up messages for UI display. Removed when delivered. */
 	private _followUpMessages: string[] = [];
+	/** Delivery IDs aligned with `_followUpMessages`; undefined marks human/TUI input. */
+	private _followUpDeliveryIds: Array<number | undefined> = [];
 	/** Queued user messages whose images are normalized when they are delivered. */
 	private _queuedMessagesWithImages = new WeakSet<AgentMessage>();
 	/** Messages queued to be included with the next user prompt as context ("asides"). */
 	private _pendingNextTurnMessages: CustomMessage[] = [];
 	/** Context-only custom messages queued during a run, flushed once the current turn's tool results are in. */
 	private _pendingCustomMessages: CustomMessage[] = [];
+	/**
+	 * External results received through `sendCustomMessage`/`sendUserMessage`, keyed by delivery id.
+	 * The session owns every delivery at the API boundary, so an abort/Esc cannot lose what was
+	 * already received: the abort-recovery coordinator reconciles them into one follow-up request.
+	 */
+	private readonly _externalDeliveries = new Map<number, ExternalDeliveryRecord>();
+	private _externalDeliverySeq = 0;
+	/** Message object → delivery id, for identity-stable state transitions and request reconciliation. */
+	private readonly _deliveryIdByMessage = new WeakMap<object, number>();
+	/** Sequence high-water mark when the active run started; delivery ids above it belong to this run. */
+	private _epochStartSeq = 0;
+	/** Delivery id of the external message that initiated the active run, when one did. */
+	private _epochInitiatingId: number | undefined = undefined;
+	private _epochActive = false;
+	/** Esc/abort recovery window: from the abort request until the recovery batch freeze. */
+	private _abortRecoveryPending = false;
+	/** Extension-user admissions in flight while the recovery preflight is still open. */
+	private _recoveryRunPreparing = false;
+	private _recoveryAdmissionCount = 0;
+	private _recoveryAdmissionWaiters: Array<() => void> = [];
+	/** Monotonic provider-request generation; delivery inclusion is reconciled per generation. */
+	private _requestGeneration = 0;
+	/** Generations whose request settled normally (assistant response without abort/error). */
+	private readonly _settledRequestGenerations = new Set<number>();
+	/** Compaction terminal drain batches remaining external entries into one run after Escape. */
+	private _deferredCompactionAbortBatch = false;
+	/** External entries whose admission gates completed while a newer TUI prompt regained priority. */
+	private _pendingCompactionAbortBatchItems: PreparedCompactionDelivery[] = [];
+	/** After a frozen compaction batch cutoff, external callbacks use the ordinary Agent queues. */
+	private _compactionBatchFrozen = false;
 	/**
 	 * Extension-originated messages held while compaction is active or its terminal events are
 	 * being dispatched. TUI handoff items are prepended at terminal dispatch; extension items
@@ -682,6 +776,8 @@ export class AgentSession {
 	// Compaction state
 	private _compactionAbortController: AbortController | undefined = undefined;
 	private _autoCompactionAbortController: AbortController | undefined = undefined;
+	/** True only when the interactive Escape handler cancelled compaction; extension cancellation keeps old drain semantics. */
+	private _escCompactionAbortRequested = false;
 	private _overflowRecoveryAttempted = false;
 
 	// Branch summarization state
@@ -1161,6 +1257,10 @@ export class AgentSession {
 	private _installAgentRequestProjection(): void {
 		const previousPrepareRequest = this.agent.prepareRequest;
 		this.agent.prepareRequest = async (request, signal) => {
+			// Request-start boundary for delivery reconciliation: inclusion in this generation only
+			// counts as settled when the request settles normally; an aborted or failed generation
+			// rejoins the abort-recovery batch.
+			this._requestGeneration++;
 			const failed = this._failedResponse;
 			this._failedResponse = undefined;
 			const prepare = async () => {
@@ -1187,6 +1287,19 @@ export class AgentSession {
 				return { previous, context: previous?.context ?? canonicalContext, projection };
 			};
 			let { previous, context, projection } = await prepare();
+			// Reconcile deliveries in the canonical provider snapshot. Custom-message projection
+			// clones messages, so resolve those through their durable entry ID rather than object
+			// identity; queued messages not yet persisted are still the same object.
+			const projectedEntryIds = new Set(projection.entries.map((entry) => entry.sourceEntry.id));
+			for (const record of this._externalDeliveries.values()) {
+				const projectedById =
+					record.canonicalEntryId !== undefined && projectedEntryIds.has(record.canonicalEntryId);
+				const projectedByIdentity = context.messages.some((message) => this._deliveryRecordFor(message) === record);
+				if (projectedById || projectedByIdentity) {
+					record.state = "included";
+					record.includedGeneration = this._requestGeneration;
+				}
+			}
 			const model = previous?.model ?? this.agent.state.model;
 			const thinkingLevel = previous?.thinkingLevel ?? this.agent.state.thinkingLevel;
 			if (!isVirtualModel(model)) return { ...previous, context, model, thinkingLevel };
@@ -1528,7 +1641,215 @@ export class AgentSession {
 			this._deferredExtensionsWaitingForTui = false;
 			await this._drainDeferredCompactionEntries();
 		}
+		// Esc recovery runs after everything the run owned has settled, so the recovery batch is
+		// the only active work; compaction-owned queues take precedence and recover via their
+		// terminal handoff instead.
+		await this._maybeRunAbortRecovery();
 		this._resolveIdleWaitIfIdle();
+	}
+
+	/** Close the active abort epoch; terminal deliveries are released, pending ones stay owned. */
+	private _closeEpoch(): void {
+		this._epochActive = false;
+		this._epochInitiatingId = undefined;
+		if (this._abortRecoveryPending) return;
+		// Keep received/accepted/queued deliveries across run boundaries: compaction, a pending
+		// queue poll, or the next real prompt may still own them. Only terminal deliveries can
+		// be dropped; a later compaction/abort must not lose an older deferred result.
+		for (const [id, record] of this._externalDeliveries) {
+			if (record.state === "included" || record.state === "persisted" || record.handled) {
+				this._externalDeliveries.delete(id);
+			}
+		}
+		this._settledRequestGenerations.clear();
+	}
+
+	/**
+	 * Esc/abort recovery gate: runs once, after the aborted run has settled and while no
+	 * compaction machinery owns queued work. Every external delivery received in the aborted
+	 * run's epoch that never reached a settled provider request joins ONE follow-up request.
+	 */
+	private async _maybeRunAbortRecovery(): Promise<void> {
+		if (this._epochActive && !this._abortRecoveryPending) {
+			this._closeEpoch();
+		}
+		if (!this._abortRecoveryPending) return;
+		if (
+			this._isAgentRunActive ||
+			this._isCompactionInProgress() ||
+			this._hasDeferredCompactionActivity() ||
+			this.isCompacting
+		) {
+			// Compaction owns the queued work right now (single queue owner); its terminal
+			// dispatch drains and then re-enters this gate.
+			return;
+		}
+		await this._runAbortRecovery();
+	}
+
+	/** Resolve when every extension-user admission received before the recovery cutoff ran its gates. */
+	private _waitForRecoveryAdmissions(): Promise<void> {
+		if (this._recoveryAdmissionCount === 0) return Promise.resolve();
+		return new Promise<void>((resolve) => this._recoveryAdmissionWaiters.push(resolve));
+	}
+
+	private _finishRecoveryAdmission(): void {
+		this._recoveryAdmissionCount--;
+		if (this._recoveryAdmissionCount !== 0) return;
+		const waiters = this._recoveryAdmissionWaiters;
+		this._recoveryAdmissionWaiters = [];
+		for (const resolve of waiters) resolve();
+		// An admission that ends handled/errored may leave no run behind; idle waiters (e.g. a
+		// concurrent waitForIdle) must still resolve instead of hanging on the next event.
+		this._resolveIdleWaitIfIdle();
+	}
+
+	/** Membership of the active abort epoch: the initiating delivery plus everything received after run start. */
+	private _collectEpochDeliveries(): ExternalDeliveryRecord[] {
+		const records: ExternalDeliveryRecord[] = [];
+		for (const record of this._externalDeliveries.values()) {
+			const inEpoch = record.id === this._epochInitiatingId || record.id > this._epochStartSeq;
+			if (inEpoch) records.push(record);
+		}
+		return records.sort((a, b) => a.id - b.id);
+	}
+
+	/** Whether an Agent-queued message belongs to the active abort epoch (safe to reclaim). */
+	private _isEpochDeliveryMessage(message: AgentMessage): boolean {
+		if (!this._epochActive) return false;
+		const id = this._deliveryIdByMessage.get(message);
+		return id !== undefined && (id === this._epochInitiatingId || id > this._epochStartSeq);
+	}
+
+	/**
+	 * Normalize a recovery/batch start message's images once, after before_agent_start, so the
+	 * resize profile follows the model the hook may have selected — the same ordering as the
+	 * normal prompt path. The delivery record's text/images absorb the resize hints so later
+	 * reconciliations (transcript projection, recovery replay guards) stay consistent.
+	 */
+	private async _normalizeBatchStartMessage(message: AgentMessage): Promise<void> {
+		if (message.role !== "user") return;
+		const deliveryId = this._deliveryIdByMessage.get(message);
+		if (deliveryId === undefined) return;
+		const record = this._externalDeliveries.get(deliveryId);
+		if (!record || record.kind !== "user" || !record.images?.length || record.imagesNormalized) return;
+		const normalized = await this._normalizePromptImages(record.images);
+		record.images = normalized.images;
+		record.imagesNormalized = true;
+		if (normalized.hints.length > 0) {
+			record.text = `${record.text ?? ""}\n\n${normalized.hints.join("\n")}`;
+		}
+		const content: (TextContent | ImageContent)[] = [{ type: "text", text: record.text ?? "" }];
+		if (record.images.length > 0) content.push(...record.images);
+		message.content = content;
+	}
+
+	/**
+	 * Build one follow-up run that reconciles every delivery of the aborted epoch that never
+	 * reached a settled provider request. Trigger-eligible deliveries start the run together with
+	 * the no-trigger notifications of the same snapshot, one message per delivery, FIFO order;
+	 * a no-trigger-only snapshot just persists what is not on the transcript yet.
+	 */
+	private async _runAbortRecovery(): Promise<void> {
+		const preparedMessages = new Map<number, AgentMessage>();
+		let candidates: ExternalDeliveryRecord[] = [];
+		while (true) {
+			// Keep the window open through input/auth preflight: a callback received while an
+			// admission is in flight joins the next snapshot instead of racing a second run.
+			while (this._recoveryAdmissionCount > 0) await this._waitForRecoveryAdmissions();
+			if (this._isAgentRunActive || this._isCompactionInProgress() || this._hasDeferredCompactionActivity()) return;
+			candidates = this._collectEpochDeliveries().filter(
+				(record) =>
+					!record.handled &&
+					record.deliverAs !== "nextTurn" &&
+					// Included in a settled generation = delivered; included in an aborted
+					// generation = not settled, so it rejoins the batch.
+					(record.state !== "included" ||
+						(record.includedGeneration !== undefined &&
+							!this._settledRequestGenerations.has(record.includedGeneration))),
+			);
+			const usersToPrepare = candidates.filter(
+				(record) => record.kind === "user" && !record.persistedOnTranscript && !preparedMessages.has(record.id),
+			);
+			if (usersToPrepare.length === 0) break;
+			for (const record of usersToPrepare) {
+				// Build raw content here; image normalization is deferred to `_prepareRun`'s
+				// startMessages branch so the resize profile follows the model selected during
+				// before_agent_start, exactly like a normal prompt.
+				const content: (TextContent | ImageContent)[] = [{ type: "text", text: record.text ?? "" }];
+				if (record.images?.length) content.push(...record.images);
+				const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+				this._deliveryIdByMessage.set(message, record.id);
+				preparedMessages.set(record.id, message);
+			}
+		}
+		// Reclaim tagged messages of the CURRENT epoch so no epoch item is delivered twice.
+		// Deliveries queued before this run's epoch opened stay in the Agent queues: recovery
+		// cannot materialize them, so removing them here would silently lose them; the ordinary
+		// queue polls deliver them later instead.
+		this.agent.takeQueuedMessages((message) => this._isEpochDeliveryMessage(message));
+		// Context-only custom messages buffered mid-run are still unacknowledged external results.
+		for (let index = this._pendingCustomMessages.length - 1; index >= 0; index--) {
+			const message = this._pendingCustomMessages[index];
+			if (this._deliveryIdByMessage.has(message)) this._pendingCustomMessages.splice(index, 1);
+		}
+		if (candidates.length === 0) {
+			this._abortRecoveryPending = false;
+			this._closeEpoch();
+			this._resolveIdleWaitIfIdle();
+			return;
+		}
+		const hasTrigger = candidates.some((record) => record.kind === "user" || record.triggerEligibleAtReceipt);
+		if (!hasTrigger) {
+			// No trigger-eligible delivery: cutoff here, persist the pending notifications, never call the model.
+			this._abortRecoveryPending = false;
+			for (const record of candidates) {
+				if (record.kind === "custom" && record.message && !record.persistedOnTranscript) {
+					this._appendCustomMessage(record.message);
+				}
+			}
+			for (const record of candidates) {
+				if (record.state === "persisted") this._externalDeliveries.delete(record.id);
+			}
+			this._closeEpoch();
+			this._resolveIdleWaitIfIdle();
+			return;
+		}
+		// Freeze the logical request input here. Trigger results and no-trigger notifications
+		// each remain separate messages in arrival order; persisted entries stay in projection.
+		const startMessages: AgentMessage[] = [];
+		for (const record of candidates) {
+			if (record.persistedOnTranscript) continue;
+			if (record.kind === "custom" && record.message) {
+				startMessages.push(record.message);
+			} else if (record.kind === "user") {
+				const message = preparedMessages.get(record.id);
+				if (message) startMessages.push(message);
+			}
+		}
+		const triggerRecord = candidates.find((record) => record.kind === "user" || record.triggerEligibleAtReceipt);
+		if (!triggerRecord) {
+			this._closeEpoch();
+			this._resolveIdleWaitIfIdle();
+			return;
+		}
+		let trigger: BeforeAgentStartTrigger;
+		if (triggerRecord.kind === "custom" && triggerRecord.message) {
+			trigger = { messageType: "custom", message: triggerRecord.message };
+		} else {
+			trigger = {
+				messageType: "user",
+				prompt: triggerRecord.text ?? "",
+				images: triggerRecord.images,
+			};
+		}
+		// Keep ownership through `_prepareRun` and before_agent_start. The recovery finalizer
+		// opens the logical request cutoff after those async gates and before provider transforms.
+		try {
+			await this._startRun(trigger, undefined, { startMessages, keepNextTurn: true, recoveryBatch: true });
+		} finally {
+			this._resolveIdleWaitIfIdle();
+		}
 	}
 
 	/** Internal handler for agent events - shared by subscribe and reconnect */
@@ -1554,16 +1875,32 @@ export class AgentSession {
 		if (event.type === "message_start" && event.message.role === "user") {
 			this._overflowRecoveryAttempted = false;
 			const messageText = contentText(event.message.content, "");
-			// Check steering queue first
-			const steeringIndex = this._steeringMessages.indexOf(messageText);
+			const deliveryId = this._deliveryRecordFor(event.message)?.id;
+			// Prefer the external delivery ID when duplicate text is queued; otherwise remove
+			// the first matching human/TUI item, never an external item with the same content.
+			const steeringIndex = this._steeringMessages.findIndex(
+				(text, index) =>
+					text === messageText &&
+					(deliveryId === undefined
+						? this._steeringDeliveryIds[index] === undefined
+						: this._steeringDeliveryIds[index] === deliveryId),
+			);
 			if (steeringIndex !== -1) {
 				this._steeringMessages.splice(steeringIndex, 1);
+				this._steeringDeliveryIds.splice(steeringIndex, 1);
 				this._emitQueueUpdate();
 			} else {
 				// Check follow-up queue
-				const followUpIndex = this._followUpMessages.indexOf(messageText);
+				const followUpIndex = this._followUpMessages.findIndex(
+					(text, index) =>
+						text === messageText &&
+						(deliveryId === undefined
+							? this._followUpDeliveryIds[index] === undefined
+							: this._followUpDeliveryIds[index] === deliveryId),
+				);
 				if (followUpIndex !== -1) {
 					this._followUpMessages.splice(followUpIndex, 1);
+					this._followUpDeliveryIds.splice(followUpIndex, 1);
 					this._emitQueueUpdate();
 				}
 			}
@@ -1591,13 +1928,17 @@ export class AgentSession {
 			let entryId: string | undefined;
 			// Check if this is a custom message from extensions
 			if (event.message.role === "custom") {
-				// Persist as CustomMessageEntry
-				entryId = this.sessionManager.appendCustomMessageEntry(
-					event.message.customType,
-					event.message.content,
-					event.message.display,
-					event.message.details,
-				);
+				// Persist as CustomMessageEntry — unless abort recovery reconciled this delivery
+				// into the request from its existing canonical entry (no duplicate append).
+				const deliveryRecord = this._deliveryRecordFor(event.message);
+				entryId = deliveryRecord?.persistedOnTranscript
+					? undefined
+					: this.sessionManager.appendCustomMessageEntry(
+							event.message.customType,
+							event.message.content,
+							event.message.display,
+							event.message.details,
+						);
 			} else if (
 				event.message.role === "system" ||
 				event.message.role === "user" ||
@@ -1607,7 +1948,17 @@ export class AgentSession {
 				// Regular LLM message - persist as SessionMessageEntry
 				entryId = this.sessionManager.appendMessage(event.message);
 			}
-			if (entryId) this._entryIdsByMessage.set(event.message, entryId);
+			if (entryId) {
+				this._entryIdsByMessage.set(event.message, entryId);
+				const deliveryRecord = this._deliveryRecordFor(event.message);
+				if (deliveryRecord) {
+					// Remember the canonical append: recovery must not duplicate transcript entries,
+					// and request projection resolves deliveries through this stable entry ID.
+					deliveryRecord.state = "persisted";
+					deliveryRecord.persistedOnTranscript = true;
+					deliveryRecord.canonicalEntryId = entryId;
+				}
+			}
 			// Other message types (bashExecution, compactionSummary, branchSummary) are persisted elsewhere
 			this._acquireSessionOpenLeaseIfNeeded();
 			await this._ensureSessionAccessGuard();
@@ -1617,6 +1968,12 @@ export class AgentSession {
 				this._lastAssistantMessage = assistantMsg;
 				if (assistantMsg.stopReason !== "error" && assistantMsg.stopReason !== "length") {
 					this._overflowRecoveryAttempted = false;
+				}
+				// A request generation settles with its completed assistant message: deliveries
+				// first included in a settled generation are final; an aborted or failed generation
+				// rejoins the abort-recovery batch.
+				if (assistantMsg.stopReason !== "aborted" && assistantMsg.stopReason !== "error") {
+					this._settledRequestGenerations.add(this._requestGeneration);
 				}
 
 				// Reset retry counter immediately on successful assistant response
@@ -1936,7 +2293,17 @@ export class AgentSession {
 	 * continuation, or deferred compaction queue work (terminal dispatch + drain included).
 	 */
 	get isIdle(): boolean {
-		return !this._isAgentRunActive && !this.isCompacting && !this._hasDeferredCompactionActivity();
+		return (
+			!this._isAgentRunActive &&
+			!this.isCompacting &&
+			!this._abortRecoveryPending &&
+			!this._recoveryRunPreparing &&
+			this._recoveryAdmissionCount === 0 &&
+			// Agent queues count as pending work (single admission boundary contract): a late
+			// callback queued after a recovery cutoff must keep isIdle false until it is delivered.
+			!this.agent.hasQueuedMessages() &&
+			!this._hasDeferredCompactionActivity()
+		);
 	}
 
 	/** Current effective system prompt, including changes not yet sent to the model. */
@@ -2475,14 +2842,36 @@ export class AgentSession {
 	 * starting another, and an abort requested meanwhile aborts the run as soon as it exists.
 	 * @param onStarted Called once the run's messages are prepared, before the first request.
 	 */
-	private async _startRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+	private async _startRun(
+		trigger: BeforeAgentStartTrigger,
+		onStarted?: () => void,
+		runOptions?: RunStartOptions,
+	): Promise<void> {
 		this._isAgentRunActive = true;
 		this._agentRunAbortRequested = false;
+		if (!this._epochActive) {
+			// Abort epoch of this run: every external delivery received from now on — plus the
+			// external initiating message — belongs to it until the run settles or Esc recovers.
+			this._epochActive = true;
+			this._epochStartSeq = Math.min(
+				this._externalDeliverySeq,
+				runOptions?.epochStartSeq ?? this._externalDeliverySeq,
+			);
+			this._epochInitiatingId = runOptions?.epochInitiatingId;
+		}
 		let messages: AgentMessage[];
+		if (runOptions?.recoveryBatch) this._recoveryRunPreparing = true;
 		try {
-			messages = await this._prepareRun(trigger);
+			messages = await this._prepareRun(trigger, runOptions);
+			if (runOptions?.recoveryBatch) await this._finalizeAbortRecoveryMessages(messages);
 		} catch (error) {
 			this._isAgentRunActive = false;
+			if (runOptions?.recoveryBatch) {
+				this._recoveryRunPreparing = false;
+				this._abortRecoveryPending = false;
+				for (const record of this._collectEpochDeliveries()) record.handled = true;
+				this._closeEpoch();
+			}
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
 			this._resolveIdleWaitIfIdle();
@@ -2509,6 +2898,9 @@ export class AgentSession {
 			this._lateMergeDefaults = false;
 		}
 		try {
+			if (runOptions?.recoveryBatch || runOptions?.skipInitialSteeringPoll) {
+				this._skipInitialAgentPollAfterRecoveryCutoff();
+			}
 			await this.agent.prompt(messages);
 			while (!this._agentRunAbortRequested) {
 				if (await this._handlePostAgentRun()) {
@@ -2530,13 +2922,79 @@ export class AgentSession {
 		}
 	}
 
+	/** Add callbacks received during recovery's before_agent_start preflight before the provider cutoff. */
+	private _skipInitialAgentPollAfterRecoveryCutoff(): void {
+		// `Agent.skipNextInitialSteeringPoll()` is an @internal workspace seam. Coding-agent's
+		// package check resolves Agent's built declaration, which intentionally omits that method.
+		const recoveryAgent = this.agent as Agent & { skipNextInitialSteeringPoll(): void };
+		recoveryAgent.skipNextInitialSteeringPoll();
+	}
+
+	private async _finalizeAbortRecoveryMessages(messages: AgentMessage[]): Promise<void> {
+		const includedIds = new Set<number>();
+		for (const message of messages) {
+			const deliveryId = this._deliveryIdByMessage.get(message);
+			if (deliveryId !== undefined) includedIds.add(deliveryId);
+		}
+		while (true) {
+			while (this._recoveryAdmissionCount > 0) await this._waitForRecoveryAdmissions();
+			const pending = this._collectEpochDeliveries().filter(
+				(record) =>
+					!record.handled &&
+					record.deliverAs !== "nextTurn" &&
+					(record.state !== "included" ||
+						(record.includedGeneration !== undefined &&
+							!this._settledRequestGenerations.has(record.includedGeneration))),
+			);
+			const unmaterialized = pending.filter(
+				(record) => !record.persistedOnTranscript && !includedIds.has(record.id),
+			);
+			if (unmaterialized.length === 0) {
+				// This is the logical request-input cutoff: after it, callbacks use the ordinary
+				// Agent queues and the recovery prompt skips only their initial queue poll.
+				this._recoveryRunPreparing = false;
+				if (!this._agentRunAbortRequested) this._abortRecoveryPending = false;
+				return;
+			}
+			for (const record of unmaterialized) {
+				if (record.kind === "custom" && record.message) {
+					messages.push(record.message);
+					includedIds.add(record.id);
+					continue;
+				}
+				if (record.kind !== "user" || record.imagesNormalized) continue;
+				try {
+					const normalized = await this._normalizePromptImages(record.images);
+					record.images = normalized.images;
+					record.imagesNormalized = true;
+					if (normalized.hints.length > 0) {
+						record.text = `${record.text ?? ""}\n\n${normalized.hints.join("\n")}`;
+					}
+					const content: (TextContent | ImageContent)[] = [{ type: "text", text: record.text ?? "" }];
+					if (record.images?.length) content.push(...record.images);
+					const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
+					this._deliveryIdByMessage.set(message, record.id);
+					messages.push(message);
+					includedIds.add(record.id);
+				} catch (error) {
+					record.handled = true;
+					this._extensionRunner.emitError({
+						extensionPath: "sendUserMessage",
+						event: "input",
+						error: error instanceof Error ? error.message : String(error),
+					});
+				}
+			}
+		}
+	}
+
 	/**
 	 * Prepare a run and return its starting messages: compact first when needed, emit
 	 * before_agent_start, apply the run's prompt options and tool loadout, and build the starting
 	 * message followed by pending nextTurn messages (consumed here) and handler messages, with a
 	 * system patch first when the prompt changed.
 	 */
-	private async _prepareRun(trigger: BeforeAgentStartTrigger): Promise<AgentMessage[]> {
+	private async _prepareRun(trigger: BeforeAgentStartTrigger, runOptions?: RunStartOptions): Promise<AgentMessage[]> {
 		// Check if we need to compact before sending (catches aborted responses).
 		// The starting message is sent below, so do not call agent.continue() here.
 		const lastAssistant = this._findLastAssistantMessage();
@@ -2582,27 +3040,53 @@ export class AgentSession {
 		}
 
 		const messages: AgentMessage[] = [];
-		if (trigger.messageType === "custom") {
-			messages.push({
-				role: "custom",
-				...snapshotCustomMessage(trigger.message),
-				timestamp: Date.now(),
-			});
+		if (runOptions?.startMessages) {
+			// Recovery/batch runs arrive with prebuilt, already-admitted messages: identity and
+			// hooks were resolved when the batch was assembled. Image normalization happens NOW,
+			// after before_agent_start, so the resize profile follows the model the hook may have
+			// selected — mirroring the normal prompt branch below.
+			for (const message of runOptions.startMessages) {
+				try {
+					await this._normalizeBatchStartMessage(message);
+				} catch (error) {
+					// Image preflight failed for this delivery: surface it once, drop only this
+					// message from the batch, and never replay the record.
+					const deliveryId = this._deliveryIdByMessage.get(message);
+					const record = deliveryId !== undefined ? this._externalDeliveries.get(deliveryId) : undefined;
+					if (record) record.handled = true;
+					this._extensionRunner.emitError({
+						extensionPath: "sendUserMessage",
+						event: "input",
+						error: error instanceof Error ? error.message : String(error),
+					});
+					continue;
+				}
+				messages.push(message);
+			}
+		} else if (trigger.messageType === "custom") {
+			messages.push(trigger.message);
 		} else {
 			// Normalize images after before_agent_start so extension-driven model selection
 			// determines the resize profile used for the request and history.
 			const normalized = await this._normalizePromptImages(trigger.images);
 			const text =
 				normalized.hints.length > 0 ? `${trigger.prompt}\n\n${normalized.hints.join("\n")}` : trigger.prompt;
-			messages.push({
+			const userMessage: AgentMessage = {
 				role: "user",
 				content: [{ type: "text", text }, ...normalized.images],
 				timestamp: Date.now(),
-			});
+			};
+			if (runOptions?.epochInitiatingId !== undefined) {
+				this._deliveryIdByMessage.set(userMessage, runOptions.epochInitiatingId);
+			}
+			messages.push(userMessage);
 		}
-		// Inject any pending "nextTurn" messages as context alongside the starting message
-		messages.push(...this._pendingNextTurnMessages);
-		this._pendingNextTurnMessages = [];
+		// Inject any pending "nextTurn" messages as context alongside the starting message.
+		// Abort-recovery runs keep them: only a real user prompt may consume "nextTurn".
+		if (runOptions?.keepNextTurn !== true) {
+			messages.push(...this._pendingNextTurnMessages);
+			this._pendingNextTurnMessages = [];
+		}
 		for (const msg of result.messages) {
 			messages.push({
 				role: "custom",
@@ -2619,8 +3103,11 @@ export class AgentSession {
 	private async _handlePostAgentRun(): Promise<boolean> {
 		// The previous low-level Agent run has finished processing the prior deferred item.
 		// Admit the next queued entry into this existing run before deciding whether to
-		// continue/retry, preserving FIFO order without starting a competing run.
-		if (this._deferredExtensionsWaitingForTui) {
+		// continue/retry, preserving FIFO order without starting a competing run. A pending
+		// compaction-abort batch waits instead: its collector run must not start while this
+		// run is still settling (_isAgentRunActive stays true until _emitAgentSettled), and
+		// the settled handler re-drains for it.
+		if (this._deferredExtensionsWaitingForTui && this._pendingCompactionAbortBatchItems.length === 0) {
 			this._deferredExtensionsWaitingForTui = false;
 			await this._drainDeferredCompactionEntries();
 		}
@@ -2749,18 +3236,24 @@ export class AgentSession {
 		text: string,
 		options: PromptOptions | undefined,
 		runMode: "await-run" | "ack-start",
+		deliveryId?: number,
+		onAdmissionComplete?: () => void,
 	): Promise<void> {
-		this._throwIfSessionDataLocked();
 		// Reserve admission before the first await; otherwise a handoff can pass its
 		// idle check while this prompt is still validating the cached owner guard.
 		const promptAdmissionToken = Symbol("prompt-admission");
 		this._promptAdmissionCount++;
 		this._promptAdmissionTokens.add(promptAdmissionToken);
+		let admissionDeferred = false;
 		try {
+			this._throwIfSessionDataLocked();
 			await this._ensureSessionAccessGuard();
 			this._throwIfSessionDataLocked();
 			if (this._isEmittingAgentSettled) {
-				this._deferredSettledActions.push(async () => await this.prompt(text, options));
+				admissionDeferred = true;
+				this._deferredSettledActions.push(
+					async () => await this._promptWithRunMode(text, options, "await-run", deliveryId, onAdmissionComplete),
+				);
 				return;
 			}
 			const expandPromptTemplates = options?.expandPromptTemplates ?? true;
@@ -2772,6 +3265,12 @@ export class AgentSession {
 					this._tryExecuteExtensionCommand(text),
 				);
 				if (handled) {
+					const deliveryRecord = deliveryId !== undefined ? this._externalDeliveries.get(deliveryId) : undefined;
+					if (deliveryRecord) {
+						deliveryRecord.state = "accepted";
+						deliveryRecord.handled = true;
+					}
+					onAdmissionComplete?.();
 					preflightResult?.("handled");
 					return;
 				}
@@ -2788,20 +3287,51 @@ export class AgentSession {
 			this._promptPreflightCount++;
 			let trigger: BeforeAgentStartTrigger | undefined;
 			try {
-				trigger = await this._preparePrompt(text, options);
+				trigger = await this._preparePrompt(text, options, deliveryId);
 			} finally {
 				this._promptPreflightCount--;
+				onAdmissionComplete?.();
 			}
 			if (trigger) {
+				if (
+					deliveryId !== undefined &&
+					this._abortRecoveryPending &&
+					(this._recoveryRunPreparing || !this._isAgentRunActive)
+				) {
+					// Esc recovery window: input hooks/command dispatch already ran exactly once
+					// above. Hold the admitted extension delivery for the recovery batch instead of
+					// starting a competing run. Human prompts (no delivery id) run normally; the
+					// recovery gate waits for their run to settle first.
+					if (deliveryId !== undefined) {
+						const record = this._externalDeliveries.get(deliveryId);
+						if (record) {
+							record.state = "accepted";
+							if (trigger.messageType === "user") {
+								record.text = trigger.prompt;
+								record.images = trigger.images;
+							}
+						}
+					}
+					return;
+				}
 				if (runMode === "ack-start") {
-					await this._startDeferredRun(trigger, () => preflightResult?.("started"));
+					await this._startDeferredRun(
+						trigger,
+						() => preflightResult?.("started"),
+						deliveryId !== undefined ? { epochInitiatingId: deliveryId } : undefined,
+					);
 				} else {
-					await this._startRun(trigger, () => preflightResult?.("started"));
+					await this._startRun(
+						trigger,
+						() => preflightResult?.("started"),
+						deliveryId !== undefined ? { epochInitiatingId: deliveryId } : undefined,
+					);
 				}
 			}
 		} finally {
 			this._promptAdmissionTokens.delete(promptAdmissionToken);
 			this._promptAdmissionCount--;
+			if (!admissionDeferred) onAdmissionComplete?.();
 		}
 	}
 
@@ -2809,7 +3339,11 @@ export class AgentSession {
 	 * Run input hooks, expand templates, queue while streaming, and validate model and auth.
 	 * Returns the run trigger, or undefined when the prompt was handled or queued.
 	 */
-	private async _preparePrompt(text: string, options?: PromptOptions): Promise<BeforeAgentStartTrigger | undefined> {
+	private async _preparePrompt(
+		text: string,
+		options?: PromptOptions,
+		deliveryId?: number,
+	): Promise<BeforeAgentStartTrigger | undefined> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
 
@@ -2821,16 +3355,31 @@ export class AgentSession {
 			this.isStreaming ? options?.streamingBehavior : undefined,
 		);
 		if (!processedInput) {
+			const record = deliveryId !== undefined ? this._externalDeliveries.get(deliveryId) : undefined;
+			if (record) {
+				record.state = "accepted";
+				record.handled = true;
+			}
 			preflightResult?.("handled");
 			return undefined;
 		}
 		const { text: currentText, images: currentImages } = processedInput;
+		const deliveryRecord = deliveryId !== undefined ? this._externalDeliveries.get(deliveryId) : undefined;
+		if (deliveryRecord) {
+			deliveryRecord.state = "accepted";
+			deliveryRecord.text = currentText;
+			deliveryRecord.images = currentImages;
+		}
 
 		// Expand skill commands (/skill:name args) and prompt templates (/template args)
 		let expandedText = currentText;
 		if (expandPromptTemplates) {
 			expandedText = this._expandSkillCommand(expandedText);
 			expandedText = expandPromptTemplate(expandedText, [...this.promptTemplates]);
+		}
+		if (deliveryRecord) {
+			deliveryRecord.text = expandedText;
+			deliveryRecord.images = currentImages;
 		}
 
 		// If streaming, queue via steer() or followUp() based on option
@@ -2844,10 +3393,20 @@ export class AgentSession {
 			// (the admission counter above covers beginSessionHandoff; this covers a
 			// freeze that raced the awaits above).
 			this._throwIfSessionDataLocked();
+			if (deliveryId !== undefined && this._abortRecoveryPending && this._recoveryRunPreparing) {
+				// Accepted during recovery preflight, but do not enqueue before the recovery
+				// cutoff: the finalizer appends it to the same frozen batch.
+				if (deliveryRecord) {
+					deliveryRecord.state = "accepted";
+					deliveryRecord.text = expandedText;
+					deliveryRecord.images = currentImages;
+				}
+				return { messageType: "user", prompt: expandedText, images: currentImages };
+			}
 			if (options.streamingBehavior === "followUp") {
-				await this._queueFollowUp(expandedText, currentImages);
+				await this._queueFollowUp(expandedText, currentImages, deliveryId);
 			} else {
-				await this._queueSteer(expandedText, currentImages);
+				await this._queueSteer(expandedText, currentImages, deliveryId);
 			}
 			preflightResult?.("queued");
 			return undefined;
@@ -3019,8 +3578,9 @@ export class AgentSession {
 	/**
 	 * Internal: Queue a steering message (already expanded, no extension command check).
 	 */
-	private async _queueSteer(text: string, images?: ImageContent[]): Promise<void> {
+	private async _queueSteer(text: string, images?: ImageContent[], deliveryId?: number): Promise<void> {
 		this._steeringMessages.push(text);
+		this._steeringDeliveryIds.push(deliveryId);
 		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
@@ -3028,14 +3588,16 @@ export class AgentSession {
 		}
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
+		this._tagQueuedDelivery(message, deliveryId);
 		this.agent.steer(message);
 	}
 
 	/**
 	 * Internal: Queue a follow-up message (already expanded, no extension command check).
 	 */
-	private async _queueFollowUp(text: string, images?: ImageContent[]): Promise<void> {
+	private async _queueFollowUp(text: string, images?: ImageContent[], deliveryId?: number): Promise<void> {
 		this._followUpMessages.push(text);
+		this._followUpDeliveryIds.push(deliveryId);
 		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
@@ -3043,7 +3605,16 @@ export class AgentSession {
 		}
 		const message: AgentMessage = { role: "user", content, timestamp: Date.now() };
 		if (images?.length) this._queuedMessagesWithImages.add(message);
+		this._tagQueuedDelivery(message, deliveryId);
 		this.agent.followUp(message);
+	}
+
+	/** Link an enqueued message object to its external delivery record, if one exists. */
+	private _tagQueuedDelivery(message: AgentMessage, deliveryId: number | undefined): void {
+		if (deliveryId === undefined) return;
+		this._deliveryIdByMessage.set(message, deliveryId);
+		const record = this._externalDeliveries.get(deliveryId);
+		if (record) record.state = "queued";
 	}
 
 	/** Replace a queued user message's images in place with normalized ones, appending hints to its text. */
@@ -3077,7 +3648,28 @@ export class AgentSession {
 	}
 
 	/**
-	 * Send a custom message to the session. Creates a CustomMessageEntry.
+	 * Register an external delivery at the API boundary. The session owns the payload from this
+	 * point on: input hooks, queueing, persistence, and provider inclusion each happen exactly
+	 * once, and abort recovery reconciles every delivery received in the aborted run's epoch.
+	 */
+	private _trackExternalDelivery(partial: Omit<ExternalDeliveryRecord, "id" | "state">): ExternalDeliveryRecord {
+		const id = ++this._externalDeliverySeq;
+		const record: ExternalDeliveryRecord = { ...partial, id, state: "received" };
+		this._externalDeliveries.set(id, record);
+		if (record.message) this._deliveryIdByMessage.set(record.message, id);
+		return record;
+	}
+
+	private _deliveryRecordFor(message: object): ExternalDeliveryRecord | undefined {
+		const id = this._deliveryIdByMessage.get(message);
+		return id === undefined ? undefined : this._externalDeliveries.get(id);
+	}
+
+	private _markDelivery(record: ExternalDeliveryRecord | undefined, state: ExternalDeliveryState): void {
+		if (record) record.state = state;
+	}
+
+	/** Send a custom message to the session. Creates a CustomMessageEntry.
 	 *
 	 * Handles four cases:
 	 * - Streaming: queues message, processed when loop pulls from queue
@@ -3101,6 +3693,17 @@ export class AgentSession {
 			...messageSnapshot,
 			timestamp: Date.now(),
 		};
+		const triggerEligibleAtReceipt =
+			optionsSnapshot?.deliverAs !== "nextTurn" &&
+			(optionsSnapshot?.triggerTurn === true || (optionsSnapshot?.triggerTurn === undefined && this.isStreaming));
+		const record = this._trackExternalDelivery({
+			kind: "custom",
+			message: appMessage,
+			deliverAs: optionsSnapshot?.deliverAs,
+			triggerTurn: optionsSnapshot?.triggerTurn,
+			triggerEligibleAtReceipt,
+			source: "extension",
+		});
 		// Any custom message (other than nextTurn) arriving during the compaction window is
 		// deferred — including while an auto-compacted run is still streaming — so it cannot
 		// enter the Agent queue ahead of the TUI batch handed off at the terminal event.
@@ -3109,8 +3712,9 @@ export class AgentSession {
 				kind: "custom",
 				state: "queued",
 				message: appMessage,
-				triggerTurn: optionsSnapshot?.triggerTurn,
+				triggerEligible: triggerEligibleAtReceipt,
 				deliverAs: optionsSnapshot?.deliverAs,
+				deliveryId: record.id,
 			});
 			return;
 		}
@@ -3127,14 +3731,22 @@ export class AgentSession {
 		optionsSnapshot?: { triggerTurn?: boolean; deliverAs?: "steer" | "followUp" | "nextTurn" },
 		runMode: "await-run" | "ack-start" = "await-run",
 	): Promise<void> {
+		const record = this._deliveryRecordFor(appMessage);
 		if (optionsSnapshot?.deliverAs === "nextTurn") {
+			// Held for the next real user prompt; never part of an abort-recovery batch.
 			this._pendingNextTurnMessages.push(appMessage);
+			this._markDelivery(record, "queued");
+		} else if (this._abortRecoveryPending && this._recoveryRunPreparing) {
+			// During recovery preflight, callback ownership stays with the batch until the
+			// logical request-input cutoff; do not let Agent's initial steering poll split it.
+			this._markDelivery(record, "accepted");
 		} else if (this.isStreaming && optionsSnapshot?.triggerTurn !== false) {
 			if (optionsSnapshot?.deliverAs === "followUp") {
 				this.agent.followUp(appMessage);
 			} else {
 				this.agent.steer(appMessage);
 			}
+			this._markDelivery(record, "queued");
 		} else if (optionsSnapshot?.triggerTurn) {
 			if (this._isEmittingAgentSettled) {
 				this._deferredSettledActions.push(
@@ -3142,10 +3754,23 @@ export class AgentSession {
 				);
 				return;
 			}
-			if (runMode === "ack-start") {
-				await this._startDeferredRun({ messageType: "custom", message: appMessage });
-			} else {
-				await this._startRun({ messageType: "custom", message: appMessage });
+			if (this._abortRecoveryPending && (this._recoveryRunPreparing || !this._isAgentRunActive)) {
+				// Esc recovery window: input gates have run once; hold the trigger for the
+				// recovery batch instead of starting a competing run.
+				this._markDelivery(record, "accepted");
+				return;
+			}
+			this._markDelivery(record, "accepted");
+			const startWithEpoch = (trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> =>
+				runMode === "ack-start"
+					? this._startDeferredRun(trigger, onStarted, record ? { epochInitiatingId: record.id } : undefined)
+					: this._startRun(trigger, onStarted, record ? { epochInitiatingId: record.id } : undefined);
+			try {
+				await startWithEpoch({ messageType: "custom", message: appMessage }, undefined);
+			} catch (error) {
+				// Pre-admission failure: the error was reported once; recovery never replays it.
+				if (record) record.handled = true;
+				throw error;
 			}
 		} else if (this.isStreaming) {
 			// Appending now would put the message between an assistant tool call and its
@@ -3155,23 +3780,37 @@ export class AgentSession {
 			this._pendingCustomMessages.push(appMessage);
 		} else {
 			this._appendCustomMessage(appMessage);
+			if (record && !this._isAgentRunActive && !this._abortRecoveryPending) {
+				this._externalDeliveries.delete(record.id);
+			}
 		}
 	}
 
 	private _appendCustomMessage(appMessage: CustomMessage): void {
 		const messageSnapshot = snapshotCustomMessage(appMessage);
-		this.sessionManager.appendCustomMessageEntry(
+		const entryId = this.sessionManager.appendCustomMessageEntry(
 			messageSnapshot.customType,
 			messageSnapshot.content,
 			messageSnapshot.display,
 			messageSnapshot.details,
 		);
 		this._refreshFinalizedContext();
+		const record = this._deliveryRecordFor(appMessage);
+		if (record) {
+			record.state = "persisted";
+			record.persistedOnTranscript = true;
+			// The canonical entry id lets request reconciliation mark the persisted delivery
+			// included once a settled request carried it; without it a settled notification
+			// would be re-sent by abort recovery.
+			record.canonicalEntryId = entryId;
+		}
 		const persistedMessage: CustomMessage = {
 			role: "custom",
 			...messageSnapshot,
 			timestamp: appMessage.timestamp,
 		};
+		const deliveryId = this._deliveryIdByMessage.get(appMessage);
+		if (deliveryId !== undefined) this._deliveryIdByMessage.set(persistedMessage, deliveryId);
 		this._emit({ type: "message_start", message: persistedMessage });
 		this._emit({ type: "message_end", message: persistedMessage });
 	}
@@ -3221,45 +3860,121 @@ export class AgentSession {
 			text = textParts.join("\n");
 			if (images.length === 0) images = undefined;
 		}
+		// Snapshot image objects at API receipt; an asynchronous input hook must not let the
+		// sender mutate the content that the session has already accepted.
+		images = images?.map((image) => ({ ...image }));
 
 		// Extension-originated user messages are held during the compaction window instead of
 		// failing admission; input hooks, command dispatch, auth, and image normalization each
 		// run exactly once at drain time against the surviving session projection.
 		if (this._shouldDeferDuringCompaction()) {
+			const deferredRecord = this._trackExternalDelivery({
+				kind: "user",
+				text,
+				images,
+				triggerEligibleAtReceipt: true,
+				deliverAs: options?.deliverAs,
+				expandPromptTemplates: options?.expandPromptTemplates ?? false,
+				source: "extension",
+			});
 			this._enqueueDeferredCompactionEntry({
 				kind: "user",
 				state: "queued",
 				text,
 				// Snapshot image objects too: the array copy alone would still share the
 				// mutable ImageContent objects with the caller during the deferral window.
-				images: images?.map((image) => ({ ...image })),
+				images,
 				deliverAs: options?.deliverAs,
 				expandPromptTemplates: options?.expandPromptTemplates ?? false,
 				source: "extension",
+				deliveryId: deferredRecord.id,
 			});
 			return;
 		}
 
-		await this.prompt(text, {
-			expandPromptTemplates: options?.expandPromptTemplates ?? false,
-			streamingBehavior: options?.deliverAs,
+		const record = this._trackExternalDelivery({
+			kind: "user",
+			text,
 			images,
+			triggerEligibleAtReceipt: true,
+			deliverAs: options?.deliverAs,
+			expandPromptTemplates: options?.expandPromptTemplates ?? false,
 			source: "extension",
 		});
+		// Count from receipt, not from the later recovery window: Esc may arrive while this
+		// callback is waiting inside an async input hook. Release at admission completion, before
+		// an initiated LLM run settles, so recovery waits for transformed/handled state without deadlock.
+		this._recoveryAdmissionCount++;
+		let admissionCompleted = false;
+		const finishAdmission = () => {
+			if (admissionCompleted) return;
+			admissionCompleted = true;
+			this._finishRecoveryAdmission();
+		};
+		try {
+			await this._promptWithRunMode(
+				text,
+				{
+					expandPromptTemplates: options?.expandPromptTemplates ?? false,
+					streamingBehavior: options?.deliverAs,
+					images,
+					source: "extension",
+				},
+				"await-run",
+				record.id,
+				finishAdmission,
+			);
+		} catch (error) {
+			// Pre-admission failure (e.g. missing deliverAs while streaming): the error surfaces
+			// to the sender once; recovery never replays the delivery.
+			record.handled = true;
+			throw error;
+		}
+	}
+
+	/** Clear every queued message and return their contents. */
+	clearQueue(): { steering: string[]; followUp: string[] } {
+		return this._clearQueue(false);
 	}
 
 	/**
-	 * Clear all queued messages and return them.
-	 * Useful for restoring to editor when user aborts.
-	 * @returns Object with steering and followUp arrays
+	 * Clear only human/TUI queue text for Escape restoration; external delivery records remain
+	 * owned by the session so the abort-recovery batch can include them exactly once.
+	 * @internal
 	 */
-	clearQueue(): { steering: string[]; followUp: string[] } {
+	clearQueueForAbort(): { steering: string[]; followUp: string[] } {
+		return this._clearQueue(true);
+	}
+
+	private _clearQueue(reclaimExternal: boolean): { steering: string[]; followUp: string[] } {
 		this._throwIfSessionDataLocked();
-		const steering = [...this._steeringMessages];
-		const followUp = [...this._followUpMessages];
+		const steering = reclaimExternal
+			? this._steeringMessages.filter((_, index) => this._steeringDeliveryIds[index] === undefined)
+			: [...this._steeringMessages];
+		const followUp = reclaimExternal
+			? this._followUpMessages.filter((_, index) => this._followUpDeliveryIds[index] === undefined)
+			: [...this._followUpMessages];
+		if (!reclaimExternal) {
+			// Explicit queue clears drop external messages too: release their delivery records
+			// BEFORE the id arrays reset, so a later abort cannot re-deliver dropped content.
+			for (const id of [...this._steeringDeliveryIds, ...this._followUpDeliveryIds]) {
+				if (id !== undefined) this._externalDeliveries.delete(id);
+			}
+		}
 		this._steeringMessages = [];
+		this._steeringDeliveryIds = [];
 		this._followUpMessages = [];
-		this.agent.clearAllQueues();
+		this._followUpDeliveryIds = [];
+		if (reclaimExternal) {
+			// Esc restore: epoch-external results keep their delivery records (still "queued"
+			// state) so abort recovery can deliver them; only human/TUI text returns to the
+			// editor. Older deliveries queued before this epoch opened stay in the Agent queues —
+			// recovery could not materialize them, so reclaiming would silently lose them.
+			this.agent.takeQueuedMessages((message) => this._isEpochDeliveryMessage(message));
+			this.agent.clearAllQueues();
+		} else {
+			this.agent.clearAllQueues();
+		}
 		this._emitQueueUpdate();
 		return { steering, followUp };
 	}
@@ -3271,7 +3986,15 @@ export class AgentSession {
 
 	/** Whether any message can trigger or continue work, regardless of its current queue owner. */
 	hasPendingMessages(): boolean {
-		return this.pendingMessageCount > 0 || this.hasDeferredCompactionTriggerWork || this.agent.hasQueuedMessages();
+		return (
+			this.pendingMessageCount > 0 ||
+			this.hasDeferredCompactionTriggerWork ||
+			this._pendingCompactionAbortBatchItems.length > 0 ||
+			this.agent.hasQueuedMessages() ||
+			this._abortRecoveryPending ||
+			this._recoveryRunPreparing ||
+			this._recoveryAdmissionCount > 0
+		);
 	}
 
 	/** Get pending steering messages (read-only) */
@@ -3288,12 +4011,24 @@ export class AgentSession {
 		return this._resourceLoader;
 	}
 
-	/**
-	 * Abort current operation and wait for agent to become idle.
-	 */
+	/** Abort the current operation, recover owned external results, and wait for idle. */
 	async abort(): Promise<void> {
+		await this._abortWithRecovery(false);
+	}
+
+	/** @internal Abort from the interactive Escape handler and preserve received external results. */
+	async abortForEscape(): Promise<void> {
+		await this._abortWithRecovery(true);
+	}
+
+	private async _abortWithRecovery(recoverExternalDeliveries: boolean): Promise<void> {
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
+			if (recoverExternalDeliveries) {
+				// Open the recovery window now: callbacks arriving between the abort request and the
+				// recovery batch freeze are still received/owned and join the batch.
+				this._abortRecoveryPending = true;
+			}
 		}
 		this.abortRetry();
 		this.abortCompaction();
@@ -3589,9 +4324,9 @@ export class AgentSession {
 
 	/** Whether the deferred queue holds a message that will start or continue a turn. */
 	get hasDeferredCompactionTriggerWork(): boolean {
-		// Custom entries with omitted triggerTurn resolve to steering/followUp work when the
-		// admission happens inside a surviving run, so only explicit false is non-trigger.
-		return this._deferredCompactionEntries.some((entry) => entry.kind !== "custom" || entry.triggerTurn !== false);
+		// Custom trigger eligibility is snapshotted at receipt; an idle omitted trigger stays
+		// notification-only even if its deferred admission happens inside a TUI-surviving run.
+		return this._deferredCompactionEntries.some((entry) => entry.kind !== "custom" || entry.triggerEligible);
 	}
 
 	/**
@@ -3628,6 +4363,7 @@ export class AgentSession {
 	 * terminal events are being dispatched (compaction_end listeners + queue handoff/drain).
 	 */
 	private _shouldDeferDuringCompaction(): boolean {
+		if (this._compactionBatchFrozen) return false;
 		return (
 			this._isCompactionInProgress() ||
 			this._compactionTerminalBarrierDepth > 0 ||
@@ -3639,6 +4375,7 @@ export class AgentSession {
 	private _hasDeferredCompactionActivity(): boolean {
 		return (
 			this._deferredCompactionEntries.length > 0 ||
+			this._pendingCompactionAbortBatchItems.length > 0 ||
 			this._compactionTerminalBarrierDepth > 0 ||
 			this._drainingDeferredCompactionEntries ||
 			this._deferredExtensionsWaitingForTui
@@ -3654,14 +4391,22 @@ export class AgentSession {
 	 * run has started (prompt prepared and admitted), not when the run completes, so the drain
 	 * can keep queueing further items into the now-active run.
 	 */
-	private _startDeferredRun(trigger: BeforeAgentStartTrigger, onStarted?: () => void): Promise<void> {
+	private _startDeferredRun(
+		trigger: BeforeAgentStartTrigger,
+		onStarted?: () => void,
+		runOptions?: RunStartOptions,
+	): Promise<void> {
 		return new Promise<void>((resolve, reject) => {
 			let acknowledged = false;
-			void this._startRun(trigger, () => {
-				acknowledged = true;
-				onStarted?.();
-				resolve();
-			}).catch((error) => {
+			void this._startRun(
+				trigger,
+				() => {
+					acknowledged = true;
+					onStarted?.();
+					resolve();
+				},
+				runOptions,
+			).catch((error) => {
 				if (!acknowledged) {
 					reject(error instanceof Error ? error : new Error(String(error)));
 				}
@@ -3746,12 +4491,26 @@ export class AgentSession {
 				const entry = this._deferredCompactionEntries[0];
 				if (
 					entry.kind !== "tui" &&
-					admittedTuiPrompt &&
-					(this._isAgentRunActive || this.agent.hasQueuedMessages())
+					(this._isAgentRunActive || this.agent.hasQueuedMessages()) &&
+					(admittedTuiPrompt || this._deferredCompactionAbortBatch)
 				) {
-					// Preserve TUI-first processing, then extension FIFO, across Agent's separate
-					// steering/follow-up queues. Deferred entries wait for the current run to settle.
+					// Preserve TUI-first processing (and the recovery batch's exclusivity), then
+					// extension FIFO, across Agent's separate steering/follow-up queues. Deferred
+					// entries wait for the current run to settle.
 					this._deferredExtensionsWaitingForTui = true;
+					break;
+				}
+				if (entry.kind !== "tui" && this._deferredCompactionAbortBatch) {
+					// The collector consumes one external entry at a time and keeps accepting callbacks
+					// while admission gates are pending. If a new TUI prompt appeared meanwhile, it
+					// returns to this loop so that TUI ownership is restored before the external freeze.
+					try {
+						const waitingForTui = await this._admitExternalDeliveryBatch();
+						if (waitingForTui) continue;
+					} catch (error) {
+						const message = error instanceof Error ? error.message : String(error);
+						this._reportCompactionQueueError(`Failed to deliver messages queued during compaction: ${message}`);
+					}
 					break;
 				}
 				entry.state = "admitting";
@@ -3772,8 +4531,30 @@ export class AgentSession {
 				// arrived yet. Late extension messages then defer instead of bypassing it.
 				this._deferredExtensionsWaitingForTui = true;
 			}
+			const batchStillOwesItems = this._pendingCompactionAbortBatchItems.length > 0;
+			if (this._deferredCompactionEntries.length === 0 && !batchStillOwesItems) {
+				this._deferredCompactionAbortBatch = false;
+			}
+			if (
+				batchStillOwesItems &&
+				this._deferredCompactionAbortBatch &&
+				!this._isAgentRunActive &&
+				!this.agent.hasQueuedMessages() &&
+				!this._isCompactionInProgress()
+			) {
+				// The collector was interrupted by a TUI entry and kept its collected externals,
+				// but the queue has since emptied without admitting them. Re-enter the collector
+				// so the batch freezes and starts instead of stranding pending deliveries forever.
+				try {
+					await this._admitExternalDeliveryBatch();
+				} catch (error) {
+					const message = error instanceof Error ? error.message : String(error);
+					this._reportCompactionQueueError(`Failed to deliver messages queued during compaction: ${message}`);
+				}
+			}
 		} finally {
 			this._drainingDeferredCompactionEntries = false;
+			await this._maybeRunAbortRecovery();
 			this._resolveIdleWaitIfIdle();
 		}
 	}
@@ -3782,7 +4563,7 @@ export class AgentSession {
 		if (entry.kind === "custom") {
 			await this._admitCustomMessage(
 				entry.message,
-				{ triggerTurn: entry.triggerTurn, deliverAs: entry.deliverAs },
+				{ triggerTurn: entry.triggerEligible, deliverAs: entry.deliverAs },
 				"ack-start",
 			);
 			return;
@@ -3809,7 +4590,143 @@ export class AgentSession {
 				source: entry.source,
 			},
 			"ack-start",
+			entry.deliveryId,
 		);
+	}
+
+	/**
+	 * Admit extension entries dynamically through the terminal cutoff. Async input hooks may
+	 * produce more callbacks; those received before the queue empties are collected in FIFO order.
+	 * A newly queued TUI prompt interrupts collection so its priority is restored before freeze.
+	 * The return value says the caller should continue draining the now-frontmost TUI entry.
+	 */
+	private async _admitExternalDeliveryBatch(): Promise<boolean> {
+		const collected = this._pendingCompactionAbortBatchItems;
+		while (this._deferredCompactionEntries.length > 0) {
+			const entry = this._deferredCompactionEntries[0];
+			if (entry.kind === "tui") {
+				this._pendingCompactionAbortBatchItems = collected;
+				return true;
+			}
+			this._deferredCompactionEntries.shift();
+			entry.state = "admitting";
+			const record = entry.deliveryId !== undefined ? this._externalDeliveries.get(entry.deliveryId) : undefined;
+			try {
+				if (entry.kind === "custom") {
+					this._markDelivery(record, "accepted");
+					collected.push({
+						record,
+						message: entry.message,
+						triggerEligible: entry.triggerEligible,
+					});
+					entry.state = "admitted";
+					continue;
+				}
+				this._markDelivery(record, "accepted");
+				let text = entry.text;
+				if (entry.expandPromptTemplates && text.startsWith("/")) {
+					const handled = await this._tryExecuteExtensionCommand(text);
+					if (handled) {
+						if (record) {
+							record.state = "accepted";
+							record.handled = true;
+						}
+						entry.state = "admitted";
+						continue;
+					}
+				}
+				const trigger = await this._preparePrompt(
+					text,
+					{
+						expandPromptTemplates: entry.expandPromptTemplates,
+						streamingBehavior: undefined,
+						images: entry.images,
+						source: entry.source,
+					},
+					entry.deliveryId,
+				);
+				if (!trigger) {
+					entry.state = "admitted";
+					continue;
+				}
+				if (trigger.messageType !== "user") {
+					if (record) record.handled = true;
+					entry.state = "failed";
+					this._reportCompactionQueueError(
+						"Failed to deliver a compaction-queued user message: unexpected custom trigger",
+					);
+					continue;
+				}
+				// Keep raw text/images here; normalization is deferred to `_prepareRun`'s
+				// startMessages branch so the resize profile follows any model the
+				// before_agent_start hook selects.
+				text = trigger.prompt;
+				const message: AgentMessage = {
+					role: "user",
+					content: [{ type: "text", text }, ...(trigger.images ?? [])],
+					timestamp: Date.now(),
+				};
+				if (record) this._deliveryIdByMessage.set(message, record.id);
+				collected.push({
+					record,
+					message,
+					userTrigger: { messageType: "user", prompt: text, images: trigger.images },
+					triggerEligible: true,
+				});
+				entry.state = "admitted";
+			} catch (error) {
+				entry.state = "failed";
+				if (record) record.handled = true;
+				const message = error instanceof Error ? error.message : String(error);
+				this._reportCompactionQueueError(`Failed to admit a compaction-queued message: ${message}`);
+			}
+		}
+
+		// No external entries remain in the queue, so this synchronous edge is the batch cutoff.
+		this._deferredCompactionAbortBatch = false;
+		this._compactionBatchFrozen = true;
+		this._drainingDeferredCompactionEntries = false;
+		const batch = collected.splice(0);
+		this._pendingCompactionAbortBatchItems = [];
+		const triggerItem = batch.find((item) => item.triggerEligible);
+		if (!triggerItem) {
+			for (const item of batch) {
+				if (item.record?.kind === "custom" && item.record.message && !item.record.persistedOnTranscript) {
+					this._appendCustomMessage(item.record.message);
+				}
+				if (item.record?.state === "persisted") this._externalDeliveries.delete(item.record.id);
+			}
+			return false;
+		}
+
+		const startMessages: AgentMessage[] = [];
+		let trigger: BeforeAgentStartTrigger | undefined;
+		for (const item of batch) {
+			if (item.message && !item.record?.persistedOnTranscript) startMessages.push(item.message);
+			if (trigger) continue;
+			if (item.userTrigger) trigger = item.userTrigger;
+			else if (item.triggerEligible && item.message?.role === "custom") {
+				trigger = { messageType: "custom", message: item.message };
+			}
+		}
+		if (!trigger) return false;
+
+		const deliveryIds = batch.flatMap((item) => (item.record ? [item.record.id] : []));
+		const epochStartSeq = deliveryIds.length > 0 ? Math.min(...deliveryIds) - 1 : undefined;
+		try {
+			await this._startDeferredRun(trigger, undefined, {
+				startMessages,
+				keepNextTurn: true,
+				epochStartSeq,
+				skipInitialSteeringPoll: true,
+			});
+		} catch (error) {
+			for (const item of batch) if (item.record) item.record.handled = true;
+			const message = error instanceof Error ? error.message : String(error);
+			this._reportCompactionQueueError(`Failed to start compaction recovery batch: ${message}`);
+		}
+		if (this._deferredCompactionEntries.length > 0) this._deferredExtensionsWaitingForTui = true;
+		return false;
 	}
 
 	// =========================================================================
@@ -3867,6 +4784,7 @@ export class AgentSession {
 			}
 		} finally {
 			this._compactionTerminalBarrierDepth--;
+			if (this._compactionTerminalBarrierDepth === 0) this._compactionBatchFrozen = false;
 			this._resolveIdleWaitIfIdle();
 		}
 	}
@@ -3882,6 +4800,9 @@ export class AgentSession {
 		errorMessage?: string;
 		fromExtension?: boolean;
 	}): Promise<void> {
+		// Only the interactive Escape path opts into batched recovery; extension cancellation and
+		// provider failures retain the established per-entry drain.
+		if (outcome.aborted && this._escCompactionAbortRequested) this._deferredCompactionAbortBatch = true;
 		this._compactionTerminalBarrierDepth++;
 		try {
 			try {
@@ -3911,6 +4832,8 @@ export class AgentSession {
 			}
 		} finally {
 			this._compactionTerminalBarrierDepth--;
+			if (this._compactionTerminalBarrierDepth === 0) this._compactionBatchFrozen = false;
+			this._escCompactionAbortRequested = false;
 			this._resolveIdleWaitIfIdle();
 		}
 	}
@@ -3932,7 +4855,9 @@ export class AgentSession {
 	 */
 	async compact(customInstructions?: string): Promise<CompactionResult> {
 		this._throwIfSessionDataLocked();
-		await this.abort();
+		// The deferred compaction queue owns external work across this compaction; abort recovery
+		// must not race it with a competing run.
+		await this._abortWithRecovery(false);
 		this._compactionAbortController = new AbortController();
 		this._emit({ type: "compaction_start", reason: "manual" });
 		let fromExtension = false;
@@ -4076,6 +5001,14 @@ export class AgentSession {
 	abortCompaction(): void {
 		this._compactionAbortController?.abort();
 		this._autoCompactionAbortController?.abort();
+	}
+
+	/** Cancel compaction from interactive Escape and batch external deliveries after TUI handoff. */
+	abortCompactionForEscape(): void {
+		if (this._compactionAbortController || this._autoCompactionAbortController) {
+			this._escCompactionAbortRequested = true;
+		}
+		this.abortCompaction();
 	}
 
 	/**
@@ -4379,6 +5312,11 @@ export class AgentSession {
 			const message = error instanceof Error ? error.message : "compaction failed";
 			const aborted = abortController?.signal.aborted === true || cancelledByExtension;
 			if (started) {
+				// Only Escape cancellation batches deferred external entries; extension cancellation
+				// and provider failure keep the existing per-entry terminal drain.
+				if (abortController?.signal.aborted === true && this._escCompactionAbortRequested) {
+					this._deferredCompactionAbortBatch = true;
+				}
 				const errorMessage = aborted
 					? undefined
 					: reason === "overflow"
@@ -4421,8 +5359,10 @@ export class AgentSession {
 					await this._dispatchDeferredCompactionTerminal();
 				} finally {
 					this._compactionTerminalBarrierDepth--;
+					if (this._compactionTerminalBarrierDepth === 0) this._compactionBatchFrozen = false;
 				}
 			}
+			this._escCompactionAbortRequested = false;
 			this._resolveIdleWaitIfIdle();
 		}
 		// Re-check after the drain: deferred work admitted above may now sit in the Agent

@@ -2,11 +2,19 @@ import { existsSync, mkdirSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
-import { createAssistantMessageEventStream, fauxAssistantMessage, type Model } from "@earendil-works/pi-ai";
+import {
+	type AssistantMessage,
+	createAssistantMessageEventStream,
+	fauxAssistantMessage,
+	type Model,
+	type SimpleStreamOptions,
+	type TranscriptContext,
+} from "@earendil-works/pi-ai";
 import { getModel, streamSimple } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { AgentSession, type AgentSessionEvent } from "../src/core/agent-session.ts";
 import { AuthStorage } from "../src/core/auth-storage.ts";
+import { convertToLlm } from "../src/core/messages.ts";
 import { SessionManager } from "../src/core/session-manager.ts";
 import { SettingsManager } from "../src/core/settings-manager.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
@@ -17,6 +25,7 @@ import { createTestResourceLoader } from "./utilities.ts";
 type GatedStreamCall = {
 	gate?: Promise<void>;
 	text?: string;
+	message?: AssistantMessage;
 };
 
 function createGate(): { gate: Promise<void>; release: () => void; released: () => boolean } {
@@ -31,8 +40,9 @@ function createGate(): { gate: Promise<void>; release: () => void; released: () 
 	return { gate, release, released: () => released };
 }
 
-function makeStreamFunction(handlers: GatedStreamCall[]) {
-	return (model: Model<any>) => {
+function makeStreamFunction(handlers: GatedStreamCall[], requests?: TranscriptContext[]) {
+	return (model: Model<any>, context: TranscriptContext, _options?: SimpleStreamOptions) => {
+		requests?.push(context);
 		const handler = handlers.shift() ?? {};
 		const stream = createAssistantMessageEventStream();
 		void Promise.resolve().then(async () => {
@@ -45,16 +55,21 @@ function makeStreamFunction(handlers: GatedStreamCall[]) {
 				totalTokens: 10,
 				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
 			};
+			const responseMessage = handler.message ?? fauxAssistantMessage(handler.text ?? "ok");
 			stream.push({
 				type: "done",
-				reason: "stop",
+				reason:
+					responseMessage.stopReason === "toolUse" ||
+					responseMessage.stopReason === "length" ||
+					responseMessage.stopReason === "deferred"
+						? responseMessage.stopReason
+						: "stop",
 				message: {
-					...fauxAssistantMessage(handler.text ?? "ok"),
+					...responseMessage,
 					api: model.api,
 					provider: model.provider,
 					model: model.id,
 					usage,
-					stopReason: "stop" as const,
 				},
 			});
 		});
@@ -224,6 +239,121 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		// One session-level run owns both batches; the low-level Agent emits a start for
 		// the TUI cycle and another for the extension continuation within that run.
 		expect(events.filter((event) => event.type === "agent_start")).toHaveLength(2);
+		expect(session.isIdle).toBe(true);
+	});
+
+	it("Esc-cancelled compaction transfers TUI first, then one external batch", async () => {
+		seedCompactableTranscript();
+		const requests: TranscriptContext[] = [];
+		const compactionGate = createGate();
+		const tuiGate = createGate();
+		session.agent.convertToLlm = convertToLlm;
+		session.agent.streamFunction = makeStreamFunction(
+			[
+				{ gate: compactionGate.gate, text: "cancelled summary" },
+				{ gate: tuiGate.gate, text: "TUI handled" },
+				{ text: "external batch handled" },
+			],
+			requests,
+		);
+
+		const tui = createTuiHolder([{ text: "TUI priority prompt", mode: "followUp" }]);
+		session.registerCompactionQueueParticipant(tui.participant);
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+		const compactPromise = session.compact().catch(() => undefined);
+		await waitForEvent(events, "compaction_start");
+		await session.sendCustomMessage(
+			{ customType: "subagent", content: "external-subagent-result", display: true, details: { id: "sub-1" } },
+			{ triggerTurn: true },
+		);
+		await session.sendCustomMessage(
+			{ customType: "notification", content: "external-no-trigger-note", display: true, details: { id: "note" } },
+			{ triggerTurn: false },
+		);
+		await session.sendUserMessage("external-user-result", { deliverAs: "steer" });
+
+		// Simulate Esc during manual compaction. It must cancel compaction, preserve TUI-first
+		// ownership, and batch external results rather than starting one run per callback.
+		session.abortCompactionForEscape();
+		compactionGate.release();
+		await compactPromise;
+		await waitFor(() => requests.length >= 2, "TUI-priority request started");
+
+		const requestText = (context: TranscriptContext) => JSON.stringify(context.messages);
+		expect(requestText(requests[1])).toContain("TUI priority prompt");
+		expect(requestText(requests[1])).not.toContain("external-subagent-result");
+		expect(requestText(requests[1])).not.toContain("external-user-result");
+		expect(tui.holder.compactionQueuedMessages).toEqual([]);
+
+		tuiGate.release();
+		await waitFor(() => requests.length >= 3, "external batch request started");
+		await session.waitForIdle();
+		expect(requests).toHaveLength(3);
+		expect(requestText(requests[2])).toContain("external-subagent-result");
+		expect(requestText(requests[2])).toContain("external-no-trigger-note");
+		expect(requestText(requests[2])).toContain("external-user-result");
+		for (const marker of ["external-subagent-result", "external-no-trigger-note", "external-user-result"]) {
+			expect(requests.filter((context) => requestText(context).includes(marker))).toHaveLength(1);
+		}
+		expect(session.isIdle).toBe(true);
+		expect(
+			sessionManager.getBranch().filter((entry) => JSON.stringify(entry).includes("external-subagent-result")),
+		).toHaveLength(1);
+	});
+
+	it("Esc-cancelled automatic overflow compaction also drains one external batch after TUI work", async () => {
+		seedCompactableTranscript();
+		const requests: TranscriptContext[] = [];
+		const compactionGate = createGate();
+		const tuiGate = createGate();
+		session.agent.convertToLlm = convertToLlm;
+		session.agent.streamFunction = makeStreamFunction(
+			[
+				{ gate: compactionGate.gate, text: "cancelled overflow summary" },
+				{ gate: tuiGate.gate, text: "overflow TUI handled" },
+				{ text: "overflow external batch" },
+			],
+			requests,
+		);
+		const tui = createTuiHolder([{ text: "overflow TUI prompt", mode: "steer" }]);
+		session.registerCompactionQueueParticipant(tui.participant);
+		const events: AgentSessionEvent[] = [];
+		session.subscribe((event) => events.push(event));
+
+		const runAutoCompaction = (
+			session as unknown as {
+				_runAutoCompaction: (reason: "overflow" | "threshold", willRetry: boolean) => Promise<boolean>;
+			}
+		)._runAutoCompaction.bind(session);
+		const compactionPromise = runAutoCompaction("overflow", false);
+		await waitForEvent(events, "compaction_start");
+		await session.sendCustomMessage(
+			{ customType: "surf", content: "overflow-surf-result", display: true, details: { id: "surf" } },
+			{ triggerTurn: true },
+		);
+		await session.sendCustomMessage(
+			{ customType: "note", content: "overflow-notification", display: true, details: { id: "note" } },
+			{ triggerTurn: false },
+		);
+
+		session.abortCompactionForEscape();
+		compactionGate.release();
+		expect(await compactionPromise).toBe(false);
+		await waitFor(() => requests.length >= 1, "automatic TUI-first request");
+		const requestText = (context: TranscriptContext) => JSON.stringify(context.messages);
+		expect(requestText(requests[0])).toContain("overflow TUI prompt");
+		expect(requestText(requests[0])).not.toContain("overflow-surf-result");
+
+		tuiGate.release();
+		await waitFor(
+			() => requests.some((context) => requestText(context).includes("overflow-surf-result")),
+			"automatic external-batch request",
+		);
+		await session.waitForIdle();
+		expect(requests).toHaveLength(2);
+		expect(requestText(requests[1])).toContain("overflow-surf-result");
+		expect(requestText(requests[1])).toContain("overflow-notification");
 		expect(session.isIdle).toBe(true);
 	});
 

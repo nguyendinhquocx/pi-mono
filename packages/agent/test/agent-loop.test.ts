@@ -883,6 +883,80 @@ describe("agentLoop with AgentMessage", () => {
 		expect(turnToolResultIds).toEqual(["tool-1", "tool-2"]);
 	});
 
+	it("does not start another provider request after an abort cancels a tool", async () => {
+		const abortController = new AbortController();
+		let resolveToolStarted: (() => void) | undefined;
+		const toolStarted = new Promise<void>((resolve) => {
+			resolveToolStarted = resolve;
+		});
+		const queuedMessage = createUserMessage("must wait for recovery");
+		let steeringPolls = 0;
+		let providerCalls = 0;
+		const tool: AgentTool = {
+			name: "wait",
+			label: "Wait",
+			description: "Wait for abort",
+			parameters: obj({}),
+			execute: async (_id, _args, signal) => {
+				resolveToolStarted?.();
+				await new Promise<void>((_resolve, reject) => {
+					const onAbort = () => reject(new Error("aborted"));
+					if (signal?.aborted) onAbort();
+					else signal?.addEventListener("abort", onAbort, { once: true });
+				});
+				return { content: [{ type: "text", text: "not reached" }], details: {} };
+			},
+		};
+		const events: AgentEvent[] = [];
+		const stream = agentLoop(
+			[createUserMessage("run")],
+			{ messages: [], tools: [tool] },
+			{
+				model: createModel(),
+				convertToLlm: identityConverter,
+				getSteeringMessages: async () => {
+					steeringPolls++;
+					return steeringPolls === 1 ? [] : [queuedMessage];
+				},
+			},
+			abortController.signal,
+			(_model, _context, _options) => {
+				providerCalls++;
+				const response = createAssistantMessageEventStream();
+				queueMicrotask(() => {
+					response.push({
+						type: "done",
+						reason: "toolUse",
+						message: createAssistantMessage(
+							[{ type: "toolCall", id: "wait-1", name: "wait", arguments: {} }],
+							"toolUse",
+						),
+					});
+				});
+				return response;
+			},
+		);
+		const consume = (async () => {
+			for await (const event of stream) events.push(event);
+		})();
+
+		await toolStarted;
+		abortController.abort();
+		await consume;
+
+		expect(providerCalls).toBe(1);
+		expect(steeringPolls).toBe(1);
+		expect(events.some((event) => event.type === "agent_end")).toBe(true);
+		expect(
+			events.some(
+				(event) =>
+					event.type === "message_start" &&
+					event.message.role === "user" &&
+					event.message.content === "must wait for recovery",
+			),
+		).toBe(false);
+	});
+
 	it("should inject queued messages after all tool calls complete", async () => {
 		const toolSchema = obj({ value: str() });
 		const executed: string[] = [];

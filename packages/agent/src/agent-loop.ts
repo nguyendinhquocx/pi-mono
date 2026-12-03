@@ -295,6 +295,14 @@ async function runLoop(
 			const decision = await config.finishTurn?.(lastCompletedTurn, signal);
 			await emit({ type: "turn_end", message, toolResults });
 
+			// A tool may finish or report a cancelled result after Escape aborts its signal. Do not
+			// poll queued messages and start a phantom provider request with that aborted signal;
+			// AgentSession still owns accepted external deliveries and can reconcile them once.
+			if (signal?.aborted) {
+				await emit({ type: "agent_end", messages: newMessages });
+				return;
+			}
+
 			if (decision?.action === "end") {
 				await emit({ type: "agent_end", messages: newMessages });
 				return;

@@ -158,6 +158,18 @@ class PendingMessageQueue {
 		this.messages.push(message);
 	}
 
+	/** Split the queue by predicate: matched messages are removed, the rest keep their order. */
+	partition(predicate: (message: AgentMessage) => boolean): { taken: AgentMessage[]; kept: AgentMessage[] } {
+		const taken: AgentMessage[] = [];
+		const kept: AgentMessage[] = [];
+		for (const message of this.messages) {
+			if (predicate(message)) taken.push(message);
+			else kept.push(message);
+		}
+		this.messages = kept;
+		return { taken, kept };
+	}
+
 	hasItems(): boolean {
 		return this.messages.length > 0;
 	}
@@ -222,6 +234,8 @@ export class Agent {
 		signal?: AbortSignal,
 	) => Promise<AgentLoopTurnUpdate | undefined> | AgentLoopTurnUpdate | undefined;
 	private activeRun?: ActiveRun;
+	/** Skip the initial steering poll for one prompt; used by recovery batches frozen at request start. */
+	private _skipNextInitialSteeringPoll = false;
 	/** Session identifier forwarded to providers for cache-aware backends. */
 	public sessionId?: string;
 	/** Optional per-level thinking token budgets forwarded to the stream function. */
@@ -330,6 +344,17 @@ export class Agent {
 		this.clearFollowUpQueue();
 	}
 
+	/**
+	 * Reclaim matching queued messages from both queues without losing the rest.
+	 * Matched messages are removed and returned; unmatched messages stay in their
+	 * original queue in their original order.
+	 */
+	takeQueuedMessages(predicate: (message: AgentMessage) => boolean): { taken: AgentMessage[]; kept: AgentMessage[] } {
+		const steering = this.steeringQueue.partition(predicate);
+		const followUp = this.followUpQueue.partition(predicate);
+		return { taken: [...steering.taken, ...followUp.taken], kept: [...steering.kept, ...followUp.kept] };
+	}
+
 	/** Returns true when either queue still contains pending messages. */
 	hasQueuedMessages(): boolean {
 		return this.steeringQueue.hasItems() || this.followUpQueue.hasItems();
@@ -386,7 +411,14 @@ export class Agent {
 			);
 		}
 		const messages = this.normalizePromptInput(input, images);
-		await this.runPromptMessages(messages);
+		const skipInitialSteeringPoll = this._skipNextInitialSteeringPoll;
+		this._skipNextInitialSteeringPoll = false;
+		await this.runPromptMessages(messages, { skipInitialSteeringPoll });
+	}
+
+	/** Skip the first queue poll of the next prompt so callbacks after a recovery cutoff go later. */
+	skipNextInitialSteeringPoll(): void {
+		this._skipNextInitialSteeringPoll = true;
 	}
 
 	/** Continue from the current transcript. The last message must be a user or tool-result message. */

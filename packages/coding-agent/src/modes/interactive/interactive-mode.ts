@@ -3334,33 +3334,7 @@ export class InteractiveMode {
 	private setupKeyHandlers(): void {
 		// Set up handlers on defaultEditor - they use this.editor for text access
 		// so they work correctly regardless of which editor is active
-		this.defaultEditor.onEscape = () => {
-			if (this.session.isStreaming) {
-				this.restoreQueuedMessagesToEditor({ abort: true });
-			} else if (this.session.isBashRunning) {
-				this.session.abortBash();
-			} else if (this.isBashMode) {
-				this.editor.setText("");
-				this.isBashMode = false;
-				this.updateEditorBorderColor();
-			} else if (!this.editor.getText().trim()) {
-				// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
-				const action = this.settingsManager.getDoubleEscapeAction();
-				if (action !== "none") {
-					const now = Date.now();
-					if (now - this.lastEscapeTime < 500) {
-						if (action === "tree") {
-							this.showTreeSelector();
-						} else {
-							this.showUserMessageSelector();
-						}
-						this.lastEscapeTime = 0;
-					} else {
-						this.lastEscapeTime = now;
-					}
-				}
-			}
-		};
+		this.defaultEditor.onEscape = () => this.handleEscape();
 
 		// Register app action handlers
 		this.defaultEditor.onAction("app.clear", () => this.handleCtrlC());
@@ -3400,6 +3374,36 @@ export class InteractiveMode {
 		this.defaultEditor.onPasteImage = () => {
 			void this.handleClipboardPaste();
 		};
+	}
+
+	/** Handle Escape without letting a foreground `!command` outlive the cancelled turn. */
+	private handleEscape(): void {
+		if (this.session.isStreaming) {
+			this.restoreQueuedMessagesToEditor({ abort: true, recoverExternal: true });
+			if (this.session.isBashRunning) this.session.abortBash();
+		} else if (this.session.isBashRunning) {
+			this.session.abortBash();
+		} else if (this.isBashMode) {
+			this.editor.setText("");
+			this.isBashMode = false;
+			this.updateEditorBorderColor();
+		} else if (!this.editor.getText().trim()) {
+			// Double-escape with empty editor triggers /tree, /fork, or nothing based on setting
+			const action = this.settingsManager.getDoubleEscapeAction();
+			if (action !== "none") {
+				const now = Date.now();
+				if (now - this.lastEscapeTime < 500) {
+					if (action === "tree") {
+						this.showTreeSelector();
+					} else {
+						this.showUserMessageSelector();
+					}
+					this.lastEscapeTime = 0;
+				} else {
+					this.lastEscapeTime = now;
+				}
+			}
+		}
 	}
 
 	private async handleRightClickPaste(): Promise<void> {
@@ -3970,7 +3974,7 @@ export class InteractiveMode {
 				// Keep editor active; submissions are queued during compaction.
 				this.autoCompactionEscapeHandler = this.defaultEditor.onEscape;
 				this.defaultEditor.onEscape = () => {
-					this.session.abortCompaction();
+					this.session.abortCompactionForEscape();
 				};
 				const colorFn = isEmbeddedStatus(this.editor)
 					? (text: string) =>
@@ -5063,10 +5067,12 @@ export class InteractiveMode {
 
 	/**
 	 * Clear all queued messages and return their contents.
-	 * Clears both session queue and compaction queue.
+	 * Clears both session queue and compaction queue. With `reclaimExternal` (Esc/abort restore),
+	 * external results stay owned by the session's delivery records for abort recovery instead of
+	 * being dropped; only human TUI prompts are cleared here.
 	 */
-	private clearAllQueues(): { steering: string[]; followUp: string[] } {
-		const { steering, followUp } = this.session.clearQueue();
+	private clearAllQueues(reclaimExternal?: boolean): { steering: string[]; followUp: string[] } {
+		const { steering, followUp } = reclaimExternal ? this.session.clearQueueForAbort() : this.session.clearQueue();
 		const compactionSteering = this.compactionQueuedMessages
 			.filter((msg) => msg.mode === "steer")
 			.map((msg) => msg.text);
@@ -5103,13 +5109,17 @@ export class InteractiveMode {
 		}
 	}
 
-	private restoreQueuedMessagesToEditor(options?: { abort?: boolean; currentText?: string }): number {
-		const { steering, followUp } = this.clearAllQueues();
+	private restoreQueuedMessagesToEditor(options?: {
+		abort?: boolean;
+		recoverExternal?: boolean;
+		currentText?: string;
+	}): number {
+		const { steering, followUp } = this.clearAllQueues(options?.recoverExternal === true);
 		const allQueued = [...steering, ...followUp];
 		if (allQueued.length === 0) {
 			this.updatePendingMessagesDisplay();
 			if (options?.abort) {
-				void this.session.abort();
+				void (options.recoverExternal ? this.session.abortForEscape() : this.session.abort());
 			}
 			return 0;
 		}
@@ -5119,7 +5129,7 @@ export class InteractiveMode {
 		this.editor.setText(combinedText);
 		this.updatePendingMessagesDisplay();
 		if (options?.abort) {
-			void this.session.abort();
+			void (options.recoverExternal ? this.session.abortForEscape() : this.session.abort());
 		}
 		return allQueued.length;
 	}

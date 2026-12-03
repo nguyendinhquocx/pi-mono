@@ -1678,6 +1678,19 @@ pi.sendUserMessage("/review src/index.ts", { expandPromptTemplates: true });
 
 When not streaming, the message is sent immediately and triggers a new turn. When streaming without `deliverAs`, the message is rejected and Pi reports an extension error.
 
+### External message ownership and Escape
+
+Pi receives extension messages in stages; a `sendMessage()`/`sendUserMessage()` call returning does not mean a provider request has consumed the content:
+
+- **Received/owned**: the session snapshots the payload at the API boundary and owns it, including while input hooks or compaction admission are pending.
+- **Accepted**: input hooks and optional command/template handling have run once. A transformed payload is used; `handled` and pre-admission errors are not replayed.
+- **Persisted**: there is one canonical transcript entry. A later recovery may use that entry without appending a duplicate.
+- **Included**: the message content is in a provider request input snapshot. Custom-message `customType`, `details`, and transcript entry IDs stay in the session; providers receive the converted content only.
+
+Escape is the exception to ordinary queue draining: it aborts the current agent run/foreground tool, restores only human TUI text to the editor, and batches external messages received through the recovery preflight (including `before_agent_start`) into one follow-up request. The logical cutoff is after those admission gates and image preparation, immediately before provider transforms. Trigger-worthy results and no-trigger notifications share that request; a no-trigger-only batch is persisted without calling the model. `nextTurn` is excluded from recovery and waits for the next actual user prompt. Input hooks are not rerun. Messages arriving during/after provider transforms or after the cutoff use the ordinary queue for a later request.
+
+This preserves the callback's result, not the background job: Escape does not cancel independent subagents, peer/Surf jobs, or terminal relays. Ownership is process-local; it is not a crash/restart durability guarantee.
+
 See [send-user-message.ts](../examples/extensions/send-user-message.ts) for a complete example.
 
 ### pi.appendEntry(customType, data?)
