@@ -17,6 +17,8 @@ import {
 	type TableItem,
 } from "@earendil-works/p4/v1";
 import {
+	type Follow,
+	type FollowOptions,
 	type LiveRef,
 	type RouteShape,
 	useHeldOutcome,
@@ -24,7 +26,7 @@ import {
 	useRefState,
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
-import { type ComponentType, createElement } from "react";
+import { type ComponentType, createElement, type ReactNode } from "react";
 import { collect } from "./collect.ts";
 import type { MakeProps } from "./hooks.ts";
 import type { InterfaceIdentity, ThingInterface } from "./interface.ts";
@@ -48,6 +50,12 @@ export type ThingViewProps<K extends AnyKind = AnyKind, R = undefined> = {
 };
 
 /**
+ * What a kind's Settings part gets: a view's props, and whether to show the values only (`readOnly`: the screen showing
+ * it writes elsewhere, as a level's settings screen does for a thing from above, target §20 rule 2).
+ */
+export type ThingSettingsProps<K extends AnyKind = AnyKind> = ThingViewProps<K> & { readonly readOnly: boolean };
+
+/**
  * One way to look at things of a kind: its id, its title under "Open with", where it sits, its component, and the
  * shape of its piece of the address (none: no segments).
  */
@@ -58,6 +66,11 @@ export type ThingView<K extends AnyKind = AnyKind, R = undefined, Id extends str
 	readonly area: "main" | "page";
 	readonly View: ComponentType<ThingViewProps<K, R>>;
 	readonly route?: RouteShape<R>;
+	/**
+	 * The kind's followed members the view reads (`listOf`, `whileFollowed`), or `"all"`: held with them, so the view's
+	 * first render has them; none, it follows nothing by its hold (its own watches follow after the first answer).
+	 */
+	readonly follow?: Follow<K["contract"]>;
 };
 
 /**
@@ -79,7 +92,7 @@ export type ThingPageParts<K extends AnyKind, Rs extends readonly unknown[] = re
 	readonly title: MessageData;
 	readonly Icon: ComponentType;
 	readonly views: ThingViews<K, Rs>;
-	readonly Settings?: ComponentType<ThingViewProps<K>>;
+	readonly Settings?: ComponentType<ThingSettingsProps<K>>;
 	readonly Make?: ComponentType<MakeProps<InputOf<K>>>;
 };
 
@@ -92,21 +105,27 @@ type InputOf<K> = K extends { readonly "~input"?: infer I } ? I : never;
 /** Where a thing shows on the page, without its reference: what the page's views host renders. */
 export type ThingTarget = { readonly workspace: string; readonly thing: string };
 
+/** What an embedding hands a thing's Settings part: where the thing shows, and whether to show its values only. */
+export type SettingsPartTarget = ThingTarget & { readonly readOnly: boolean };
+
 /** What a host hands a thing's view: where the thing shows, and the view's route (its value of its own shape). */
 export type HostedThingProps = ThingTarget & { readonly route: ViewRoute<unknown> };
 
 /**
  * A kind's page entry as `things.pages` holds it: the kind's data with its version chain (what a holder through an
- * interface selects a binding from) and, where it gives a look, its title, icon, views and Settings (holding the thing
- * themselves) and make step.
+ * interface selects a binding from), its contract and, where it gives a look, its title, icon, views and Settings
+ * (holding the thing themselves) with what each view's hold follows (`follows`, by view id), and its make step.
  */
 export type ThingPage = {
 	readonly kind: string;
 	readonly info: KindInfo;
+	readonly contract: Contract;
+	/** Each view's declared follow set, by view id (a view declaring none has no entry). */
+	readonly follows: ReadonlyMap<string, Follow<Contract>>;
 	readonly title?: MessageData;
 	readonly Icon?: ComponentType;
 	readonly views: readonly HostedEntry<HostedThingProps>[];
-	readonly Settings?: ComponentType<ThingTarget>;
+	readonly Settings?: ComponentType<SettingsPartTarget>;
 	readonly Make?: ComponentType<MakeProps<unknown>>;
 };
 
@@ -135,20 +154,26 @@ export function thingPage<K extends AnyKind, const Rs extends readonly unknown[]
 	parts?: ThingPageParts<K, Rs>,
 ): void {
 	if (parts === undefined) {
-		collect(self, ThingPages, [{ kind: Kind.name, info: Kind.info, views: [] }]);
+		collect(self, ThingPages, [
+			{ kind: Kind.name, info: Kind.info, contract: Kind.contract, follows: NO_FOLLOWS, views: [] },
+		]);
 		return;
 	}
 	const { title, Icon, Settings, Make } = parts;
 	// The tuple type is the declaration's ids, one view each.
 	const views = parts.views as readonly ThingView<K>[];
 	checkViews(Kind.name, "thingPage", Kind.info.views, views);
+	const follows = new Map<string, Follow<Contract>>();
+	for (const view of views) if (view.follow !== undefined) follows.set(view.view, view.follow);
 	const entry: ThingPage = {
 		kind: Kind.name,
 		info: Kind.info,
+		contract: Kind.contract,
+		follows,
 		title,
 		Icon,
 		views: (views as readonly ThingView<K, unknown>[]).map((view) =>
-			hostedEntry({ ...view, View: holding(Kind, view.View) }),
+			hostedEntry({ ...view, View: holding(Kind, view.View, view.follow) }),
 		),
 		...(Settings === undefined ? {} : { Settings: holdingSettings(Kind, Settings) }),
 		// The page hands a kind's make step only input of the kind's own schema.
@@ -156,6 +181,9 @@ export function thingPage<K extends AnyKind, const Rs extends readonly unknown[]
 	};
 	collect(self, ThingPages, [entry]);
 }
+
+/** No view declaring a follow set. */
+const NO_FOLLOWS: ReadonlyMap<string, Follow<Contract>> = new Map();
 
 /**
  * Declaration policy the types check too (a JavaScript caller, a cast): a kind's page (`call`: `thingPage` or
@@ -186,18 +214,30 @@ export type ThingHold<C extends Contract> =
 	| { readonly kind: "denied" }
 	| { readonly kind: "ready"; readonly ref: Reference<C> };
 
-/** Thing `thing` of kind `Kind`, seen from `workspace`: the page's one reference (`useHeld`) while it is mounted. */
-export function useThing<K extends AnyKind>(Kind: K, workspace: string, thing: string): ThingHold<K["contract"]> {
-	return thingHoldOf(useThingHold<K["contract"]>(Kind.contract, paramsOf<K>(workspace, thing)));
+/**
+ * Thing `thing` of kind `Kind`, seen from `workspace`: the page's one reference (`useHeld`) while it is mounted,
+ * following the followed members `follow` names from its hold (its first answer carries them).
+ */
+export function useThing<K extends AnyKind>(
+	Kind: K,
+	workspace: string,
+	thing: string,
+	options: FollowOptions<K["contract"]> = {},
+): ThingHold<K["contract"]> {
+	return thingHoldOf(useThingHold<K["contract"]>(Kind.contract, paramsOf<K>(workspace, thing), options));
 }
 
 /**
  * Workspace `workspace`, Pi when left out: the page's one reference (`useHeld`) while it is mounted (anyone present
- * there is let in; inert on a path to where they are present).
+ * there is let in; inert on a path to where they are present), following what `follow` names (`children`) from its
+ * hold.
  */
-export function useWorkspace(workspace?: string): ThingHold<typeof Workspace> {
+export function useWorkspace(
+	workspace?: string,
+	options: FollowOptions<typeof Workspace> = {},
+): ThingHold<typeof Workspace> {
 	// No id: Pi, resolved on the server (`""`), so a reader's tree starts without naming it.
-	return thingHoldOf(useThingHold(Workspace, { workspace: workspace ?? "" }));
+	return thingHoldOf(useThingHold(Workspace, { workspace: workspace ?? "" }, options));
 }
 
 /**
@@ -222,15 +262,20 @@ const LOADING = { kind: "loading" } as const;
 const DENIED = { kind: "denied" } as const;
 
 /**
- * `Type` with `params` held (the page's one reference), and where it stands (see `HoldAnswer`). No `params`: nothing
- * held, loading (a hold that waits for what decides it).
+ * `Type` with `params` held (the page's one reference), following what `follow` names from its hold, and where it
+ * stands (see `HoldAnswer`). No `params`: nothing held, loading (a hold that waits for what decides it).
  */
-export function useThingHold<C extends Contract>(Type: C, params: ParamsOf<C> | undefined): HoldAnswer<C> {
-	const outcome = useHeldOutcome(Type, params);
+export function useThingHold<C extends Contract>(
+	Type: C,
+	params: ParamsOf<C> | undefined,
+	options: FollowOptions<C> = {},
+): HoldAnswer<C> {
+	const outcome = useHeldOutcome(Type, params, options);
 	const ref = outcome.kind === "held" ? outcome.ref : undefined;
 	const state = useRefState(ref);
-	// Live, and while it loads again after it was live (a rebind, a link drop): the view stays up.
-	// A kind's contract and `Workspace` are remote: their references have `granted`.
+	// Live, and while it loads again after it was live (a rebind, a link drop): the view stays up. The page holds remote
+	// objects, whose references have `granted`; for a generic `C` TypeScript can't resolve `Reference<C>` to see it
+	// (a concrete contract's reference needs no cast).
 	const live = useLive(ref as LiveRef | undefined);
 	if (outcome.kind === "refused") return { kind: "refused", error: outcome.error };
 	if (ref === undefined || state === undefined) return LOADING;
@@ -251,37 +296,58 @@ export function useThingHold<C extends Contract>(Type: C, params: ParamsOf<C> | 
 }
 
 /**
- * `View` of kind `Kind`, holding the thing it shows: nothing while it loads, the denial's text when denied, else the
- * view with its reference and the route its host gave.
+ * `View` of kind `Kind`, holding the thing it shows with the followed members it names (`follow`): nothing while it
+ * loads, the denial's text when denied, else the view with its reference and the route its host gave.
  */
 function holding<K extends AnyKind, R>(
 	Kind: K,
 	View: ComponentType<ThingViewProps<K, R>>,
+	follow?: Follow<K["contract"]>,
 ): ComponentType<HostedThingProps & { readonly route: ViewRoute<R> }> {
 	return function HeldThingView({ workspace, thing, route }: HostedThingProps & { readonly route: ViewRoute<R> }) {
-		const held = useThingHold<K["contract"]>(Kind.contract, paramsOf<K>(workspace, thing));
-		const errorText = useErrorText();
-		switch (held.kind) {
-			case "loading":
-				return null;
-			case "denied":
-			case "refused":
-				return createElement("p", { role: "status" }, errorText(held.error));
-			case "ready":
-				return createElement(View, { workspace, thing, ref: held.ref, route });
-		}
+		return useHeldDraw(Kind, workspace, thing, follow, (ref) =>
+			createElement(View, { workspace, thing, ref, route }),
+		);
 	};
 }
 
-/** A kind's Settings part, holding the thing: it has no piece of its own, so it gets the route of no segments. */
+/**
+ * A kind's Settings part, holding the thing: it has no piece of its own, so it gets the route of no segments; and
+ * whether its embedding shows its values only.
+ */
 function holdingSettings<K extends AnyKind>(
 	Kind: K,
-	Settings: ComponentType<ThingViewProps<K>>,
-): ComponentType<ThingTarget> {
-	const Held = holding(Kind, Settings);
-	return function HeldSettings(target: ThingTarget) {
-		return createElement(Held, { ...target, route: NO_ROUTE });
+	Settings: ComponentType<ThingSettingsProps<K>>,
+): ComponentType<SettingsPartTarget> {
+	return function HeldSettings({ workspace, thing, readOnly }: SettingsPartTarget) {
+		return useHeldDraw(Kind, workspace, thing, undefined, (ref) =>
+			createElement(Settings, { workspace, thing, ref, route: NO_ROUTE, readOnly }),
+		);
 	};
+}
+
+/**
+ * Thing `thing` of `Kind` held as the person with the followed members `follow` names: nothing while it loads, the
+ * denial's text when denied, else `draw`.
+ */
+function useHeldDraw<K extends AnyKind>(
+	Kind: K,
+	workspace: string,
+	thing: string,
+	follow: Follow<K["contract"]> | undefined,
+	draw: (ref: Reference<K["contract"]>) => ReactNode,
+): ReactNode {
+	const held = useThingHold<K["contract"]>(Kind.contract, paramsOf<K>(workspace, thing), { follow });
+	const errorText = useErrorText();
+	switch (held.kind) {
+		case "loading":
+			return null;
+		case "denied":
+		case "refused":
+			return createElement("p", { role: "status" }, errorText(held.error));
+		case "ready":
+			return draw(held.ref);
+	}
 }
 
 /** The route of a part with no piece of its own: no value, nothing follows, nothing to change. */
@@ -296,7 +362,7 @@ function paramsOf<K extends AnyKind>(workspace: string, thing: string): ParamsOf
 
 /**
  * One of a workspace kind's own views, of id `Id`: as an all-workspace view registers (`ViewOf`); or an all-workspace
- * view named by id as this kind's own (`{ view: "things.admin" }`: that is how Super Admin is Pi's view).
+ * view named by id as this kind's own (`{ view: "<plugin>.<view>" }`).
  */
 export type WorkspaceKindView<R = undefined, Id extends string = string> =
 	| (ViewOf<WorkspaceViewProps<R>, R> & { readonly view: Id })

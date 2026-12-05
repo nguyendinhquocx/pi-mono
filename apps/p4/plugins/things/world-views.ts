@@ -48,6 +48,7 @@ import type { Mark, MarkValue } from "./marks.ts";
 import type { PathAsker, PathsHold } from "./presence-paths.ts";
 import { type SelectionRow, sortRefusal, type ViewShape, type ViewSpec } from "./selection-spec.ts";
 import type { SummaryReads } from "./summaries.ts";
+import { pathOf } from "./tables.ts";
 import {
 	type Befores,
 	type Candidate,
@@ -268,41 +269,10 @@ export class Views implements WorldReads {
 	}
 
 	#hold(named: Named, frame: ViewFrame, observer: OrderedValueObserver<Ref>, context: Context): ViewHold {
-		const hold = new ViewHold(this, observer, frame, context);
-		hold.view = this.#viewOf(named, frame);
+		const hold = new ViewHold(this, observer, this.#viewOf(named, frame), context);
 		hold.view.observers.add(hold.told);
 		this.#holds.add(hold);
 		return hold;
-	}
-
-	/**
-	 * Re-points `hold` (its screen's `since` changed): its view moved in place when it holds the view alone and no view
-	 * has the new key (O(rows that change), its observers told the splices), else the view of the new key (opened if
-	 * absent) whose rows `hold` is told whole, the old one let go (closed with its last screen). A view other screens
-	 * share is never moved.
-	 */
-	point(hold: ViewHold, since: number): void {
-		const view = hold.view;
-		const named = this.#named.get(view);
-		if (named === undefined || !this.#views.has(view)) return;
-		const frame: ViewFrame = { ...hold.frame, since };
-		const key = viewKey(named.name, frame);
-		if (key === view.id) return;
-		hold.frame = frame;
-		if (view.observers.size === 1 && !this.#byId.has(key)) {
-			this.#byId.delete(view.id);
-			view.id = key;
-			this.#byId.set(key, view);
-			view.spec = { ...view.spec, since };
-			view.setSince(since);
-			return;
-		}
-		const next = this.#viewOf(named, frame);
-		view.observers.delete(hold.told);
-		if (view.observers.size === 0) this.close(view);
-		hold.view = next;
-		next.observers.add(hold.told);
-		hold.told(["r", next.rows], next.rows);
 	}
 
 	/** Lets go of `hold` (its screen's source detached): its view closed with its last screen. */
@@ -463,11 +433,6 @@ export class Views implements WorldReads {
 			marks,
 			paths,
 		};
-	}
-
-	/** Moves `view`'s `since` on (its screen's), its observers told. */
-	moveSince(view: View, since: number): void {
-		view.setSince(since);
 	}
 
 	/** Every spec rule the types can't state, checked at open: the marks it names exist, its sort keys fit, its kinds. */
@@ -705,11 +670,13 @@ export class Views implements WorldReads {
 		for (const { before, after } of b.lines.values()) {
 			const line = (after ?? before)!;
 			if (before !== undefined && after !== undefined) {
-				if (before.parent !== after.parent || before.pathText !== after.pathText) {
-					for (const state of this.#viewers.values()) this.#forgetFor(state, "");
-					for (const view of this.#views) rebuild(view);
-					return;
+				// A moved workspace (a new parent): what its move reaches, once for its subtree. A line below it whose
+				// path text changed with it is part of that walk.
+				if (before.parent !== after.parent) {
+					this.#moved(before, after, touch, rebuild);
+					continue;
 				}
+				if (before.pathText !== after.pathText) continue;
 				if (before.showsPeople !== after.showsPeople) this.#at(after.workspace, undefined, touch, rebuild);
 				if (before.name !== after.name) {
 					if (this.c.workspaces.index("children").get(after.workspace).size > 0) {
@@ -740,6 +707,49 @@ export class Views implements WorldReads {
 			this.#ancestors(line.pathText, false, (view) => {
 				if (view.selects("line", line.kind)) touch(view, { table: "line", id: line.workspace }, swap);
 			});
+		}
+	}
+
+	/**
+	 * A workspace moved from `before`'s place to `after`'s (target §8, "Moving a workspace"): every viewer's place keys
+	 * at and below it forgotten (its names and who is present there may differ); the views scoped at or below it built
+	 * again; the views scoped above its old or its new place reached by what the move changes for them: a `here` view
+	 * the child of its scope on each of the two paths (the moved one right below its old and new parent; above them,
+	 * whether that child still leads toward a children view's viewer), a deep view its subtree's lines and links as
+	 * candidates, or built again when it orders by places (`where`); every other view untouched. O(depth + subtree),
+	 * the views found by scope.
+	 */
+	#moved(
+		before: WorkspaceLine,
+		after: WorkspaceLine,
+		touch: (view: View, candidate: Candidate) => void,
+		rebuild: (view: View) => void,
+	): void {
+		this.#forgetPaths(after.pathText);
+		// Its old parent may have lost its last child and its new one gained a first: their names change with their
+		// role (a container's, a leaf's), as a removal's and a make's do.
+		this.#forget(before.parent);
+		this.#forget(after.parent);
+		// Index `under` holds the moved line itself too.
+		for (const at of this.c.workspaces.index("under").get(after.pathText).values()) {
+			for (const view of this.#here.get(at.workspace) ?? []) rebuild(view);
+			for (const view of this.#deep.get(at.workspace) ?? []) rebuild(view);
+		}
+		// A view scoped above takes the child of its scope on each path (a `here` view); a deep one, once whichever paths
+		// pass its scope (their shared ancestors), the moved subtree's candidates it selects (`candidatesAt`: its kinds,
+		// no link for a view of no thing kind), or is built again when it orders by places.
+		const deep = new Set<View>();
+		for (const path of [before.pathText, after.pathText]) {
+			const ids = pathOf(path).slice(0, -1);
+			ids.forEach((id, i) => {
+				const child = i + 1 < ids.length ? ids[i + 1]! : after.workspace;
+				for (const view of this.#here.get(id) ?? []) touch(view, { table: "line", id: child });
+				for (const view of this.#deep.get(id) ?? []) deep.add(view);
+			});
+		}
+		for (const view of deep) {
+			if (this.#placeReaders.has(view)) rebuild(view);
+			else for (const candidate of view.candidatesAt(after)) touch(view, candidate);
 		}
 	}
 
@@ -915,28 +925,21 @@ export type ViewFrame = { readonly viewer: ViewSpec["viewer"]; readonly under: s
 
 /**
  * One screen's attachment to a Selection's view (`Views.attach`): its source's observer, told the view's changes as the
- * owner's values (Chord's ordered source with `project`: each call applied at once), what it sees the view as, and the
- * view it reads now (another after a re-point, `Views.point`): what its windows project through.
+ * owner's values (Chord's ordered source with `project`: each call applied at once), and the view it reads: what its
+ * windows project through.
  */
 export class ViewHold {
 	readonly #views: Views;
 	readonly observer: OrderedValueObserver<Ref>;
-	frame: ViewFrame;
-	/** Set by `Views.attach` before it is told anything. */
-	view!: View;
+	readonly view: View;
 	/** Its view's observer: each change one call of its source's observer. */
 	readonly told: (op: ViewOp, rows: readonly Ref[]) => void;
 
-	constructor(views: Views, observer: OrderedValueObserver<Ref>, frame: ViewFrame, context: Context) {
+	constructor(views: Views, observer: OrderedValueObserver<Ref>, view: View, context: Context) {
 		this.#views = views;
 		this.observer = observer;
-		this.frame = frame;
+		this.view = view;
 		this.told = (op, rows) => observer.advance({ kind: "value", value: rows, ops: [op], retired: false }, context);
-	}
-
-	/** Re-points it to its screen's `since` now (`Views.point`). */
-	point(since: number): void {
-		this.#views.point(this, since);
 	}
 
 	/** Lets go of it (`Views.detach`): a property, since Chord's ordered source calls an attachment's `detach` unbound. */

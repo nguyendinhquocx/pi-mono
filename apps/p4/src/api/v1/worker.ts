@@ -62,6 +62,7 @@ export {
 	defineSignal,
 	defineTask,
 	type EntryId,
+	type EntryRecord,
 	type Extension,
 	GenerationTask,
 	Harness,
@@ -124,7 +125,7 @@ export {
 	ThingHarnessParts,
 	thingHarness,
 } from "../../../plugins/things/contract.worker.ts";
-export { admitByAgent } from "./admit-by-agent.ts";
+export { admitBySessionAccess } from "./admit-by-session-access.ts";
 export { chord, withChordHost } from "./chord-scope.ts";
 export { loadProvider } from "./providers.ts";
 

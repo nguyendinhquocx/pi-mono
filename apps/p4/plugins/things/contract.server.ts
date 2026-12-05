@@ -4,10 +4,10 @@
 // ERNDL-1290; `OneThing`: a kind's one thing), `Gives` (what a workspace gives one caller, what every thing's admission
 // derives from), the registry the store hands its World to admissions through (`AccessHandles`, decision 84),
 // the kinds' and workspace kinds' data and their hooks (`ThingKinds`, `WorkspaceKinds`, `KindHooks`), the interfaces'
-// owner registrations (`ThingInterfaces`), Things-owned secrets, their cleanup and live vault kinds (`ThingSecrets`,
-// `ThingSecretCleanup`, `SecretVaultKinds`), the sign-ins of removed persons (`SignOuts`), whether a caller is an owner
-// (`OwnerAccess`, behind `admitOwner`), and for kinds whose calls or streams name another thing what a workspace gives
-// a caller (`givesTo`) and a stream's hold on it (`abortWhen`, `abortWhenLost`).
+// owner registrations (`ThingInterfaces`), Things-owned secret records and their Secrets integration (`SecretRecords`,
+// `ThingSecrets`), the sign-ins of removed persons (`SignOuts`), whether a
+// caller is an owner (`OwnerAccess`, behind `admitOwner`), and for kinds whose calls or streams name another thing
+// what a workspace gives a caller (`givesTo`) and a stream's hold on it (`abortWhen`, `abortWhenLost`).
 
 import {
 	arr,
@@ -43,7 +43,18 @@ import {
 } from "@earendil-works/p4/v1";
 import type { ArchivedSource } from "./archived-lists.ts";
 import type { Asker } from "./callers.ts";
-import { AGENTS, ATTENTION, Caller, CleanupSource, callerKeyOf, Item, ManagedBy, Party, Source } from "./contract.ts";
+import {
+	AGENTS,
+	ATTENTION,
+	Caller,
+	CleanupSource,
+	callerKeyOf,
+	Item,
+	ManagedBy,
+	Party,
+	Source,
+	VIEW_ID_PATTERN,
+} from "./contract.ts";
 import type { RegisteredHooks } from "./hooks.ts";
 import type { InterfaceIdentity } from "./interface.ts";
 import type { KindInfo } from "./kind.ts";
@@ -52,6 +63,7 @@ import type { ComputedSource, KeyedSource } from "./list-rows.ts";
 import type { ArchivedRow } from "./lists.ts";
 import { Makes } from "./makes.ts";
 import type { Mark } from "./marks.ts";
+import { MovedUses, MoveReport } from "./moves.ts";
 import { PersonGroup } from "./person.ts";
 import type { AgentsSource, PickCursor, Picked } from "./picker.ts";
 import type { PathAsker } from "./presence-paths.ts";
@@ -62,12 +74,26 @@ import type { Ref } from "./world-view.ts";
 import type { ViewHold } from "./world-views.ts";
 
 /**
- * What redeeming an invite link did (`InviteWrites.redeem`): refused (nothing written); a person signed in already put
- * in (`joined`); a new person made and put in, or the one a one-use link made before whose sign-in is not issued yet
- * (`made`; `several`: the link is for several uses, so there is nothing to spend).
+ * Why a redemption was refused, as the link's page words it: no such link, a wrong secret, or one used up (`invalid`: a
+ * spent link leaves no row); `expired`; its workspace removed (`gone`); its maker may no longer bring people in there
+ * or into its group (`inviter`); the workspace's Guests group taken out (`guestsOut`); its group gone (`groupGone`).
+ */
+export const RefusalReason = oneOf("invalid", "expired", "gone", "inviter", "guestsOut", "groupGone");
+
+/** Why a redemption was refused (see `RefusalReason`). */
+export type RefusalReason = Static<typeof RefusalReason>;
+
+/**
+ * What redeeming an invite link did (`InviteWrites.redeem`): refused, with its reason (nothing written); a newcomer
+ * asked for their name first (`asks`: the link checked as a redemption would be, nothing written; `note` the
+ * inviter's, `""` for none); a
+ * person signed in already put in (`joined`); a new person made with the name they gave and put in, or the one a
+ * one-use link made before whose sign-in is not issued yet (`made`; `several`: the link is for several uses, so there
+ * is nothing to spend).
  */
 export const Redeemed = union([
-	obj({ kind: lit("refused") }),
+	obj({ kind: lit("refused"), reason: RefusalReason }),
+	obj({ kind: lit("asks"), note: str() }),
 	obj({ kind: lit("joined"), workspace: str(), path: arr(str()) }),
 	obj({ kind: lit("made"), person: str(), name: str(), workspace: str(), path: arr(str()), several: bool() }),
 ]);
@@ -223,38 +249,36 @@ export const MadePending = obj({ thing: str(), attempts: int(), error: opt(str()
 /** The install's default app, its one row (`DefaultApp`). */
 export const HomeRow = obj({ app: str() });
 
-/** A secret associated with the ordinary Thing controlling its lifecycle, one vault and one encrypted-value row. */
-export const ThingSecretRow = obj({
-	tokenHash: str(),
+/** A secret associated with the ordinary Thing controlling its lifecycle, Pi's fixed vault and one encrypted row. */
+export const ThingSecretRow = obj({ tokenHash: str(), thing: str(), vault: str(), reference: str() });
+
+const SECRET_OWNER_ARGS = obj({ thing: str() });
+const SECRET_WRITER_ARGS = obj({ writer: str() });
+const SECRET_WRITE_FIELDS = {
+	writer: str(),
 	thing: str(),
-	vault: str(),
-	vaultKind: str(),
+	tokenHash: str(),
 	reference: str(),
-});
+	vault: str(),
+	revision: str(),
+};
 
-const SECRET_VAULT_FIELDS = { thing: str(), workspace: str() };
+/** A secret write reserved before ciphertext is persisted. */
+export const PendingSecretRow = obj(SECRET_WRITE_FIELDS);
 
-/** What selecting the nearest vault needs. */
-export const SecretVaultArgs = obj(SECRET_VAULT_FIELDS);
+/** A candidate secret write, fenced to one Secrets object. */
+export const SecretWriteArgs = obj(SECRET_WRITE_FIELDS);
 
-/** The nearest eligible vault, or none. Selection writes nothing. */
-export const SecretVaultSelection = union([
-	obj({ kind: lit("none") }),
-	obj({ kind: lit("selected"), vault: str(), vaultKind: str() }),
+/** Secret write reserved, the token hash already exists, or its writer or owning Thing changed. */
+export const SecretReserveResult = union([
+	obj({ kind: lit("reserved") }),
+	obj({ kind: lit("collision") }),
+	obj({ kind: lit("changed") }),
 ]);
 
-/** A candidate secret to add after its encrypted-value row has been written. */
-export const SecretAddArgs = obj({
-	...SECRET_VAULT_FIELDS,
-	tokenHash: str(),
-	reference: str(),
-	vault: str(),
-	vaultKind: str(),
-});
-
-/** Secret added, the token hash already exists, or the Thing, workspace or vault choice changed. */
-export const SecretAddResult = union([
-	obj({ kind: lit("added") }),
+/** Secret committed, the token hash already exists, or its reservation or owning Thing changed. */
+export const SecretCommitResult = union([
+	obj({ kind: lit("committed") }),
 	obj({ kind: lit("collision") }),
 	obj({ kind: lit("changed") }),
 ]);
@@ -270,7 +294,6 @@ const SECRET_IDENTITY_ARGS = obj({
 	tokenHash: str(),
 	reference: str(),
 	vault: str(),
-	vaultKind: str(),
 });
 
 /** Whether one workspace is archived now (`Things.archivedOf`'s answer, per workspace). */
@@ -304,7 +327,8 @@ export type WorldFacts = Static<typeof WorldFacts>;
 
 /** The things plugin's store: every table's rows as named queries (each a key or index search), and every write. */
 export const ThingsStore = local("things.store", {
-	version: 1,
+	// Version 5: `putGuestsBack`, and a refused redemption names its reason.
+	version: 5,
 	params: {},
 	members: {
 		things: queries(ThingRow, {
@@ -316,7 +340,7 @@ export const ThingsStore = local("things.store", {
 			one: obj({ workspace: str() }),
 			ofIds: obj({ workspaces: arr(str()) }),
 			children: obj({ parent: str() }),
-			under: obj({ pathPrefix: str() }),
+			ofKind: obj({ kind: str() }),
 		}),
 		links: queries(LinkRow, {
 			one: obj({ workspace: str(), thing: str() }),
@@ -398,8 +422,25 @@ export const ThingsStore = local("things.store", {
 			obj({ parent: str(), thing: str(), archived: bool(), caller: opt(Caller) }),
 			obj({ archived: bool() }),
 		),
+		/**
+		 * Moves workspace `workspace`, a live one right below `parent`, with everything below it (archived lines included)
+		 * to right below `to`, in one commit (target §8, `TreeWrites.moveWorkspace`): its line's parent and every path
+		 * text at and below it rewritten; the uses of groups managed by a workspace it leaves (above it and not above `to`)
+		 * at and below it removed (put-ins, tick rows, invites). Checked at the commit: `to` live, holding workspaces, one
+		 * its kind's `madeIn` names, not it nor below it; with `caller` (`Workspace.moveWorkspace`'s, not the server) Link
+		 * in `parent` and in `to`. Answers how many group uses it removed.
+		 */
+		moveWorkspace: method(obj({ parent: str(), workspace: str(), to: str(), caller: opt(Caller) }), MovedUses),
+		/**
+		 * What moving `workspace` to right below `to` would take from it (`moves.ts`'s `MoveReport`), read at the store's
+		 * turn under the move's own check (refused exactly as the move would be), with every `ThingReferences`
+		 * contribution's counts; nothing written. A move to where it is already reports nothing.
+		 */
+		moveReport: method(obj({ parent: str(), workspace: str(), to: str(), caller: opt(Caller) }), MoveReport),
 		/** Whether each of `workspaces` is archived now (see `Things.archivedOf`). */
 		archivedOf: method(obj({ workspaces: arr(str()) }), arr(ArchivedOf)),
+		/** Whether a workspace of workspace kind `kind` exists, not removed (see `Things.hasWorkspaceOfKind`). */
+		hasWorkspaceOfKind: method(obj({ kind: str() }), bool()),
 		/**
 		 * The committed makes whose `made` has not succeeded yet (target §4): per thing, how often its hooks failed and
 		 * the last error.
@@ -420,14 +461,18 @@ export const ThingsStore = local("things.store", {
 		/**
 		 * Removes workspace `workspace` and everything below it: its line goes in one commit (the subtree gives nothing
 		 * from then on), the rest in background commits, one workspace each; each workspace's kinds are told
-		 * (`workspaceGone`). Pi stays.
+		 * (`workspaceGone`). Pi stays. With `parent` (`Workspace.removeWorkspace`'s), refused unless its line, live or
+		 * archived, still names `parent` at the write's turn (a move between the caller's look and the write); without,
+		 * server code removes it by id.
 		 */
-		removeWorkspace: method(obj({ workspace: str() })),
+		removeWorkspace: method(obj({ workspace: str(), parent: opt(str()) })),
 		/** Shows or hides a thing or party from above; `shown` left out removes the switch (the default decides). */
 		setSwitch: method(obj({ workspace: str(), item: Item, shown: opt(bool()) })),
 		setDefaults: method(obj({ workspace: str(), showsThings: opt(bool()), showsPeople: opt(bool()) })),
 		/** Sets the install's default app (`DefaultApp.setApp`: an owner's, the id's characters checked there). */
 		setDefaultApp: method(obj({ app: str() })),
+		/** Sets the install's default app to `app` only while none is set (see `Things.offerDefaultApp`). */
+		offerDefaultApp: method(obj({ app: str() })),
 		/**
 		 * Writes `source`'s tick rows (a source rewrites only its own), all or none: a giving one only where the thing
 		 * is linked, a tick only to whom it is for; each at the kind's current version.
@@ -470,13 +515,14 @@ export const ThingsStore = local("things.store", {
 		removeMember: method(obj({ group: str(), person: str() })),
 		/**
 		 * Writes an invite link into `workspace` (target §10; see `Workspace.invite`) made by `by` (a person or an agent,
-		 * kept to check again at redemption; or an automated source); answers `<invite>.<secret>`. With `caller` (a
-		 * person's or an agent's `Workspace.invite`), the group's manager check is asked at the write's turn.
+		 * kept to check again at redemption; or an automated source), with the inviter's `note`; answers
+		 * `<invite>.<secret>`. With `caller` (a person's or an agent's `Workspace.invite`), the group's manager check is
+		 * asked at the write's turn.
 		 */
 		createInvite: method(
 			obj({
 				workspace: str(),
-				name: str({ min: 1, max: 200 }),
+				note: opt(str({ min: 1, max: 200 })),
 				role: oneOf("member", "guest"),
 				uses: opt(oneOf("one", "several")),
 				expires: opt(int({ min: 0 })),
@@ -487,12 +533,21 @@ export const ThingsStore = local("things.store", {
 			str(),
 		),
 		/**
-		 * Redeems invite link `link` (`<invite>.<secret>`) for signed-in person `person`, or for a new person: rechecked
-		 * at the write's turn (its maker's Manage people there, its group's manager check), then put in as it says.
-		 * Answers `refused`, `joined` (the signed-in person), or `made` (the new person; for a one-use link the same one
-		 * again until `spendInvite`).
+		 * Puts `workspace`'s own Guests group back in there as `source` (see `Workspace.putGuestsBack`): nothing while it
+		 * is in, or before its first guest made it.
 		 */
-		redeemInvite: method(obj({ link: str({ max: 1000 }), person: opt(str()) }), Redeemed),
+		putGuestsBack: method(obj({ workspace: str(), source: Source })),
+		/**
+		 * Redeems invite link `link` (`<invite>.<secret>`) for signed-in person `person`, or for a new person named
+		 * `name` (what they typed, trimmed): rechecked at the write's turn (its maker's Manage people there, its group's
+		 * manager check), then put in as it says. Answers `refused` with its reason, `asks` (no person and no name:
+		 * nothing written), `joined` (the signed-in person), or `made` (the new person; for a one-use link the same one
+		 * again until `spendInvite`, whatever name comes).
+		 */
+		redeemInvite: method(
+			obj({ link: str({ max: 1000 }), person: opt(str()), name: opt(str({ min: 1, max: 200 })) }),
+			Redeemed,
+		),
 		/**
 		 * Spends one-use link `link`, marked with new person `person`, once their sign-in is issued: `spent` for the one
 		 * completion that removes it, `lost` for any other (its sign-in must not stand).
@@ -522,10 +577,20 @@ export const ThingsStore = local("things.store", {
 		 * declared mark (`ThingMarks`), refused unless the person is let in on the row in `workspace` (`MyMarks.set`).
 		 */
 		setMark: method(obj({ person: str(), workspace: str(), row: str(), mark: str(), value: unknown() })),
-		/** Selects the nearest eligible linked vault for an ordinary Thing without writing a secret row. */
-		selectSecretVault: method(SecretVaultArgs, SecretVaultSelection),
-		/** Adds a secret only if the supplied candidate is still the nearest eligible vault in this transaction. */
-		addSecret: method(SecretAddArgs, SecretAddResult),
+		/** Makes `writer` the only Secrets object allowed to reserve and commit writes. */
+		beginSecretWrites: method(SECRET_WRITER_ARGS),
+		/** Refuses unless `thing` is a live ordinary Thing or its ordinary make is still pending. */
+		checkSecretOwner: method(SECRET_OWNER_ARGS),
+		/** Persists pending metadata before encryption, only for the current writer and an eligible owner. */
+		reserveSecret: method(SecretWriteArgs, SecretReserveResult),
+		/** Atomically promotes an exact reservation to its final secret record while the owner remains eligible. */
+		commitSecret: method(SecretWriteArgs, SecretCommitResult),
+		/** Claims one older writer's pending secret for startup recovery. */
+		claimPendingSecret: method(SECRET_WRITER_ARGS, union([PendingSecretRow, nul()])),
+		/** Releases one exact pending secret after its encrypted value is absent. */
+		settlePendingSecret: method(SecretWriteArgs),
+		/** Cancels one exact reservation still belonging to its writer. */
+		cancelPendingSecret: method(SecretWriteArgs),
 		/** Reads whether the exact secret is bound on the Things transaction line, behind any write already in flight. */
 		secretIsBound: method(SECRET_IDENTITY_ARGS, bool()),
 		/** Removes one Thing's secret after its encrypted value is gone. Safe to repeat and Thing-scoped. */
@@ -533,40 +598,45 @@ export const ThingsStore = local("things.store", {
 	},
 });
 
-/**
- * The secrets whose lifecycle Things controls: a server-only facade used by Secrets. Secret values never pass through
- * it.
- */
-export const ThingSecrets = local("things.secrets", {
-	version: 1,
+const SECRET_RECORD_MEMBERS = {
+	secrets: queries(ThingSecretRow, SECRET_QUERIES),
+	/** Makes `writer` current, fencing every older Secrets object. */
+	beginWrites: method(SECRET_WRITER_ARGS),
+	/** Refuses unless `thing` can own a new secret. */
+	checkOwner: method(SECRET_OWNER_ARGS),
+	/** Persists pending metadata before encryption. */
+	reserve: method(SecretWriteArgs, SecretReserveResult),
+	/** Promotes an exact pending write to its final record. */
+	commit: method(SecretWriteArgs, SecretCommitResult),
+	/** Claims one pending write from an older Secrets object for recovery. */
+	claimPending: method(SECRET_WRITER_ARGS, union([PendingSecretRow, nul()])),
+	/** Releases one claimed pending write after its encrypted value is absent. */
+	settlePending: method(SecretWriteArgs),
+	/** Cancels one exact pending write still owned by its writer. */
+	cancelPending: method(SecretWriteArgs),
+	/** Checks whether this exact secret is bound after an ambiguous commit delivery. */
+	isBound: method(SECRET_IDENTITY_ARGS, bool()),
+	/** Removes one Thing's secret after its encrypted value is gone. */
+	remove: method(obj({ tokenHash: str(), thing: str() })),
+};
+
+/** The lifecycle and routing records Things owns. Secret values never pass through this server-only facade. */
+export const SecretRecords = local("things.secret-records", {
+	version: 4,
 	params: {},
-	members: {
-		secrets: queries(ThingSecretRow, SECRET_QUERIES),
-		/** Finds the vault candidate for a new secret without adding it. */
-		selectVault: method(SecretVaultArgs, SecretVaultSelection),
-		/** Rechecks the exact candidate and adds the secret after encryption. */
-		add: method(SecretAddArgs, SecretAddResult),
-		/** Checks whether this exact secret is bound after an ambiguous `add` delivery. */
-		isBound: method(SECRET_IDENTITY_ARGS, bool()),
-		/** Removes one Thing's secret after its encrypted value is gone. */
-		remove: method(obj({ tokenHash: str(), thing: str() })),
-	},
+	members: SECRET_RECORD_MEMBERS,
 });
 
-/** Clears every secret controlled by `thing` after its kind's `deleted` hook. */
-export type ClearThingSecrets = (thing: string, context: Context) => Promise<void>;
-
-/** The Secrets plugin's Thing cleanup, absent while that plugin is unavailable. */
-export const ThingSecretCleanup = defineRegistry<ClearThingSecrets, ClearThingSecrets | undefined>(
-	"things.secret-cleanup",
-	{ version: 1 },
-);
-
-/** The Secrets plugin's live key-custodian kind names; absent on hosts without Secrets. */
-export const SecretVaultKinds = defineRegistry<() => Iterable<string>, (() => Iterable<string>) | undefined>(
-	"things.secret-vault-kinds",
-	{ version: 1 },
-);
+/** Secrets' integration over Things-owned records, including retirement after a Thing's `deleted` hook. */
+export const ThingSecrets = local("things.secrets", {
+	version: 4,
+	params: {},
+	members: {
+		...SECRET_RECORD_MEMBERS,
+		/** Retires every secret controlled by a Thing after its kind's `deleted` hook. */
+		retire: method(obj({ thing: str() })),
+	},
+});
 
 /**
  * The things layer for server code of any plugin (target §2, §4): making a thing (what `makeThing` calls, with names:
@@ -590,6 +660,19 @@ export const Things = local("things.things", {
 		 * wire is bounded at its own method.
 		 */
 		archivedOf: method(obj({ workspaces: arr(str()) }), arr(ArchivedOf)),
+		/**
+		 * Whether a workspace of workspace kind `kind` exists in this Pi, live or archived, not removed (one below a
+		 * removed workspace counts as removed): a plugin's check before it makes the one workspace a fresh Pi comes with
+		 * (target §8). Reads the kind's lines by its index, a page at a time, and their ancestors by key, stopping at the
+		 * first that stands: in practice one page and one read. Server code only.
+		 */
+		hasWorkspaceOfKind: method(obj({ kind: str() }), bool()),
+		/**
+		 * Makes `app` the install's default app (target §21, "Home") only while none is set, in one write: a plugin's
+		 * first start offering its app as home (the home plugin's `home.app`). An owner's choice is never replaced: a
+		 * default once set never goes back to none. Server code only.
+		 */
+		offerDefaultApp: method(obj({ app: str({ pattern: VIEW_ID_PATTERN }) })),
 		/**
 		 * Sets the facts of row `row` (a thing or a workspace) of kind `kind` (target §14, "Row facts, summaries and
 		 * marks"): when it was last active, what it asks of its viewers, its summary (checked against the kind's

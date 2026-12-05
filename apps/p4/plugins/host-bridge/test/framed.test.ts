@@ -419,7 +419,8 @@ export default defineFacet((host) => contribute(host, "framer.http", (self) => s
 			await inFrame(`document.querySelector("[data-switcher]").click()`);
 			await frameWait(`document.querySelector("[data-switcher-home]") !== null`);
 			await inFrame(`document.querySelector("[data-switcher-home]").click()`);
-			await frameWait(`location.pathname === "/"`);
+			// Home names its app in place (the home app, a fresh Pi's default): a replace before Back.
+			await frameWait(`location.pathname + location.search === "/?app=home.app"`);
 			await inFrame("history.back()");
 			await frameWait(`location.search === "?tab=1"`);
 			// A later move's report comes after any second report of these.
@@ -428,7 +429,14 @@ export default defineFacet((host) => contribute(host, "framer.http", (self) => s
 			const routes = (await got()).flatMap(({ message }) =>
 				message.kind === "route" ? [`${message.key} ${message.entry}`] : [],
 			);
-			assert.deepEqual(routes, ["/me replace", "/me?tab=1 push", "/ push", "/me?tab=1 replace", "/me?tab=2 push"]);
+			assert.deepEqual(routes, [
+				"/me replace",
+				"/me?tab=1 push",
+				"/ push",
+				"/?app=home.app replace",
+				"/me?tab=1 replace",
+				"/me?tab=2 push",
+			]);
 		});
 		it("reports a title of 256 code points whole, its last a surrogate pair", async () => {
 			// Astra, round 1 of the port: a 256-code-point title ending in an emoji reached the shell ending in a lone

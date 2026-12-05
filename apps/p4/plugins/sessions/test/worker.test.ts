@@ -42,11 +42,11 @@ import {
 	WorkerRuntime,
 } from "@earendil-works/p4/v1/worker";
 import { eventually, within } from "../../../test/until.ts";
-import { type HarnessWorld, harnessWorld, type WorldOptions } from "../../harness/test/world.ts";
+import { type HarnessWorld, harnessWorld, SENDER, type WorldOptions } from "../../harness/test/world.ts";
 import runnerWorker from "../../runner/worker.ts";
 import { DEVICES, Device, Local } from "../../things/test/devices.ts";
 import { OwnAgent, type Report, SessionStart } from "../contract.ts";
-import { SessionAgents, type SessionAgentsMap } from "../contract.worker.ts";
+import { Subagents, type SubagentsMap } from "../contract.worker.ts";
 import sessionsWorker from "../worker.ts";
 import { SESSIONS, type SessionsServer, sessionsServer, WITH_MACHINES } from "./sessions.ts";
 
@@ -70,8 +70,8 @@ afterEach(async () => {
 /** What the interface-wide part was last called with, by thing. */
 const called = { devices: [] as string[] };
 
-/** The subagents the test names in `SessionAgents`. */
-let named: Writable<SessionAgentsMap> | undefined;
+/** The subagents the test names in `Subagents`. */
+let named: Writable<SubagentsMap> | undefined;
 
 /** A sleep an hour ahead (stored work with a deadline). */
 const Sleeper = defineTask<null, { phase: "sleep" } | { phase: "end" }, null>({
@@ -171,8 +171,8 @@ const parts = defineFacet((_host, self) => {
 		defineExtension({ name: "test.sleeps", tasks: [Sleeper, FixedSleeper, Counted, Holder] }),
 	]);
 	contribute(_host, "test.subagents", (object) => {
-		named = object.writable<SessionAgentsMap>(new Map());
-		object.contribute(SessionAgents, named);
+		named = object.writable<SubagentsMap>(new Map());
+		object.contribute(Subagents, named);
 	});
 });
 
@@ -1073,7 +1073,7 @@ describe("the reporter", () => {
 		);
 		// No model chosen: the run ends `no_model`, a failure the reporter maps and the World shows.
 		const harness = await worker.harness(context);
-		const id = await harness.submit(undefined, { text: "hi", requestId: "r1" }, context);
+		const id = await harness.submit(undefined, { text: "hi", requestId: "r1", author: SENDER }, context);
 		await (await harness.durable.submission(id, context))!.wait(context);
 		const things = await s.n.host.get(Things, {}, context);
 		await eventually(
@@ -1286,7 +1286,7 @@ describe("reloads while in use", () => {
 		await s.store.setModel({ agent, model }, context);
 		await until(settings, (value) => value?.model?.model === "m9", within("the model after the reload", context));
 		const harness = await worker.harness(context);
-		const id = await harness.submit(undefined, { text: "hi", requestId: "r-reload" }, context);
+		const id = await harness.submit(undefined, { text: "hi", requestId: "r-reload", author: SENDER }, context);
 		await (await harness.durable.submission(id, context))!.wait(context);
 		const things = await s.n.host.get(Things, {}, context);
 		await eventually(

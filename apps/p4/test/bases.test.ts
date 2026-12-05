@@ -37,7 +37,8 @@ function ownFiles(inputs: ReadonlyMap<string, string>): string[] {
  * the sign-in plugin's page object (ERNDL-1271), the built-in kinds and interfaces (the machine interface and This
  * device, ERNDL-1261, whose machine rule, worker registry and picker hook the other bases read), the providers
  * plugin's interface, kinds and model lists (ERNDL-1260), the secrets plugin's vault interface, the sessions plugin's
- * shared names (ERNDL-1250), and the backup plugin's kind (ERNDL-1269).
+ * shared names (ERNDL-1250), the backup plugin's kind (ERNDL-1269), the coding tools kind (ERNDL-1268), and the
+ * transcript plugin's contract (ERNDL-1267).
  */
 const PROMISED = [
 	"plugins/backup/contract.ts",
@@ -67,11 +68,14 @@ const PROMISED = [
 	"plugins/things/makes.ts",
 	"plugins/things/marks.ts",
 	"plugins/things/messages.ts",
+	"plugins/things/moves.ts",
 	"plugins/things/person.ts",
 	"plugins/things/summary.ts",
 	"plugins/things/who-may.ts",
 	"plugins/things/workspace.ts",
 	"plugins/things/selection-spec.ts",
+	"plugins/tools/contract.ts",
+	"plugins/tools/messages.ts",
 ];
 
 /**
@@ -96,6 +100,7 @@ describe("the bases", () => {
 			[
 				...PROMISED,
 				"plugins/chrome/contract.web.ts",
+				"plugins/coding/contract.web.ts",
 				"plugins/environments/contract.web.ts",
 				"plugins/host-bridge/contract.web.ts",
 				"plugins/layout/contract.web.ts",
@@ -116,11 +121,16 @@ describe("the bases", () => {
 				"plugins/things/hosted-view-scope.ts",
 				"plugins/things/lists-page.ts",
 				"plugins/things/me.ts",
+				"plugins/things/move-drag.ts",
+				"plugins/things/move-drop.ts",
+				"plugins/things/move-options.ts",
+				"plugins/things/move-read.ts",
 				"plugins/things/names.ts",
 				"plugins/things/page-holds.ts",
 				"plugins/things/page-view.ts",
 				"plugins/things/path-rows.ts",
 				"plugins/things/people-page.ts",
+				"plugins/things/shown-targets.ts",
 				"plugins/things/texts.ts",
 				"plugins/things/thing-as-page.ts",
 				"plugins/things/thing-page.ts",
@@ -130,6 +140,7 @@ describe("the bases", () => {
 				"plugins/things/view-order.ts",
 				"plugins/things/views.ts",
 				"plugins/things/who-may-page.ts",
+				"plugins/transcript/contract.web.ts",
 				"src/api/v1/check-value.ts",
 				"src/api/v1/held.ts",
 				"src/api/v1/index.ts",
@@ -166,10 +177,10 @@ describe("the bases", () => {
 				"plugins/things/contract.worker.ts",
 				"plugins/things/held-make.ts",
 				"plugins/things/thing-harness.ts",
-				"src/api/v1/admit-by-agent.ts",
+				"src/api/v1/admit-by-session-access.ts",
 				"src/api/v1/chord-scope.ts",
 				"src/api/v1/providers.ts",
-				"src/api/v1/session-agent.ts",
+				"src/api/v1/session-access.ts",
 				"src/api/v1/worker.ts",
 				"src/local-socket.ts",
 				"src/worker.ts",
@@ -188,7 +199,6 @@ describe("the bases", () => {
 				"plugins/providers/contract.server.ts",
 				"plugins/providers/list-offers.ts",
 				"plugins/secrets/contract.server.ts",
-				"plugins/secrets/vault-backends.ts",
 				"plugins/sessions/contract.server.ts",
 				"plugins/sign-in/contract.server.ts",
 				"plugins/things/admission.ts",
@@ -200,12 +210,13 @@ describe("the bases", () => {
 				"plugins/things/owner-access.ts",
 				"plugins/things/thing-as.ts",
 				"plugins/things/thing-interface.ts",
+				"plugins/things/thing-references.ts",
 				"plugins/things/thing-server.ts",
 				"plugins/things/things-object.ts",
 				"plugins/things/selection-list.ts",
 				"src/api/v1/providers.ts",
 				"src/api/v1/server.ts",
-				"src/api/v1/session-agent.ts",
+				"src/api/v1/session-access.ts",
 				"src/apply-records.ts",
 				"src/applying.ts",
 				"src/base-code.ts",

@@ -5,7 +5,7 @@
 // search field over both, bounded by the query's wire bound, filtering both on the page (Make's offers, and Link's
 // whole list by the server's word rule, `matchesWords`). Before the make or the link, the kind's default ticks per
 // party in plain words, one checkbox each; unticked sends `without: { <party>: "all" }`. Done, the sheet closes and
-// `onAdded` gets the new thing (the dialog it was opened from stays).
+// `onAdded` gets the new thing or workspace and which it is (the dialog it was opened from stays).
 
 import {
 	Button,
@@ -39,6 +39,7 @@ import {
 import { type ComponentType, useMemo, useRef, useState } from "react";
 import { ActionError } from "./action-error.tsx";
 import { type DefaultParty, defaultsOf, groupOffers, listed, type Offer, withoutOf } from "./add-offers.ts";
+import type { Added } from "./contract.web.ts";
 import { useDialog } from "./dialog.ts";
 import { ThingKindsView } from "./kinds-view.ts";
 import { isMakeTick, makeTickTarget } from "./makes.ts";
@@ -59,32 +60,36 @@ type Step =
 export function AddThing({
 	workspace,
 	of,
+	part: opensOn = "make",
 	onAdded,
 	onClose,
 }: {
 	readonly workspace: string;
 	readonly of?: ListOf;
-	readonly onAdded: (thing: string) => void;
+	readonly part?: "make" | "link";
+	readonly onAdded: (made: string, what: Added) => void;
 	readonly onClose: () => void;
 }) {
 	const { t } = useMessages(page);
 	// What was added, once the sheet closed: the dialog ends with `onAdded` then, else (Back, its close) `onClose`.
-	const made = useRef<string | undefined>(undefined);
-	const { sheet, open } = useDialog(() => (made.current === undefined ? onClose() : onAdded(made.current)));
+	const made = useRef<{ readonly id: string; readonly what: Added } | undefined>(undefined);
+	const { sheet, open } = useDialog(() =>
+		made.current === undefined ? onClose() : onAdded(made.current.id, made.current.what),
+	);
 	const held = useWorkspace(workspace);
 	const ws = held.kind === "ready" ? held.ref : undefined;
 	const info = useWatch(ws?.info);
 	const makes = useWatch(ws?.makes);
 	const link = ws && withTicks(ws, "link");
-	const [part, setPart] = useState<"make" | "link">("make");
+	const [part, setPart] = useState<"make" | "link">(opensOn);
 	const [query, setQuery] = useState("");
 	const [step, setStep] = useState<Step>({ kind: "choose" });
 	if (!open) return null;
 	// It closes its sheet and leaves what follows to its caller's `onAdded`: a caller navigating there goes back over
 	// the closed sheet, then pushes, when it was the only sheet open; over another (Manage's What is here) its close
 	// moves nothing and the navigation replaces the open sheets' entry. No built-in caller navigates.
-	const added = (thing: string) => {
-		made.current = thing;
+	const added = (id: string, what: Added) => {
+		made.current = { id, what };
 		sheet.close();
 	};
 	return (
@@ -328,7 +333,7 @@ function MakeStep({
 	readonly offer: Offer;
 	readonly input: unknown;
 	readonly onInput: (input: unknown) => void;
-	readonly onAdded: (thing: string) => void;
+	readonly onAdded: (made: string, what: Added) => void;
 	readonly onBack: () => void;
 }) {
 	const { t } = useMessages(page);
@@ -362,11 +367,9 @@ function MakeStep({
 								input: input ?? {},
 								without: withoutOf(unticked),
 							};
-							onAdded(
-								offer.of === "workspace"
-									? (await make.makeWorkspace(args, ctx)).workspace
-									: (await make.makeThing(args, ctx)).thing,
-							);
+							if (offer.of === "workspace")
+								onAdded((await make.makeWorkspace(args, ctx)).workspace, "workspace");
+							else onAdded((await make.makeThing(args, ctx)).thing, "thing");
 						})
 					}
 				>
@@ -389,7 +392,7 @@ function LinkStep({
 }: {
 	readonly workspace: string;
 	readonly row: ThingListRow;
-	readonly onAdded: (thing: string) => void;
+	readonly onAdded: (made: string, what: Added) => void;
 	readonly onBack: () => void;
 }) {
 	const { t } = useMessages(page);
@@ -412,7 +415,7 @@ function LinkStep({
 						action.run(async (ctx) => {
 							if (link === undefined) return;
 							await link.linkThing({ thing: row.id, without: withoutOf(unticked) }, ctx);
-							onAdded(row.id);
+							onAdded(row.id, "thing");
 						})
 					}
 				>

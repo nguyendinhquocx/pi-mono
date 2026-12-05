@@ -1,7 +1,8 @@
 // `DefaultApp` (`default-app-object.ts`): every person reads the install's default app (none until an owner sets it)
 // and sees it change live; only an owner's reference has `setApp`; a session's agent and the server are refused; an id
 // of other characters than an app id's is refused; it is kept, and still read, across a reload of the things plugin
-// while held.
+// while held. A plugin's server code offers its app as the default (`Things.offerDefaultApp`): set only while none is,
+// so an owner's choice, or an earlier offer, is kept.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -15,7 +16,7 @@ import {
 	until,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import { ThingsStore } from "../contract.server.ts";
+import { Things, ThingsStore } from "../contract.server.ts";
 import { THINGS, type World, world } from "./world.ts";
 
 let w: World;
@@ -75,7 +76,7 @@ describe("the install's default app", () => {
 	});
 
 	it("takes an app id's characters only", async () => {
-		const taken = ["things.admin", "a", "x".repeat(64), "test-home.launcher", "a_b-c.d"];
+		const taken = ["admin.app", "a", "x".repeat(64), "test-home.launcher", "a_b-c.d"];
 		const refused = ["Not a view", "", "a/b", "-a", ".a", "x".repeat(65), "Things.admin"];
 		for (const view of [...taken, ...refused]) {
 			const answer = await setAsOwner(view).then(
@@ -93,9 +94,42 @@ describe("the install's default app", () => {
 		await setAsOwner("test.launcher");
 		await holding(leo, async (ref, ctx) => {
 			await w.reload(THINGS.name, context);
-			await setAsOwner("things.admin");
-			assert.equal(await until(ref.app, (view) => view === "things.admin", ctx), "things.admin");
+			await setAsOwner("admin.app");
+			assert.equal(await until(ref.app, (view) => view === "admin.app", ctx), "admin.app");
 		});
 		assert.deepEqual(w.errors, []);
+	});
+});
+
+describe("the default app offered by a plugin's server code", () => {
+	/** Offers `app` as the default through `Things`. */
+	async function offer(app: string): Promise<null> {
+		return (await w.host.get(Things, {}, context)).offerDefaultApp({ app }, context);
+	}
+
+	/** The default as Leo reads it now. */
+	function current(): Promise<string | null> {
+		return holding(leo, async (ref) => ref.app.value);
+	}
+
+	it("is set while none is, and every person sees it", async () => {
+		await holding(leo, async (ref, ctx) => {
+			await offer("test.launcher");
+			assert.equal(await until(ref.app, (view) => view === "test.launcher", ctx), "test.launcher");
+		});
+	});
+
+	it("keeps an earlier offer, and an owner's choice", async () => {
+		await offer("test.launcher");
+		await offer("test.other");
+		assert.equal(await current(), "test.launcher");
+		await setAsOwner("things.admin");
+		await offer("test.launcher");
+		assert.equal(await current(), "things.admin");
+	});
+
+	it("takes an app id's characters only", async () => {
+		await assert.rejects(offer("Not an app"), (error: unknown) => isChordError(error));
+		assert.equal(await current(), null);
 	});
 });

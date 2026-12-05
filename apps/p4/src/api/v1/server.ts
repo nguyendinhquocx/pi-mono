@@ -1,14 +1,13 @@
 // p4's API v1 for server facets (`@earendil-works/p4/v1/server`): Chord's HTTP surface, the registries the base
 // serves, what a runner needs (the worker's control messages, Chord's process locks), the contract the route to session
-// workers holds (`SessionAgent`), the token helpers sign-ins use, and `/v1`'s `checkValue` again and `isJsonValue`
+// workers holds (`SessionAccess`), the token helpers sign-ins use, and `/v1`'s `checkValue` again and `isJsonValue`
 // (a plugin's own trust boundary).
 // The built-in plugins' server contracts (target-api.md §2): the things layer's (`thingServer`, `workspaceServer` and
 // their hooks' types, the things a workspace kind is made with and its requirements among them, `Things`, `People`,
-// `ThingSecrets`, `SecretVaultKinds`, `OneThing`, `makeThing`, `callerOf`, `callerOfPrincipal`, `givesTo`,
+// `SecretRecords`, `ThingSecrets`, `OneThing`, `makeThing`, `callerOf`, `callerOfPrincipal`, `givesTo`,
 // `abortWhenLost`, the owner check `OwnerAccess` and `admitOwner`), the environments plugin's machine rule
 // (`machineTick`, `machineAvailable`, `checkMachine`) and its machine kinds' hosts (`MachineHosts`, `reachMachine`),
-// the secrets plugin's key-custodian registry (`VaultBackends`), and the sessions plugin's `SessionIndex` and
-// `SessionStart`; later items add theirs.
+// and the sessions plugin's `SessionIndex` and `SessionStart`; later items add theirs.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -94,7 +93,6 @@ export { type ModelDefinitionSource, ModelDefinitions } from "../../../plugins/p
 // Whether a model provider list offers a model: the things layer's `model` requirement, the sessions plugin's choices.
 export { listOffers } from "../../../plugins/providers/list-offers.ts";
 export { MAX_SECRET_VALUE_BYTES, Secrets, withSecret } from "../../../plugins/secrets/contract.server.ts";
-export { type VaultBackend, VaultBackends } from "../../../plugins/secrets/vault-backends.ts";
 // The sessions plugin's sessions as other plugins' server code reads them (the backup's catch-up and its reports), and
 // the session worker's object the server holds to start one.
 export { SessionIndex, SessionIndexRow } from "../../../plugins/sessions/contract.server.ts";
@@ -113,8 +111,7 @@ export {
 	OneThing,
 	OwnerAccess,
 	People,
-	SecretVaultKinds,
-	ThingSecretCleanup,
+	SecretRecords,
 	ThingSecrets,
 	Things,
 } from "../../../plugins/things/contract.server.ts";
@@ -134,6 +131,11 @@ export { serveSelections } from "../../../plugins/things/selection-list.ts";
 export { type InterfaceHolder, thingAs } from "../../../plugins/things/thing-as.ts";
 export { thingInterface } from "../../../plugins/things/thing-interface.ts";
 export {
+	type SubtreeSessions,
+	serveThingReferences,
+	type ThingReferences,
+} from "../../../plugins/things/thing-references.ts";
+export {
 	type ThingAccepts,
 	type ThingImplementArgs,
 	type ThingImplementation,
@@ -146,7 +148,7 @@ export { callerKey } from "../../app.ts";
 export { checkValue } from "./check-value.ts";
 export * from "./control.ts";
 export { loadProvider } from "./providers.ts";
-export { SessionAgent } from "./session-agent.ts";
+export { SessionAccess } from "./session-access.ts";
 
 /** The server's process values, for plugins: what only the base has. */
 export type ServerRuntime = {

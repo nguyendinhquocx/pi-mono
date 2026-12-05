@@ -17,6 +17,7 @@ export * from "@earendil-works/chord/react";
 // The icons p4 offers web facets, by name: Elanor's whole set would weigh 695 KB gzipped in every page, so a plugin
 // imports icons from here (one outside the set fails its type check) and a new one is an API addition.
 export {
+	AccountTreeIcon,
 	AddIcon,
 	AppsIcon,
 	ArchiveIcon,
@@ -89,10 +90,20 @@ export {
 // pi-ai's `ToolCall` is left out: target-api.md §18 gives that name to a tool card's call.
 export type { AssistantMessage, ToolResultMessage, UserMessage } from "@earendil-works/pi-ai";
 export type { ConversationView, EntryRecord, LiveState } from "@earendil-works/pi-durable";
+// Durable's client-side transcript (run time: a page facet can't import Durable): what a page holds of a conversation,
+// every view merged into it and earlier pages and gaps loaded through it (the transcript plugin's rows read its items).
+export {
+	ConversationTranscript,
+	type ConversationTranscriptOptions,
+	type EntryLoader,
+	type TranscriptItem,
+	type TranscriptView,
+} from "@earendil-works/pi-durable";
 // React DOM's portal, for a component that renders into an element elsewhere on the page (the top bar's slot): the
 // page's one React DOM, which a web facet also imports as the host package `react-dom`.
 export { createPortal } from "react-dom";
-export { TopBarSlot, WorkspaceSwitcher } from "../../../plugins/chrome/contract.web.ts";
+export { AppTiles, TopBarSlot, WorkspaceSwitcher } from "../../../plugins/chrome/contract.web.ts";
+export { type CodingSessionPart, CodingSessionParts } from "../../../plugins/coding/contract.web.ts";
 export { useMachines } from "../../../plugins/environments/contract.web.ts";
 export { LinkBase, useLinkHref } from "../../../plugins/host-bridge/contract.web.ts";
 export {
@@ -130,11 +141,14 @@ export { markOf, type RowStatus, type SessionStatus } from "../../../plugins/ses
 export {
 	type Action,
 	AddThing,
+	type AppPick,
 	type AppProps,
 	Apps,
 	type AppView,
 	appView,
 	compareNames,
+	type DraggedWorkspace,
+	type DragProps,
 	FromLabel,
 	type GroupViewProps,
 	groupView,
@@ -156,8 +170,18 @@ export {
 	type ListScreen,
 	type MakeProps,
 	ManageDialog,
+	MoveDialog,
+	type MoveDialogProps,
+	type MoveDrop,
+	type MoveDropArgs,
+	MovedNotice,
+	type MoveOffer,
+	type MoveOfferArgs,
+	type MoveOption,
+	MoveOptions,
 	matchesWords,
 	messageOf,
+	moveOption,
 	type Names,
 	type PageContent,
 	type PagedHold,
@@ -172,6 +196,8 @@ export {
 	type PersonViewProps,
 	pageHold,
 	personView,
+	pickApp,
+	pickHomeApp,
 	pluginTitle,
 	type RegisteredApp,
 	type RegisteredApps,
@@ -185,6 +211,7 @@ export {
 	type ThingHold,
 	ThingPart,
 	type ThingPartProps,
+	type ThingSettingsProps,
 	type ThingViewProps,
 	thingPage,
 	useAction,
@@ -202,6 +229,7 @@ export {
 	useManagedThings,
 	useMe,
 	useMessageText,
+	useMoveDrop,
 	useNames,
 	useOpenWorkspace,
 	usePageView,
@@ -218,6 +246,7 @@ export {
 	useViewOrder,
 	useWhoMay,
 	useWorkspace,
+	useWorkspaceDrag,
 	type ViewChoice,
 	type ViewHost,
 	ViewHostProvider,
@@ -227,6 +256,8 @@ export {
 	type WholeHold,
 	type WhoMayHold,
 	type WhoMayParties,
+	type WorkspaceDrag,
+	type WorkspaceDropTarget,
 	type WorkspaceKindView,
 	type WorkspacePageParts,
 	type WorkspaceView,
@@ -234,7 +265,45 @@ export {
 	workspacePage,
 	workspaceView,
 } from "../../../plugins/things/contract.web.ts";
-export { HELD_LINGER_CAP, HELD_LINGER_MS, type HeldOutcome, useHeld, useHeldAll, useHeldOutcome } from "./held.ts";
+export {
+	type CallStatus,
+	type CardArgs,
+	type CardCall,
+	Composer,
+	type ComposerHandle,
+	type ComposerProps,
+	type EntryRendererEntry,
+	type EntryRendererProps,
+	EntryRenderers,
+	entryRenderer,
+	type Label,
+	type MessageSender,
+	type NestedCall,
+	type Quote,
+	SenderLine,
+	type SenderLineProps,
+	SessionComposer,
+	type SessionComposerProps,
+	type ShownImage,
+	type ToolCall,
+	type ToolCard,
+	type ToolCardEntry,
+	ToolCards,
+	type ToolDiagnostic,
+	Transcript,
+	type TranscriptProps,
+	toolCard,
+} from "../../../plugins/transcript/contract.web.ts";
+export {
+	type Follow,
+	type FollowOptions,
+	HELD_LINGER_CAP,
+	HELD_LINGER_MS,
+	type HeldOutcome,
+	useHeld,
+	useHeldAll,
+	useHeldOutcome,
+} from "./held.ts";
 export { type Popup, usePopup } from "./popup.ts";
 export {
 	type Face,

@@ -13,49 +13,46 @@ import {
 	defineFacet,
 	defineThing,
 	defineWorkspace,
+	FileVaultKind,
 	obj,
 	type P4Principal,
 	PluginError,
 	type PluginFacet,
-	VaultV1,
+	type Reference,
+	until,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
 import {
 	hashToken,
+	OneThing,
 	type ServerRuntime as Runtime,
 	Secrets,
 	ServerRuntime,
 	ThingSecrets,
 	thingServer,
-	type VaultBackend,
-	VaultBackends,
 	workspaceServer,
 } from "@earendil-works/p4/v1/server";
-import { eventually } from "../../../test/until.ts";
+import { eventually, within } from "../../../test/until.ts";
 import { ThingsStore } from "../../things/contract.server.ts";
+import { SecretRecordWrites } from "../../things/secret-records.ts";
 import { Board, HOOKS } from "../../things/test/kinds.ts";
 import { type World, world } from "../../things/test/world.ts";
-import { ThingSecretWrites } from "../../things/thing-secrets.ts";
 import { MAX_SECRET_VALUE_BYTES } from "../contract.server.ts";
 import { EncryptedValueStore } from "../encrypted-value-store.ts";
+import { FileVaultCustodian } from "../file-vault.ts";
+import { messages } from "../messages.ts";
 import secretsServer from "../server.ts";
 
 const SECRETS: PluginFacet<P4Principal> = { name: "@earendil-works/p4-secrets", facet: secretsServer };
 const BY = { kind: "plugin", plugin: "test" } as const;
-const TestVault = defineThing("test.secrets-vault", {
-	version: 1,
-	implements: VaultV1,
-	makers: "plugin",
-	ticks: {},
-});
 const FIRST = Uint8Array.from({ length: 113 }, (_, index) => (97 * index + 71) & 255);
 const SECOND = Uint8Array.from({ length: 127 }, (_, index) => (59 * index + 19) & 255);
 
 const ERROR_MESSAGES = {
-	access_denied: "Secret access denied",
-	changed: "Secret value changed",
-	key_missing: "Secret vault key is missing",
-	vault_failed: "Secret vault failed",
+	access_denied: { text: "Secret access denied", message: messages.message("accessDenied") },
+	changed: { text: "Secret value changed", message: messages.message("changed") },
+	key_missing: { text: "Secret vault key is missing", message: messages.message("keyMissing") },
+	vault_failed: { text: "Secret vault failed", message: messages.message("vaultFailed") },
 } as const;
 
 function runtime(dataDir: string): PluginFacet<P4Principal> {
@@ -69,7 +66,7 @@ function runtime(dataDir: string): PluginFacet<P4Principal> {
 	};
 }
 
-function custodian() {
+function custodian(t: TestContext) {
 	// The test custodian observes only vault and key identifiers. No payload or token crosses this boundary.
 	const calls: (readonly [operation: "active" | "read", vault: string, keyReference?: string])[] = [];
 	const issued: Uint8Array[] = [];
@@ -78,7 +75,6 @@ function custodian() {
 		["key-2", 2],
 	]);
 	let active = "key-1";
-	let reportedActive = active;
 	let activeBytes = 32;
 	let activeFailure: unknown;
 	let paused: { readonly started: () => void; readonly wait: Promise<void> } | undefined;
@@ -90,37 +86,28 @@ function custodian() {
 		issued.push(value);
 		return value;
 	};
-	const backend: VaultBackend = {
-		kind: TestVault.name,
-		activeKey: async (vault) => {
-			calls.push(["active", vault]);
-			const gate = paused;
-			paused = undefined;
-			if (gate !== undefined) {
-				gate.started();
-				await gate.wait;
-			}
-			if (activeFailure !== undefined) throw activeFailure;
-			return { keyReference: reportedActive, value: key(active, activeBytes) };
-		},
-		keyByReference: async (vault, keyReference) => {
-			calls.push(["read", vault, keyReference]);
-			return key(keyReference);
-		},
+	const activeKey: FileVaultCustodian["activeKey"] = async (vault) => {
+		calls.push(["active", vault]);
+		const gate = paused;
+		paused = undefined;
+		if (gate !== undefined) {
+			gate.started();
+			await gate.wait;
+		}
+		if (activeFailure !== undefined) throw activeFailure;
+		return { keyReference: active, value: key(active, activeBytes) };
 	};
-	const facet = (withBackend: boolean) =>
-		defineFacet((host, self) => {
-			thingServer(host, TestVault, { implement: () => ({}) });
-			if (withBackend) self.contribute(VaultBackends, [backend]);
-		});
+	const keyByReference: FileVaultCustodian["keyByReference"] = async (vault, keyReference) => {
+		calls.push(["read", vault, keyReference]);
+		return key(keyReference);
+	};
+	t.mock.method(FileVaultCustodian.prototype, "activeKey", activeKey);
+	t.mock.method(FileVaultCustodian.prototype, "keyByReference", keyByReference);
 	return {
-		plugin: { name: "p4-test-secrets-vault", facet: facet(true) } satisfies PluginFacet<P4Principal>,
-		kindOnly: facet(false),
 		calls,
 		issued,
 		rotate: (keyReference: "key-1" | "key-2") => {
 			active = keyReference;
-			reportedActive = keyReference;
 		},
 		forget: (keyReference: "key-1" | "key-2") => {
 			versions.delete(keyReference);
@@ -128,11 +115,7 @@ function custodian() {
 		shortActiveKey: () => {
 			activeBytes = 31;
 		},
-		invalidActiveReference: () => {
-			reportedActive = "";
-		},
 		restoreActiveKey: () => {
-			reportedActive = active;
 			activeBytes = 32;
 			activeFailure = undefined;
 		},
@@ -155,22 +138,21 @@ function custodian() {
 	};
 }
 
-async function setup(
-	t: TestContext,
-	vaultAt: "parent" | "workspace" = "workspace",
-	more: readonly PluginFacet<P4Principal>[] = [],
-) {
+async function setup(t: TestContext, more: readonly PluginFacet<P4Principal>[] = []) {
 	const root = await mkdtemp(join(tmpdir(), "p4-secrets-operations-"));
 	const dataDir = join(root, "data");
 	await mkdir(dataDir, { mode: 0o700 });
-	const probe = custodian();
-	const plugins = [runtime(dataDir), SECRETS, probe.plugin, ...more];
+	const plugins = [runtime(dataDir), SECRETS, ...more];
 	const running = await world(context, plugins);
 	const opened = [running];
 	t.after(async () => {
 		for (const instance of [...opened].reverse()) await instance.close(context);
 		await rm(root, { recursive: true, force: true });
 	});
+	const probe = custodian(t);
+	const one = await running.host.get(OneThing, { kind: FileVaultKind.name }, context);
+	const vault = await until(one.thing, (thing) => thing !== "", within("the file vault", context));
+	one.release();
 	const things = await running.host.get(ThingsStore, {}, context);
 	const secrets = await running.host.get(Secrets, {}, context);
 	const thingSecrets = await running.host.get(ThingSecrets, {}, context);
@@ -185,9 +167,6 @@ async function setup(
 		context,
 	);
 	const thing = await things.make({ kind: Board.name, workspace, name: "Thing", input: {}, by: BY }, context);
-	const makeVault = (at: string) =>
-		things.make({ kind: TestVault.name, workspace: at, name: "Vault", input: {}, by: BY }, context);
-	const vault = await makeVault(vaultAt === "parent" ? parent : workspace);
 	const openAt = async (at: string) => {
 		const next = await world(context, plugins, { at });
 		opened.push(next);
@@ -207,7 +186,6 @@ async function setup(
 		workspace,
 		thing,
 		vault,
-		makeVault,
 	};
 }
 
@@ -215,8 +193,8 @@ async function refused(promise: Promise<unknown>, code: keyof typeof ERROR_MESSA
 	await assert.rejects(promise, (error: unknown) => {
 		assert.ok(error instanceof PluginError);
 		assert.equal(error.code, `secrets.${code}`);
-		assert.equal(error.message, ERROR_MESSAGES[code]);
-		assert.equal(error.details, undefined);
+		assert.equal(error.message, ERROR_MESSAGES[code].text);
+		assert.deepEqual(error.details, { message: ERROR_MESSAGES[code].message });
 		return true;
 	});
 }
@@ -253,9 +231,26 @@ function encryptedValueCount(running: World): number {
 	}
 }
 
+function pendingSecretCount(running: World): number {
+	return running.rows("pending-secrets").length;
+}
+
+async function crashCopy(t: TestContext, running: World, name: string): Promise<string> {
+	const root = await mkdtemp(join(tmpdir(), name));
+	t.after(() => rm(root, { recursive: true, force: true }));
+	const path = join(root, "store.sqlite");
+	const database = new DatabaseSync(running.path, { readOnly: true });
+	try {
+		database.exec(`VACUUM INTO '${path.replaceAll("'", "''")}'`);
+	} finally {
+		database.close();
+	}
+	return path;
+}
+
 function secretMakingPlugin(
 	name: string,
-	afterPut: (thing: string, token: string) => Promise<void>,
+	afterPut: (thing: string, token: string, secrets: Reference<typeof Secrets>) => Promise<void>,
 	deleted: ((thing: string) => Promise<void>) | undefined = undefined,
 ) {
 	const kind = defineThing(name, { version: 1, makers: "plugin", ticks: {} });
@@ -264,10 +259,10 @@ function secretMakingPlugin(
 		facet: defineFacet((host) =>
 			thingServer(host, kind, {
 				implement: () => ({}),
-				making: async ({ thing, workspace }, context) => {
+				making: async ({ thing }, context) => {
 					const secrets = await context.get(Secrets, {});
-					const { token } = await secrets.put({ thing, workspace, value: FIRST }, context);
-					await afterPut(thing, token);
+					const { token } = await secrets.put({ thing, value: FIRST }, context);
+					await afterPut(thing, token, secrets);
 				},
 				deleted,
 			}),
@@ -277,12 +272,22 @@ function secretMakingPlugin(
 }
 
 describe("Secrets operations", () => {
+	it("accepts no workspace selector", async (t) => {
+		const { running, probe, secrets, workspace, thing } = await setup(t);
+		await assert.rejects(
+			secrets.put({ thing, workspace, value: FIRST } as Parameters<typeof secrets.put>[0], context),
+			/workspace: unknown field/,
+		);
+		assert.equal(probe.calls.length, 0);
+		assert.equal(encryptedValueCount(running), 0);
+	});
+
 	it("stores a secret during making and keeps it after the Thing commits", async (t) => {
 		const tokens = new Map<string, string>();
 		const owner = secretMakingPlugin("test.secret-making-success", async (thing, token) => {
 			tokens.set(thing, token);
 		});
-		const { things, secrets, thingSecrets, workspace, vault } = await setup(t, "workspace", [owner.plugin]);
+		const { things, secrets, thingSecrets, workspace, vault } = await setup(t, [owner.plugin]);
 		const thing = await things.make(
 			{ kind: owner.kind.name, workspace, name: "Secret owner", input: {}, by: BY },
 			context,
@@ -296,27 +301,37 @@ describe("Secrets operations", () => {
 		assert.equal(binding.vault, vault);
 	});
 
-	it("runs the kind's deleted hook before cleaning a secret from a throwing make", async (t) => {
+	it("runs the kind's deleted hook before cleaning every secret from a throwing make", async (t) => {
 		const events: string[] = [];
+		const secretCount = 51;
 		let pendingThing: string | undefined;
 		const owner = secretMakingPlugin(
 			"test.secret-making-throws",
-			async (thing) => {
+			async (thing, _token, secrets) => {
 				pendingThing = thing;
+				for (let index = 1; index < secretCount; index++) await secrets.put({ thing, value: SECOND }, context);
 				events.push("put");
 				throw new Error("test making failed");
 			},
 			async () => void events.push("deleted"),
 		);
-		const { running, things, thingSecrets, workspace } = await setup(t, "workspace", [owner.plugin]);
-		const remove = ThingSecretWrites.prototype.remove;
+		const { running, things, thingSecrets, workspace } = await setup(t, [owner.plugin]);
+		const remove = SecretRecordWrites.prototype.remove;
+		let removals = 0;
 		t.mock.method(
-			ThingSecretWrites.prototype,
+			SecretRecordWrites.prototype,
 			"remove",
-			async function (this: ThingSecretWrites, ...args: Parameters<typeof remove>) {
-				const result = await remove.apply(this, args);
-				if (args[2] === pendingThing) events.push("cleanup");
-				return result;
+			async function (this: SecretRecordWrites, ...args: Parameters<typeof remove>) {
+				if (args[2] === pendingThing) {
+					removals++;
+					assert.equal(
+						encryptedValueCount(running),
+						secretCount - removals,
+						"retirement released a Things record before deleting its encrypted value",
+					);
+					if (removals === 1) events.push("cleanup");
+				}
+				return remove.apply(this, args);
 			},
 		);
 
@@ -329,6 +344,7 @@ describe("Secrets operations", () => {
 			(count) => count === 0,
 		);
 		assert.ok(pendingThing !== undefined);
+		assert.equal(removals, secretCount);
 		assert.deepEqual(events, ["put", "deleted", "cleanup"]);
 		assert.equal((await thingSecrets.secrets.ofThing.page({ thing: pendingThing }, 1, context)).items.length, 0);
 		assert.equal(encryptedValueCount(running), 0);
@@ -347,12 +363,12 @@ describe("Secrets operations", () => {
 			},
 			async () => void events.push("deleted"),
 		);
-		const { running, things, thingSecrets, parent, workspace } = await setup(t, "workspace", [owner.plugin]);
-		const remove = ThingSecretWrites.prototype.remove;
+		const { running, things, thingSecrets, parent, workspace } = await setup(t, [owner.plugin]);
+		const remove = SecretRecordWrites.prototype.remove;
 		t.mock.method(
-			ThingSecretWrites.prototype,
+			SecretRecordWrites.prototype,
 			"remove",
-			async function (this: ThingSecretWrites, ...args: Parameters<typeof remove>) {
+			async function (this: SecretRecordWrites, ...args: Parameters<typeof remove>) {
 				const result = await remove.apply(this, args);
 				if (args[2] === (await entered.promise)) events.push("cleanup");
 				return result;
@@ -390,14 +406,14 @@ describe("Secrets operations", () => {
 			name: "p4-test-secret-making-workspace",
 			facet: defineFacet((host) =>
 				workspaceServer(host, kind, {
-					making: async ({ thing, parent }, context) => {
+					making: async ({ thing }, context) => {
 						const secrets = await context.get(Secrets, {});
-						await secrets.put({ thing, workspace: parent, value: FIRST }, context);
+						await secrets.put({ thing, value: FIRST }, context);
 					},
 				}),
 			),
 		};
-		const { running, things, workspace } = await setup(t, "workspace", [plugin]);
+		const { running, probe, things, workspace } = await setup(t, [plugin]);
 		await assert.rejects(
 			things.makeWorkspace({ kind: kind.name, workspace, name: "Not an owner", input: {}, by: BY }, context),
 			/no secret Thing/,
@@ -408,6 +424,7 @@ describe("Secrets operations", () => {
 		);
 		assert.equal(encryptedValueCount(running), 0);
 		assert.equal(running.rows("secrets").length, 0);
+		assert.equal(probe.calls.length, 0, "a workspace owner requested a vault key");
 	});
 
 	it("cleans a making secret after a crash abandons its pending Thing", async (t) => {
@@ -422,7 +439,7 @@ describe("Secrets operations", () => {
 			},
 			async (thing) => void deleted.push(thing),
 		);
-		const { running, openAt, things, workspace } = await setup(t, "workspace", [owner.plugin]);
+		const { running, openAt, things, workspace } = await setup(t, [owner.plugin]);
 		const making = things.make(
 			{ kind: owner.kind.name, workspace, name: "Secret owner", input: {}, by: BY },
 			context,
@@ -454,15 +471,152 @@ describe("Secrets operations", () => {
 		assert.equal(encryptedValueCount(next), 0);
 	});
 
+	it("startup clears a reservation abandoned before ciphertext", async (t) => {
+		const { running, openAt, probe, secrets, thing } = await setup(t);
+		const pause = probe.pauseNextActive();
+		const putting = secrets.put({ thing, value: FIRST }, context);
+		try {
+			await pause.started;
+			assert.equal(pendingSecretCount(running), 1);
+			assert.equal(encryptedValueCount(running), 0);
+			assert.equal(running.rows("secrets").length, 0);
+			const crashed = await crashCopy(t, running, "p4-secrets-before-ciphertext-");
+			pause.release();
+			await putting;
+
+			const next = await openAt(crashed);
+			await next.host.get(Secrets, {}, context);
+			assert.equal(pendingSecretCount(next), 0);
+			assert.equal(encryptedValueCount(next), 0);
+			assert.equal(next.rows("secrets").length, 0);
+		} finally {
+			pause.release();
+			await Promise.allSettled([putting]);
+		}
+	});
+
+	it("startup clears ciphertext abandoned before its Things commit", async (t) => {
+		const { running, openAt, secrets, thing } = await setup(t);
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const commit = SecretRecordWrites.prototype.commit;
+		const mocked = t.mock.method(
+			SecretRecordWrites.prototype,
+			"commit",
+			async function (this: SecretRecordWrites, ...args: Parameters<typeof commit>) {
+				entered.resolve();
+				await release.promise;
+				return commit.apply(this, args);
+			},
+		);
+		const putting = secrets.put({ thing, value: FIRST }, context);
+		try {
+			await entered.promise;
+			assert.equal(pendingSecretCount(running), 1);
+			assert.equal(encryptedValueCount(running), 1);
+			assert.equal(running.rows("secrets").length, 0);
+			const crashed = await crashCopy(t, running, "p4-secrets-before-commit-");
+			release.resolve();
+			await putting;
+			mocked.mock.restore();
+
+			const next = await openAt(crashed);
+			await next.host.get(Secrets, {}, context);
+			assert.equal(pendingSecretCount(next), 0);
+			assert.equal(encryptedValueCount(next), 0);
+			assert.equal(next.rows("secrets").length, 0);
+		} finally {
+			release.resolve();
+			await Promise.allSettled([putting]);
+		}
+	});
+
+	it("startup sweeps an unreferenced encrypted row without pending metadata", async (t) => {
+		const { running, openAt, secrets, thing } = await setup(t);
+		const entered = Promise.withResolvers<void>();
+		const release = Promise.withResolvers<void>();
+		const commit = SecretRecordWrites.prototype.commit;
+		const mocked = t.mock.method(
+			SecretRecordWrites.prototype,
+			"commit",
+			async function (this: SecretRecordWrites, ...args: Parameters<typeof commit>) {
+				entered.resolve();
+				await release.promise;
+				return commit.apply(this, args);
+			},
+		);
+		const putting = secrets.put({ thing, value: FIRST }, context);
+		try {
+			await entered.promise;
+			const crashed = await crashCopy(t, running, "p4-secrets-unreferenced-");
+			const database = new DatabaseSync(crashed);
+			try {
+				database.exec(`
+					DELETE FROM "things.store:things.pending-secrets";
+					WITH RECURSIVE sequence(n) AS (
+						SELECT 1
+						UNION ALL SELECT n + 1 FROM sequence WHERE n < 51
+					), source AS (
+						SELECT * FROM "secrets.encrypted-value-store:secrets.encrypted-values" LIMIT 1
+					)
+					INSERT INTO "secrets.encrypted-value-store:secrets.encrypted-values"
+						("$v", reference, tokenHash, thing, vault, keyReference, nonce, ciphertext, tag, revision)
+					SELECT "$v", printf('orphan-%03d', n), tokenHash, thing, vault, keyReference, nonce, ciphertext, tag, revision
+					FROM source CROSS JOIN sequence;
+				`);
+				const count = database
+					.prepare('SELECT COUNT(*) AS count FROM "secrets.encrypted-value-store:secrets.encrypted-values"')
+					.get() as { count: number };
+				assert.equal(count.count, 52);
+			} finally {
+				database.close();
+			}
+			release.resolve();
+			await putting;
+			mocked.mock.restore();
+
+			const next = await openAt(crashed);
+			await next.host.get(Secrets, {}, context);
+			assert.equal(encryptedValueCount(next), 0);
+			assert.equal(next.rows("secrets").length, 0);
+		} finally {
+			release.resolve();
+			await Promise.allSettled([putting]);
+		}
+	});
+
+	it("startup preserves a fully committed encrypted row", async (t) => {
+		const { running, openAt, secrets, thing } = await setup(t);
+		const { token, revision } = await secrets.put({ thing, value: FIRST }, context);
+		const crashed = await crashCopy(t, running, "p4-secrets-after-commit-");
+		const next = await openAt(crashed);
+		const recovered = await next.host.get(Secrets, {}, context);
+		const current = await recovered.get({ thing, token }, context);
+		assert.deepEqual([...current.value], [...FIRST]);
+		assert.equal(current.revision, revision);
+		assert.equal(pendingSecretCount(next), 0);
+		assert.equal(encryptedValueCount(next), 1);
+		assert.equal(next.rows("secrets").length, 1);
+	});
+
+	it("uses the fixed vault regardless of workspace Thing switches and defaults", async (t) => {
+		const { things, secrets, thingSecrets, workspace, thing, vault } = await setup(t);
+		await things.setDefaults({ workspace, showsThings: false }, context);
+		await things.setSwitch({ workspace, item: { kind: "thing", thing: vault }, shown: false }, context);
+		const { token } = await secrets.put({ thing, value: FIRST }, context);
+		const binding = (await thingSecrets.secrets.one.page({ tokenHash: hashToken(token), thing }, 1, context))
+			.items[0];
+		assert.equal(binding?.vault, vault);
+	});
+
 	it("round trips bytes, revisions and removal without exposing another Thing's token", async (t) => {
 		const { running, probe, things, secrets, thingSecrets, values, workspace, thing, vault } = await setup(t);
 		const other = await things.make({ kind: Board.name, workspace, name: "Other", input: {}, by: BY }, context);
-		const { token, revision: initialRevision } = await secrets.put({ thing, workspace, value: FIRST }, context);
+		const { token, revision: initialRevision } = await secrets.put({ thing, value: FIRST }, context);
 		const tokenHash = hashToken(token);
 		const binding = (await thingSecrets.secrets.one.page({ tokenHash, thing }, 1, context)).items[0]!;
 		// Things retains lifecycle authority and routing metadata, never the plaintext or opaque token.
-		assert.ok(binding.vault === vault, "selected the wrong vault");
-		assert.ok(binding.vaultKind === TestVault.name, "recorded the wrong vault kind");
+		assert.ok(binding.vault === vault, "recorded the wrong fixed vault");
 		assert.equal(encryptedValueCount(running), 1);
 
 		const beforeDenied = probe.calls.length;
@@ -486,7 +640,7 @@ describe("Secrets operations", () => {
 
 		const oversized = new Uint8Array(MAX_SECRET_VALUE_BYTES + 1);
 		try {
-			await assert.rejects(secrets.put({ thing, workspace, value: oversized }, context));
+			await assert.rejects(secrets.put({ thing, value: oversized }, context));
 			await assert.rejects(secrets.replace({ thing, token, value: oversized }, context));
 			assert.equal(probe.calls.length, beforeStale, "oversized value requested a key");
 		} finally {
@@ -530,10 +684,52 @@ describe("Secrets operations", () => {
 		assert.ok(probe.issued.every(cleared), "a key copy was retained");
 	});
 
+	it("rejects malformed persisted key references and revisions before custody", async (t) => {
+		const { running, probe, secrets, thingSecrets, values, thing } = await setup(t);
+		const { token } = await secrets.put({ thing, value: FIRST }, context);
+		const binding = (await thingSecrets.secrets.one.page({ tokenHash: hashToken(token), thing }, 1, context))
+			.items[0]!;
+		const association = {
+			reference: binding.reference,
+			tokenHash: binding.tokenHash,
+			thing: binding.thing,
+			vault: binding.vault,
+		};
+		const stored = await values.read(association, context);
+		assert.ok(stored !== null);
+		const database = new DatabaseSync(running.path);
+		try {
+			for (const [field, original] of [
+				["keyReference", stored.keyReference],
+				["revision", stored.revision],
+			] as const) {
+				for (const invalid of ["", "x".repeat(201)]) {
+					database
+						.prepare(
+							`UPDATE "secrets.encrypted-value-store:secrets.encrypted-values" SET "${field}" = ? WHERE reference = ?`,
+						)
+						.run(invalid, binding.reference);
+					const before = probe.calls.length;
+					await refused(secrets.get({ thing, token }, context), "access_denied");
+					await refused(secrets.replace({ thing, token, value: SECOND }, context), "access_denied");
+					assert.equal(probe.calls.length, before, "malformed persisted metadata requested a key");
+				}
+				database
+					.prepare(
+						`UPDATE "secrets.encrypted-value-store:secrets.encrypted-values" SET "${field}" = ? WHERE reference = ?`,
+					)
+					.run(original, binding.reference);
+			}
+		} finally {
+			database.close();
+		}
+		await readValue(secrets, thing, token, FIRST);
+	});
+
 	for (const winner of ["conditional", "unconditional"] as const) {
 		it(`keeps the ${winner} winner when an older conditional replacement finishes later`, async (t) => {
-			const { probe, secrets, workspace, thing } = await setup(t);
-			const { token } = await secrets.put({ thing, workspace, value: FIRST }, context);
+			const { probe, secrets, thing } = await setup(t);
+			const { token } = await secrets.put({ thing, value: FIRST }, context);
 			const revision = await readValue(secrets, thing, token, FIRST);
 			const pause = probe.pauseNextActive();
 			const stale = secrets.replace({ thing, token, value: FIRST, expectedRevision: revision }, context);
@@ -558,65 +754,37 @@ describe("Secrets operations", () => {
 		});
 	}
 
-	it("retries a changed selection with fresh identifiers and removes the provisional encrypted value", async (t) => {
-		const { running, probe, secrets, thingSecrets, workspace, thing, vault, makeVault } = await setup(t, "parent");
-		const pause = probe.pauseNextActive();
-		const putting = secrets.put({ thing, workspace, value: FIRST }, context);
-		try {
-			await pause.started;
-			const nearer = await makeVault(workspace);
-			pause.release();
-			const { token } = await putting;
-			const binding = (await thingSecrets.secrets.one.page({ tokenHash: hashToken(token), thing }, 1, context))
-				.items[0]!;
-			assert.ok(binding.vault === nearer, "retry kept the stale vault");
-			assert.ok(
-				isDeepStrictEqual(
-					probe.calls.filter(([operation]) => operation === "active").map(([, selected]) => selected),
-					[vault, nearer],
-				),
-				"retry did not use the old then new nearest vault",
-			);
-			assert.equal(encryptedValueCount(running), 1);
-			await readValue(secrets, thing, token, FIRST);
-		} finally {
-			pause.release();
-			await Promise.allSettled([putting]);
-		}
-		assert.ok(probe.issued.every(cleared), "a key copy was retained");
-	});
-
 	it("preserves the encrypted value when cancellation hides a committed Things row", async (t) => {
-		const { running, probe, secrets, thingSecrets, workspace, thing } = await setup(t);
+		const { running, probe, secrets, thingSecrets, thing } = await setup(t);
 		const cancel = new AbortController();
 		const aborted = new Error("caller cancelled delivery");
-		const add = ThingSecretWrites.prototype.add;
+		const commit = SecretRecordWrites.prototype.commit;
 		t.mock.method(
-			ThingSecretWrites.prototype,
-			"add",
-			function (this: ThingSecretWrites, ...args: Parameters<typeof add>) {
-				assert.equal(encryptedValueCount(running), 1, "Things add started before the encrypted value committed");
-				assert.equal(running.rows("secrets").length, 0, "a Things row existed before the final add");
+			SecretRecordWrites.prototype,
+			"commit",
+			function (this: SecretRecordWrites, ...args: Parameters<typeof commit>) {
+				assert.equal(encryptedValueCount(running), 1, "Things commit started before the encrypted value committed");
+				assert.equal(running.rows("secrets").length, 0, "a Things row existed before the final commit");
 				args[0].check(() => cancel.abort(aborted));
-				return add.apply(this, args);
+				return commit.apply(this, args);
 			},
 		);
 		let checked!: (bound: boolean) => void;
 		const checkedBound = new Promise<boolean>((resolve) => {
 			checked = resolve;
 		});
-		const isBound = ThingSecretWrites.prototype.isBound;
+		const isBound = SecretRecordWrites.prototype.isBound;
 		t.mock.method(
-			ThingSecretWrites.prototype,
+			SecretRecordWrites.prototype,
 			"isBound",
-			async function (this: ThingSecretWrites, ...args: Parameters<typeof isBound>) {
+			async function (this: SecretRecordWrites, ...args: Parameters<typeof isBound>) {
 				const bound = await isBound.apply(this, args);
 				checked(bound);
 				return bound;
 			},
 		);
 		await assert.rejects(
-			secrets.put({ thing, workspace, value: FIRST }, withAbortSignal(cancel.signal, context)),
+			secrets.put({ thing, value: FIRST }, withAbortSignal(cancel.signal, context)),
 			(error: unknown) => error === aborted,
 		);
 		assert.equal(await checkedBound, true);
@@ -625,44 +793,66 @@ describe("Secrets operations", () => {
 		assert.ok(probe.issued.every(cleared), "a key copy was retained");
 	});
 
-	it("does not fall back when the recorded vault key or backend is unavailable, but still removes locally", async (t) => {
-		const { running, probe, secrets, thingSecrets, workspace, thing } = await setup(t);
-		const { token } = await secrets.put({ thing, workspace, value: FIRST }, context);
+	it("does not fall back when the recorded vault key is unavailable, but still removes locally", async (t) => {
+		const { running, probe, secrets, thingSecrets, thing } = await setup(t);
+		const { token } = await secrets.put({ thing, value: FIRST }, context);
 		const tokenHash = hashToken(token);
 		probe.forget("key-1");
 		await refused(secrets.get({ thing, token }, context), "key_missing");
-		await running.reload(probe.plugin.name, context, probe.kindOnly);
-		await refused(secrets.get({ thing, token }, context), "vault_failed");
 		await secrets.remove({ thing, token }, context);
 		assert.equal((await thingSecrets.secrets.one.page({ tokenHash, thing }, 1, context)).items.length, 0);
 		assert.equal(encryptedValueCount(running), 0);
 	});
 
 	it("clears invalid key copies, sanitizes custodian diagnostics and commits no rows", async (t) => {
-		const { running, probe, secrets, thingSecrets, workspace, thing } = await setup(t);
+		const { running, probe, secrets, thingSecrets, thing } = await setup(t);
 		probe.shortActiveKey();
-		await refused(secrets.put({ thing, workspace, value: FIRST }, context), "vault_failed");
+		await refused(secrets.put({ thing, value: FIRST }, context), "vault_failed");
 		assert.equal((await thingSecrets.secrets.ofThing.page({ thing }, 1, context)).items.length, 0);
 		assert.equal(encryptedValueCount(running), 0);
 		assert.ok(probe.issued.every(cleared), "an invalid key copy was retained");
 
 		probe.restoreActiveKey();
-		probe.invalidActiveReference();
-		await refused(secrets.put({ thing, workspace, value: FIRST }, context), "vault_failed");
-		assert.ok(probe.issued.every(cleared), "a key with an invalid reference was retained");
-
-		probe.restoreActiveKey();
 		probe.failActiveKey(new Error("untrusted custodian diagnostic"));
-		await refused(secrets.put({ thing, workspace, value: FIRST }, context), "vault_failed");
+		await refused(secrets.put({ thing, value: FIRST }, context), "vault_failed");
 		assert.equal((await thingSecrets.secrets.ofThing.page({ thing }, 1, context)).items.length, 0);
 		assert.equal(encryptedValueCount(running), 0);
 	});
 
-	it("cleans every page of a deleted Thing without ciphertext, retained keys or a live vault backend", async (t) => {
+	it("lets owner retirement win over an in-flight secret reservation", async (t) => {
+		const { running, probe, things, secrets, thingSecrets, workspace, thing } = await setup(t);
+		HOOKS.length = 0;
+		const pause = probe.pauseNextActive();
+		const putting = secrets.put({ thing, value: FIRST }, context);
+		try {
+			await pause.started;
+			assert.equal(pendingSecretCount(running), 1);
+			assert.equal(encryptedValueCount(running), 0);
+
+			await things.unlink({ workspace, thing }, context);
+			await eventually(
+				() => running.runs("things.retire"),
+				(count) => count === 0,
+			);
+			assert.equal(HOOKS.filter((hook) => hook === `deleted ${thing}`).length, 1);
+			assert.equal((await things.things.one.page({ thing }, 1, context)).items.length, 0);
+
+			pause.release();
+			await assert.rejects(putting);
+			assert.equal(pendingSecretCount(running), 0);
+			assert.equal(encryptedValueCount(running), 0);
+			assert.equal((await thingSecrets.secrets.ofThing.page({ thing }, 1, context)).items.length, 0);
+		} finally {
+			pause.release();
+			await Promise.allSettled([putting]);
+		}
+	});
+
+	it("cleans every page of a deleted Thing without ciphertext or retained keys", async (t) => {
 		const { running, probe, things, secrets, thingSecrets, values, workspace, thing, vault } = await setup(t);
 		HOOKS.length = 0;
-		const { token: missingToken } = await secrets.put({ thing, workspace, value: FIRST }, context);
-		for (let i = 0; i < 50; i++) await secrets.put({ thing, workspace, value: SECOND }, context);
+		const { token: missingToken } = await secrets.put({ thing, value: FIRST }, context);
+		for (let i = 0; i < 50; i++) await secrets.put({ thing, value: SECOND }, context);
 		const binding = (await thingSecrets.secrets.one.page({ tokenHash: hashToken(missingToken), thing }, 1, context))
 			.items[0]!;
 		const row = await values.read(
@@ -672,7 +862,6 @@ describe("Secrets operations", () => {
 		assert.ok(row !== null);
 		await values.discard({ reference: row.reference, revision: row.revision }, context);
 		probe.forget("key-1");
-		await running.reload(probe.plugin.name, context, probe.kindOnly);
 		const calls = probe.calls.length;
 
 		await things.unlink({ workspace, thing }, context);
@@ -689,19 +878,19 @@ describe("Secrets operations", () => {
 		assert.ok(probe.issued.every(cleared), "a key copy was retained");
 	});
 
-	it("retries failed secret cleanup without rerunning the kind's deleted hook", async (t) => {
+	it("retries the owner's retirement when secret retirement fails", async (t) => {
 		t.mock.method(console, "error", () => {});
 		const { running, things, secrets, thingSecrets, workspace, thing } = await setup(t);
 		HOOKS.length = 0;
-		await secrets.put({ thing, workspace, value: FIRST }, context);
-		const remove = ThingSecretWrites.prototype.remove;
+		await secrets.put({ thing, value: FIRST }, context);
+		const remove = SecretRecordWrites.prototype.remove;
 		let removals = 0;
 		t.mock.method(
-			ThingSecretWrites.prototype,
+			SecretRecordWrites.prototype,
 			"remove",
-			async function (this: ThingSecretWrites, ...args: Parameters<typeof remove>) {
+			async function (this: SecretRecordWrites, ...args: Parameters<typeof remove>) {
 				removals++;
-				if (removals === 1) throw new Error("retry secret cleanup");
+				if (removals === 1) throw new Error("retry secret retirement");
 				return remove.apply(this, args);
 			},
 		);
@@ -712,7 +901,7 @@ describe("Secrets operations", () => {
 			(count) => count === 0,
 		);
 
-		assert.equal(HOOKS.filter((hook) => hook === `deleted ${thing}`).length, 1);
+		assert.equal(HOOKS.filter((hook) => hook === `deleted ${thing}`).length, 2);
 		assert.equal(removals, 2);
 		assert.equal((await thingSecrets.secrets.ofThing.page({ thing }, 1, context)).items.length, 0);
 		assert.equal(encryptedValueCount(running), 0);
@@ -720,9 +909,9 @@ describe("Secrets operations", () => {
 
 	it("waits for Secrets without rerunning the deleted hook and resumes when Secrets returns", async (t) => {
 		t.mock.method(console, "error", () => {});
-		const { running, probe, things, secrets, thingSecrets, workspace, thing, vault } = await setup(t);
+		const { running, probe, things, secrets, workspace, thing, vault } = await setup(t);
 		HOOKS.length = 0;
-		await secrets.put({ thing, workspace, value: FIRST }, context);
+		await secrets.put({ thing, value: FIRST }, context);
 		const calls = probe.calls.length;
 		await running.reload(
 			SECRETS.name,
@@ -734,13 +923,13 @@ describe("Secrets operations", () => {
 		await eventually(
 			async () => ({
 				deleted: HOOKS.filter((hook) => hook === `deleted ${thing}`).length,
-				rows: (await thingSecrets.secrets.ofThing.page({ thing }, 1, context)).items.length,
+				rows: (await things.secrets.ofThing.page({ thing }, 1, context)).items.length,
 			}),
 			(state) => state.deleted === 1 && state.rows === 1,
 		);
 		await running.reload(SECRETS.name, context, secretsServer);
 		await eventually(
-			() => thingSecrets.secrets.ofThing.page({ thing }, 1, context),
+			() => things.secrets.ofThing.page({ thing }, 1, context),
 			(page) => page.items.length === 0,
 		);
 
@@ -751,9 +940,9 @@ describe("Secrets operations", () => {
 	});
 
 	it("leaves retirement pending without Secrets and resumes cleanup after restart", async (t) => {
-		const { running, reopen, probe, things, secrets, thingSecrets, workspace, thing, vault } = await setup(t);
+		const { running, reopen, probe, things, secrets, workspace, thing, vault } = await setup(t);
 		HOOKS.length = 0;
-		await secrets.put({ thing, workspace, value: FIRST }, context);
+		await secrets.put({ thing, value: FIRST }, context);
 		const calls = probe.calls.length;
 		await running.reload(
 			SECRETS.name,
@@ -765,7 +954,7 @@ describe("Secrets operations", () => {
 		await eventually(
 			async () => ({
 				deleted: HOOKS.includes(`deleted ${thing}`),
-				rows: (await thingSecrets.secrets.ofThing.page({ thing }, 1, context)).items.length,
+				rows: (await things.secrets.ofThing.page({ thing }, 1, context)).items.length,
 				runs: running.runs("things.retire"),
 			}),
 			(state) => state.deleted && state.rows === 1 && state.runs > 0,

@@ -169,7 +169,7 @@ export async function pageWorld(
 	const page = await openPage(
 		{
 			plugins: options.plugins ?? PROBE,
-			leaveOut: ["chrome"],
+			leaveOut: ["chrome", "home"],
 			viewport: options.viewport ?? DESKTOP,
 			colorScheme: options.colorScheme,
 			as: (server, ctx) =>
@@ -235,10 +235,10 @@ async function personAs(
 		case "guest": {
 			const owner = (await store.machineOwner({}, ctx)).person;
 			const link = await store.createInvite(
-				{ workspace: team, name, role: "guest", by: { kind: "person", person: owner } },
+				{ workspace: team, role: "guest", by: { kind: "person", person: owner } },
 				ctx,
 			);
-			const redeemed = await store.redeemInvite({ link }, ctx);
+			const redeemed = await store.redeemInvite({ link, name }, ctx);
 			if (redeemed.kind !== "made") throw new Error(`a guest invite redeemed as ${redeemed.kind}`);
 			return redeemed.person;
 		}
@@ -257,13 +257,14 @@ export async function recordFrames(page: Paged): Promise<void> {
 }
 
 /**
- * One frame the page's links sent: a hold (its id, contract and params), a release (its hold's id), a call (its id), or
- * another kind.
+ * One frame the page's links sent: a hold (its id, contract and params), a release (its hold's id), a call (its id), a
+ * follow (its hold's id), or another kind.
  */
 export type SentFrame =
 	| { readonly kind: "hold"; readonly id: number; readonly contract: string; readonly params: string }
 	| { readonly kind: "release"; readonly id: number }
 	| { readonly kind: "call"; readonly id: number }
+	| { readonly kind: "follow"; readonly id: number }
 	| { readonly kind: "other" };
 
 /** The frames `page` sent since `recordFrames` (those the gate let go), in order. */
@@ -330,26 +331,29 @@ window.releaseGate = (count) => {
 
 /**
  * Chord's binary link codec (`packages/chord/src/link/binary.ts`), as far as counting needs it: a frame's first byte
- * is its kind (its index in `KINDS`: hold 1, release 2, call 3) with flags in its three high bits (an origin, a trace,
- * old work), and the next field of a hold, a release and a call is an id (the hold's; the call's), an unsigned LEB128
- * varint. A hold goes on with its contract's name (a length-prefixed string), its version (a varint), its fingerprint
- * (`FINGERPRINT` bytes) and its params (a part: its length doubled, plus one when deflated, then its text).
+ * is its kind (its index in `KINDS`: hold 1, release 2, call 3, follow 19) with flags in its three high bits (an
+ * origin, a trace, old work), and the next field of a hold, a release, a call and a follow is an id (the hold's; the
+ * call's), an unsigned LEB128 varint. A hold goes on with its contract's name (a length-prefixed string), its version
+ * (a varint), its fingerprint (`FINGERPRINT` bytes) and its params (a part: its length doubled, plus one when
+ * deflated, then its text).
  */
 const KIND_BITS = 0x1f;
 const HOLD = 1;
 const RELEASE = 2;
 const CALL = 3;
+const FOLLOW = 19;
 const FINGERPRINT = 8;
 
 /**
- * One frame read: a release's and a call's id; a hold's id, its contract's name and its params as JSON, read field by
- * field (any byte of an id, a version or a fingerprint may look like text).
+ * One frame read: a release's, a call's and a follow's id; a hold's id, its contract's name and its params as JSON,
+ * read field by field (any byte of an id, a version or a fingerprint may look like text).
  */
 function frameOf(bytes: Uint8Array): SentFrame {
 	const kind = (bytes[0] ?? 0) & KIND_BITS;
 	const [id, afterId] = varint(bytes, 1);
 	if (kind === RELEASE) return { kind: "release", id };
 	if (kind === CALL) return { kind: "call", id };
+	if (kind === FOLLOW) return { kind: "follow", id };
 	if (kind !== HOLD) return { kind: "other" };
 	const [nameLength, nameAt] = varint(bytes, afterId);
 	const [, afterVersion] = varint(bytes, nameAt + nameLength);
@@ -388,7 +392,7 @@ export const LOOKS: readonly Look[] = [
 ];
 
 /**
- * The test matrix of a component (testing.md, "Every case"): `check` on a world of its own for each role (owner,
+ * The test matrix of a component (testing.md, "UI tests"): `check` on a world of its own for each role (owner,
  * member, guest) at each width, light and dark, one `it` each; every case ends with a screenshot (`SHOTS`) and with
  * nothing logged as an error by the page or reported by the server.
  */

@@ -72,7 +72,8 @@ export const page = defineMessages("things-page", {
 		cellEmpty: (tick: string) => `${tick}: not given`,
 		cellLocked: (tick: string) => `${tick}: an owner's, can't be taken away`,
 		inviteTitle: (name: string) => `Invite to ${name}`,
-		inviteName: "Their name",
+		inviteNote: "Note (optional)",
+		inviteNoteHint: "Only for you, such as “for Leo”. They choose their own name when they join.",
 		member: "Member",
 		guest: "Guest",
 		usesOne: "One use",
@@ -83,6 +84,14 @@ export const page = defineMessages("things-page", {
 		noGroup: "No group",
 		makeLink: "Make the link",
 		inviteLink: "The invite link",
+		inviteLinkFor: (note: string) => `The invite link (${note})`,
+		guestsOutNotice:
+			"Guests were taken out of here, so a guest link can't work. Putting Guests back restores access through the group for its current members.",
+		putGuestsBack: "Put Guests back and make the link",
+		guestsRow: "Everyone who joined by a guest link",
+		takeOutGuestsTitle: "Take out the Guests group?",
+		takeOutGuests: (count: number) =>
+			`${count === 0 ? "It has no members." : count === 1 ? "It has 1 member." : `It has ${count} members.`} Anyone here only through it loses access, and guest links stop working until Guests is put back.`,
 		copy: "Copy",
 		// The person and group pages (target §10) and `/me`'s details.
 		personView: "Person",
@@ -107,5 +116,26 @@ export const page = defineMessages("things-page", {
 		addedByHand: "Added by hand",
 		throughShare: "Through a share",
 		fromSource: (name: string) => `From ${name}`,
+		moveTitle: (name: string) => `Move ${name}`,
+		moveTo: "Where it goes",
+		moveHere: "Move here",
+		moveInto: (name: string) => `Into ${name}`,
+		moveUp: "Up",
+		moveConfirm: "Move",
+		moveNothingLost: "What comes here from above and who is here stay as they are.",
+		moveLostThings: (names: string) => `Stops coming here: ${names}`,
+		moveUnseenThings: (count: number) =>
+			count === 1 ? "1 more thing you can't see" : `${count} more things you can't see`,
+		moveLostPeople: (names: string) => `No longer here: ${names}`,
+		moveUnseenPeople: (count: number) => (count === 1 ? "1 more person" : `${count} more people`),
+		moveGroupUses: (count: number) =>
+			count === 1
+				? "1 use of a group that can't be used there is removed"
+				: `${count} uses of groups that can't be used there are removed`,
+		moveChoices: (count: number, what: string, thing: string) => `${what}: ${count} here use ${thing}`,
+		moveUnseenThing: "a thing you can't see",
+		moveArchivedLeftOut: "Archived sessions below aren't counted.",
+		movedTo: (name: string, to: string) => `${name} moved to ${to}`,
+		moveUndo: "Undo",
 	},
 });

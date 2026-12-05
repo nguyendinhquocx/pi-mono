@@ -2,12 +2,12 @@
 // admitted by the caller's answer on the workspace's own thing (item 88: its own grants, written at itself, count there
 // only): anyone present is let in with zero workspace ticks (and the internal `present`) and sees its info, what they
 // may make there and the workspaces right below (`children`, a whole list followed only while watched); one on a path
-// to where they are present, not present here, is let in inert (no tick: `info` without facts, `children` toward
-// their presence, nothing else; target §8, "Inert ancestors"), anyone else denied (no existence oracle); each
-// workspace tick they hold grants its members (Link: `linkThing`, `unlinkThing`, `moveThing`, `archiveWorkspace`,
-// `removeWorkspace`; Hide: `hideThing`, `setShowsThings`; Rename: `renameThing`, `setView`, `renameWorkspace`,
-// `setWorkspaceView`; Manage people: `putIn`, `takeOut`, `hideParty`, `setShowsPeople`, `makeGroup`, `invite`; Manage
-// ticks: `setTick`, one cell's manual row), and the internal tick `make` (`makeThing`) is granted while `makes` offers
+// to where they are present, not present here, is let in inert (no tick: `info` without facts, `children` toward their
+// presence, nothing else; target §8, "Inert ancestors"), anyone else denied (no existence oracle); each workspace tick
+// they hold grants its members (Link: `linkThing`, `unlinkThing`, `moveThing`, `archiveWorkspace`, `removeWorkspace`;
+// Hide: `hideThing`, `setShowsThings`; Rename: `renameThing`, `setView`, `renameWorkspace`, `setWorkspaceView`; Manage
+// people: `putIn`, `takeOut`, `hideParty`, `setShowsPeople`, `makeGroup`, `invite`, `putGuestsBack`; Manage ticks:
+// `setTick`, one cell's manual row), and the internal tick `make` (`makeThing`) is granted while `makes` offers
 // anything (decision 173). Every change is one write of the things store; a person's or an agent's is by hand (source
 // `manual`, no one's to take back), the server's the things plugin's; a make keeps who did it (the person, the agent or
 // the plugin) as history. What the design checks at the commit (a make's pair, a move's two ends, an archive's Link) is
@@ -37,7 +37,6 @@ import { callerKey } from "@earendil-works/p4/v1/server";
 import { DENIED } from "./admission.ts";
 import type { WorkspaceLine } from "./caches.ts";
 import { actorOfPrincipal, callerOfKey, callerOfPrincipal, sourceOfPrincipal } from "./callers.ts";
-import { notWorkspaceBelow } from "./checks.ts";
 import { AccessHandles, attachToWorld, Gives, INVITE_PATH, OnPath, ThingsStore } from "./contract.server.ts";
 import { LineInfo } from "./line-infos.ts";
 import type { Makes } from "./makes.ts";
@@ -115,11 +114,14 @@ export function serveWorkspace(host: FacetHost<P4Principal>): void {
 				archiveWorkspace: ({ workspace: below, archived }, ctx) =>
 					store.setArchived({ parent: workspace, thing: below, archived, caller }, ctx),
 				removeWorkspace: async ({ workspace: below }, ctx) => {
-					// Archived or not: its line on disk names this workspace its parent.
-					if (!(await isChild(store, workspace, below, ctx))) throw notWorkspaceBelow(below, workspace);
-					await store.removeWorkspace({ workspace: below }, ctx);
+					// Archived or not: its line on disk names this workspace its parent, checked at the write's turn.
+					await store.removeWorkspace({ parent: workspace, workspace: below }, ctx);
 					return null;
 				},
+				moveWorkspace: ({ workspace: below, to }, ctx) =>
+					store.moveWorkspace({ parent: workspace, workspace: below, to, caller }, ctx),
+				moveReport: ({ workspace: below, to }, ctx) =>
+					store.moveReport({ parent: workspace, workspace: below, to, caller }, ctx),
 				hideThing: async ({ thing, shown }, ctx) => {
 					if (await isLinked(store, workspace, thing, ctx)) {
 						throw invalid("args", `things: ${thing} is linked in ${workspace}, not from above`, {
@@ -147,11 +149,11 @@ export function serveWorkspace(host: FacetHost<P4Principal>): void {
 					store.setSwitch({ workspace, item: { kind: "party", party }, shown }, ctx),
 				setShowsPeople: ({ shown }, ctx) => store.setDefaults({ workspace, showsPeople: shown }, ctx),
 				makeGroup: ({ name }, ctx) => store.makeWorkspaceGroup({ workspace, name, source }, ctx),
-				invite: async ({ name, role, uses, expires, group }, ctx) => {
+				invite: async ({ note, role, uses, expires, group }, ctx) => {
 					const link = await store.createInvite(
 						{
 							workspace,
-							name,
+							...(note === undefined ? {} : { note }),
 							role,
 							...(uses === undefined ? {} : { uses }),
 							...(expires === undefined ? {} : { expires }),
@@ -163,6 +165,7 @@ export function serveWorkspace(host: FacetHost<P4Principal>): void {
 					);
 					return { url: `${INVITE_PATH}#${link}` };
 				},
+				putGuestsBack: (_args, ctx) => store.putGuestsBack({ workspace, source }, ctx),
 				setTick: ({ thing, party, tick, value }, ctx) =>
 					store.setTick(
 						{ workspace, thing, party, tick, ...(value === "none" ? {} : { gives: value === "given" }), caller },
@@ -301,16 +304,6 @@ async function isLinked(
 	ctx: Ctx<P4Principal>,
 ): Promise<boolean> {
 	return (await store.links.one.page({ workspace, thing }, 1, ctx)).items.length > 0;
-}
-
-/** Whether `thing` is a workspace right below `workspace`. */
-async function isChild(
-	store: Reference<typeof ThingsStore>,
-	workspace: string,
-	thing: string,
-	ctx: Ctx<P4Principal>,
-): Promise<boolean> {
-	return (await store.workspaces.one.page({ workspace: thing }, 1, ctx)).items[0]?.parent === workspace;
 }
 
 /** The refusal of a thing that is not linked in `workspace`. */

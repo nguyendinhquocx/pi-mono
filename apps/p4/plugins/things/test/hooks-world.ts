@@ -7,7 +7,7 @@
 // one naming a text until the test lets them go (`gate`, `release`): a hold so held stays loading on the page for as
 // long as the test needs, with no timing of its own. With `scheduleLongTimers` the page's long
 // timers (10 s and more: a lingering reference's release) wait for the test to fire them. The hooks are logic, so the
-// world runs at one look (DESKTOP, light) unless a case names another (testing.md, "Every case").
+// world runs at one look (DESKTOP, light) unless a case names another (testing.md, "UI tests").
 
 import assert from "node:assert/strict";
 import { type Context, BACKGROUND_CONTEXT as context, type Reference, type Source } from "@earendil-works/p4/v1";
@@ -122,7 +122,7 @@ export async function hooksWorld(
 	const page = await openPage(
 		{
 			plugins: ["test/plugins/hooks-probe", ...(options.plugins ?? [])],
-			leaveOut: ["chrome", ...(options.leaveOut ?? [])],
+			leaveOut: ["chrome", "home", ...(options.leaveOut ?? [])],
 			viewport: options.viewport ?? DESKTOP,
 			colorScheme: options.colorScheme,
 			as: (server, ctx) =>
@@ -208,10 +208,11 @@ export async function hooksWorld(
 }
 
 /**
- * What the page runs before its own scripts with `scheduleLongTimers`: `setTimeout` of 10 s and more keeps the timer in
- * `window.longTimers` (cleared by `clearTimeout`, run by `fireLongTimer(id)`), shorter ones run as ever.
+ * What the page runs before its own scripts with `scheduleLongTimers` (or a page test's own
+ * `Page.addScriptToEvaluateOnNewDocument`): `setTimeout` of 10 s and more keeps the timer in `window.longTimers`
+ * (cleared by `clearTimeout`, run by `fireLongTimer(id)`), shorter ones run as ever.
  */
-const LONG_TIMERS = `window.longTimers = [];
+export const LONG_TIMERS = `window.longTimers = [];
 const realSet = window.setTimeout.bind(window);
 const realClear = window.clearTimeout.bind(window);
 let nextTimer = 1e9;

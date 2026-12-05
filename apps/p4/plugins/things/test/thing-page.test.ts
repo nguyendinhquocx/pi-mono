@@ -25,6 +25,7 @@ import {
 	type FacetSelf,
 	type Host,
 	type HostError,
+	NotesKind,
 	obj,
 	type P4Principal,
 	type PluginFacet,
@@ -47,6 +48,8 @@ import {
 	ThingPages,
 	type ThingViewProps,
 	thingPage,
+	useThing,
+	useWorkspace,
 	WorkspacePages,
 	workspacePage,
 } from "../thing-page.ts";
@@ -262,6 +265,26 @@ describe("a kind's declared views (typed parts)", () => {
 			thingPage(self, Board, { ...parts([]), views: [board, full] });
 		};
 	});
+
+	it("a view's `follow` and `useThing`'s and `useWorkspace`'s take only the kind's followed members, or all", () => {
+		// Type tests: never run, only checked.
+		const _typed = (self: FacetSelf) => {
+			const parts = { title: title("notes"), Icon: View };
+			const notes = { view: "notes.notes" as const, title: title("notes"), area: "main" as const, View };
+			thingPage(self, NotesKind, { ...parts, views: [{ ...notes, follow: ["list"] }] });
+			thingPage(self, NotesKind, { ...parts, views: [{ ...notes, follow: "all" }] });
+			// @ts-expect-error `order` is a plain member: it always comes
+			thingPage(self, NotesKind, { ...parts, views: [{ ...notes, follow: ["order"] }] });
+			// @ts-expect-error no such member
+			thingPage(self, NotesKind, { ...parts, views: [{ ...notes, follow: ["lists"] }] });
+			useThing(NotesKind, "w", "t", { follow: ["list"] });
+			// @ts-expect-error a plain member
+			useThing(NotesKind, "w", "t", { follow: ["order"] });
+			useWorkspace("w", { follow: ["children"] });
+			// @ts-expect-error a plain member
+			useWorkspace("w", { follow: ["info"] });
+		};
+	});
 });
 
 describe("a workspace kind's declared views", () => {
@@ -269,11 +292,11 @@ describe("a workspace kind's declared views", () => {
 		leaf: false,
 		makers: "people",
 		input: obj({}),
-		views: ["test.own", "things.admin"],
+		views: ["test.own", "test.named"],
 	});
 	const Plain = defineWorkspace("test.plain", { leaf: false, makers: "people", input: obj({}) });
 	const own = { view: "test.own", title: title("own"), View } as const;
-	const admin = { view: "things.admin" } as const;
+	const admin = { view: "test.named" } as const;
 
 	it("workspacePage registers exactly the declared ids in their order, a named view counting: the load refuses others", async () => {
 		for (const [Kind, views] of [
@@ -289,7 +312,7 @@ describe("a workspace kind's declared views", () => {
 			const tried = createHost<P4Principal>({ readyTimeout: 2000, onError: () => {} });
 			try {
 				const loaded = await tried.load([{ name: "test-views", facet }], context);
-				const declared = Kind === Declaring ? "test\\.own, things\\.admin" : "";
+				const declared = Kind === Declaring ? "test\\.own, test\\.named" : "";
 				assert.match(
 					String(loaded.failed[0]?.error),
 					new RegExp(
@@ -308,7 +331,7 @@ describe("a workspace kind's declared views", () => {
 		const entry = (await page.registry(WorkspacePages, context)).value.get(Declaring.name)?.value;
 		assert.deepEqual(
 			entry?.views.map((view) => (view.kind === "own" ? view.entry.view : `named ${view.view}`)),
-			["test.own", "named things.admin"],
+			["test.own", "named test.named"],
 		);
 		// Type tests: never run, only checked.
 		const _typed = (self: FacetSelf) => {

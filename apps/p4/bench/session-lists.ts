@@ -1,4 +1,4 @@
-// Sessions in lists (ERNDL-1276; target §20, performance.md "A kind's numbers"): on the sessions server's test host
+// Sessions in lists (ERNDL-1276; target §20, performance.md): on the sessions server's test host
 // with a sidebar plugin's Selections (`plugins/sessions/test/lists-plugin.ts`), a team of 50 persons in Team, a project
 // of 500 sessions (100 in a quick run), each answered once, and 9 more projects of 20 sessions never answered; the
 // measuring person has read the project's first session up to its answer. Measured:
@@ -81,8 +81,13 @@ const passes: number[] = [];
 let unread = 0;
 await s.n.host.root(
 	async (ctx: Ctx<P4Principal>) => {
-		const active = await ctx.get(SelectionList, { view: "a", selection: ActiveSessions.name, scope: team });
-		const here = await ctx.get(SelectionList, { view: "b", selection: ProjectSessions.name, scope: project });
+		const active = await ctx.get(SelectionList, { view: "a", selection: ActiveSessions.name, scope: team, since: 0 });
+		const here = await ctx.get(SelectionList, {
+			view: "b",
+			selection: ProjectSessions.name,
+			scope: project,
+			since: 0,
+		});
 		const levelRef = await ctx.get(Workspace, { workspace: project });
 		for (const list of [active.list, here.list]) (await list.watch(ctx)).start(async () => {});
 		(await levelRef.children.watch(ctx)).start(async () => {});

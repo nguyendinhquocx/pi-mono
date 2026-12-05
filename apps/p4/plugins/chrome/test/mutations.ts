@@ -1,4 +1,4 @@
-// The mutation check (testing.md rule 9; `test/mutate.ts`) for the chrome's rules and the parts it brings with it (the
+// The mutation check (testing.md rule 12; `test/mutate.ts`) for the chrome's rules and the parts it brings with it (the
 // sign-in plugin's `MySignIns` and sign-out route, the page's holds, `signOut`, `testServer`'s `leaveOut`, the hosted
 // view's mark). Run by
 // hand (through `heavy.sh test`, the browser cases with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm test`:
@@ -60,18 +60,43 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${C}/test/page-sheets.test.ts`],
 	},
 	{
-		rule: "ERNDL-1409 Pi in the switcher: the places sheet lists Pi under Home",
+		rule: "ERNDL-1507 the places sheet lists Pi settings",
 		file: `${C}/page-sheets.tsx`,
-		find: '<Entry data={{ "data-switcher-pi": "" }} path={switcher.pi.path}>',
-		replace: '<Entry data={{ "data-switcher-pi-gone": "" }} path={switcher.pi.path}>',
+		find: 'data={{ "data-switcher-pi": "" }}',
+		replace: 'data={{ "data-switcher-pi-gone": "" }}',
 		tests: [`${C}/test/page-sheets.test.ts`],
 	},
 	{
-		rule: "ERNDL-1409 Pi in the switcher: Pi's entry opens Pi's own address, naming no app or view",
+		rule: "ERNDL-1507 Pi settings opens Pi's Settings face",
 		file: `${C}/switcher.ts`,
-		find: 'targetPath([info.id], { kind: "workspace", workspace: info.id })',
-		replace: 'targetPath([info.id], { kind: "workspace", workspace: info.id }, { kind: "settings" })',
+		find: 'targetPath([info.id], { kind: "workspace", workspace: info.id }, { kind: "settings" })',
+		replace: 'targetPath([info.id], { kind: "workspace", workspace: info.id })',
 		tests: [`${C}/test/workspace-switcher.test.ts`],
+		fails: "Pi's Settings face",
+	},
+	{
+		rule: "ERNDL-1507 the desktop switcher shows Pi settings at its bottom, beside Use as home for everyone",
+		file: `${C}/workspace-switcher.tsx`,
+		find: "{groups}\n\t\t\t\t\t\t{bottom}",
+		replace: "{bottom}\n\t\t\t\t\t\t{groups}",
+		tests: [`${C}/test/workspace-switcher.test.ts`],
+		fails: "home group pi set-home",
+	},
+	{
+		rule: "ERNDL-1507 the places sheet shows Pi settings below the apps",
+		file: `${C}/page-sheets.tsx`,
+		find: "{groups}\n\t\t\t\t{bottom}",
+		replace: "{bottom}\n\t\t\t\t{groups}",
+		tests: [`${C}/test/workspace-switcher.test.ts`],
+		fails: "home group pi set-home",
+	},
+	{
+		rule: "ERNDL-1507 keyboard focus stays on an entry the open menu regroups",
+		file: `${C}/workspace-switcher.tsx`,
+		find: "if (kept !== undefined) popup.current",
+		replace: "if (kept === null) popup.current",
+		tests: [`${C}/test/workspace-switcher.test.ts`],
+		fails: "focus kept on App",
 	},
 	{
 		rule: "the top bar's slot renders only into the open View sheet",
@@ -733,10 +758,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1409 the switcher lists the path's apps first",
 		file: `${C}/switcher.ts`,
-		find: "return [...onPath, ...globals, ...elsewhere];",
-		replace: "return [...globals, ...onPath, ...elsewhere];",
+		find: "return [...onPath, ...appsGroup, ...elsewhere];",
+		replace: "return [...appsGroup, ...onPath, ...elsewhere];",
 		tests: [`${C}/test/workspace-switcher.test.ts`],
-		fails: "test-app.global@ test-app.nested@",
 	},
 	{
 		rule: "ERNDL-1409 the switcher lists an inert root on the current path",
@@ -788,15 +812,46 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1409 the switcher groups each anchored app's roots under its title",
 		file: `${C}/workspace-switcher.tsx`,
-		find: 'group: (group) => (group.kind === "global" ? t("apps") : text(group.app.title)),',
+		find: 'group: (group) => (group.kind === "apps" ? t("apps") : text(group.app.title)),',
 		replace: 'group: () => t("apps"),',
 		tests: [`${C}/test/workspace-switcher.test.ts`],
 	},
 	{
 		rule: "ERNDL-1409 the switcher names an anchored app's root by its workspace",
 		file: `${C}/workspace-switcher.tsx`,
-		find: 'entry: (entry) => (entry.kind === "global" ? text(entry.app.title) : entry.root.name),',
-		replace: "entry: (entry) => text(entry.app.title),",
+		find: 'group.kind === "apps" || entry.kind === "global" ? text(entry.app.title) : entry.root.name,',
+		replace: "text(entry.app.title),",
+		tests: [`${C}/test/workspace-switcher.test.ts`],
+	},
+	{
+		rule: "ERNDL-1507 an entry under Apps is named by its app",
+		file: `${C}/workspace-switcher.tsx`,
+		find: 'group.kind === "apps" || entry.kind === "global" ? text(entry.app.title) : entry.root.name,',
+		replace: 'entry.kind === "global" ? text(entry.app.title) : entry.root.name,',
+		tests: [`${C}/test/workspace-switcher.test.ts`],
+		fails: "Apps:Launcher,App,Nested",
+	},
+	{
+		rule: "ERNDL-1507 an app reaching one place is one entry under Apps",
+		file: `${C}/switcher.ts`,
+		find: "if (entries.length === 1) (here.length > 0 ? oneHere : oneThere).push(entries[0]!);\n\t\telse ",
+		replace: "",
+		tests: [`${C}/test/workspace-switcher.test.ts`],
+		fails: "group:apps=Apps:App,Global,Launcher,Nested",
+	},
+	{
+		rule: "ERNDL-1507 an app reaching two or more places keeps a group of its own",
+		file: `${C}/switcher.ts`,
+		find: "if (entries.length === 1)",
+		replace: "if (entries.length >= 1)",
+		tests: [`${C}/test/workspace-switcher.test.ts`],
+		fails: "group:test-app.nested=Nested:Nested place,Second place",
+	},
+	{
+		rule: "ERNDL-1507 Apps lists the one-place apps on the path before the global apps",
+		file: `${C}/switcher.ts`,
+		find: "const inApps = [...oneHere, ...global, ...oneThere];",
+		replace: "const inApps = [...global, ...oneHere, ...oneThere];",
 		tests: [`${C}/test/workspace-switcher.test.ts`],
 	},
 	{
@@ -989,6 +1044,14 @@ const MUTATIONS: readonly Mutation[] = [
 			"\t\tcalc(var(--titlebar-area-y, 0px) + var(--titlebar-area-height, 0px))\n",
 		replace: "\t\tvar(--safe-area-inset-top, 0px)\n",
 		tests: [`${C}/test/page-sheets.test.ts`],
+	},
+	{
+		rule: "ERNDL-1524: /me's heading marks an owner",
+		file: `${C}/me-page.tsx`,
+		find: '{me?.kind === "person" && me.owner ? (',
+		replace: "{false ? (",
+		tests: [`${C}/test/me-page.test.ts`],
+		fails: "[data-me-owner]",
 	},
 ];
 

@@ -1,27 +1,30 @@
 // The list hooks (`lists-page.ts`) and the screen id (`useScreenId`), in a browser on the lists probe
 // (`test/plugins/lists-probe/`), over the real things store and its World: a whole list's shape (denied while not
 // admitted, ready with every row at once, a live change, denied after a revoke), one object for every screen asking it;
-// a workspace's hold with its `info` and `children`; a paged list's (`more` with `moreAfter`); the params each hook
-// sends (`of` a kind's name, `from`, `purpose`, the agents' `query`); `useLocate` denied and ready, live;
-// `useSelection` sending `since` again at each hold live anew; a page-wide paged list (`screen`) kept across
-// navigations with no new hold; the screen id the same on Back to an entry and apart across entries, the first entry's
-// its own, kept by a replace and a reload, so two cold pages of one person page their lists apart. Skipped without
-// `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// each list's hold names its list (the rows come with its first answer, no follow of its own); a workspace's hold with
+// its `info` and `children`; a paged list's (`more` with `moreAfter`); the params each hook sends (`of` a kind's name,
+// `from`, `purpose`, the agents' `query`); `useLocate` denied and ready, live; `useSelection` holding its `since` as a
+// param, its rows in the first answer; a page-wide paged list (`screen`) kept across navigations with no new hold; the
+// screen id the same on Back to an entry and apart across entries, the first entry's its own, kept by a replace and a
+// reload, so two cold pages of one person page their lists apart. Skipped without `P4_BROWSER_TESTS=1` and
+// `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	NotesKind,
-	type Party,
-	partyKey,
-	QUERY_MAX,
-	SIGN_IN_STORAGE,
-} from "@earendil-works/p4/v1";
-import { ServerRuntime, SignIns } from "@earendil-works/p4/v1/server";
+import { NotesKind, type Party, partyKey, QUERY_MAX, SIGN_IN_STORAGE } from "@earendil-works/p4/v1";
 import { BROWSER_SKIP, Browser, type OpenedPage } from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
-import { type PageWorld, pageWorld, recordFrames, sentFrames, sentHolds } from "./page-world.ts";
+import {
+	gatedFrames,
+	gateFrames,
+	heldFrames,
+	type PageWorld,
+	pageWorld,
+	recordFrames,
+	releaseFrames,
+	sentFrames,
+	sentHolds,
+} from "./page-world.ts";
 
 /** The probe and a second kind (cards) for `of`. */
 const PLUGINS = ["test/plugins/lists-probe", "test/plugins/chrome-kinds"];
@@ -128,6 +131,41 @@ describe("the list hooks", { skip: BROWSER_SKIP }, () => {
 		});
 	});
 
+	it("each list's hold names its list: the rows come with its first answer, no follow of its own", async () => {
+		await probing(async (w) => {
+			await w.thing("A note");
+			// The picker's people answer a Manage people holder.
+			await w.tick(w.team, "managePeople");
+			await recordFrames(w.page);
+			const cases = [
+				["things", "things.things-list"],
+				["managed", "things.managed-things-list"],
+				["linkable", "things.linkable-list"],
+				["people", "things.people-list"],
+				["picker", "things.picker-list"],
+				["archived", "things.archived-list"],
+			] as const;
+			for (const [probe, contract] of cases) {
+				await w.probe("other", { next: probe, purpose: "people" });
+				// Everything from the list's hold on is held back: nothing answers it, so a follow sent now is the
+				// hold's own.
+				await gateFrames(w.page, contract);
+				await w.page.browser.click("[data-go-next]");
+				await gatedFrames(w.page);
+				const held = await heldFrames(w.page);
+				const hold = held.find((frame) => frame.kind === "hold" && frame.contract === contract);
+				assert.ok(hold?.kind === "hold", probe);
+				await releaseFrames(w.page);
+				await shows(w.page, `a.kind === "ready"`);
+				// Its rows came with no `follow` sent for it: the hold named its list.
+				const follows = (await sentFrames(w.page)).filter(
+					(frame) => frame.kind === "follow" && frame.id === hold.id,
+				);
+				assert.deepEqual(follows, [], `${probe}: its list travelled in its hold`);
+			}
+		});
+	});
+
 	it("each other hook holds its own list object with its params; a workspace's hold its info and children", async () => {
 		await probing(async (w) => {
 			const { team } = w;
@@ -170,7 +208,7 @@ describe("the list hooks", { skip: BROWSER_SKIP }, () => {
 					probe: "people",
 					params: {},
 					alone: false,
-					row: { ...partyRow(leoParty, "Leo"), from: null, hidden: false },
+					row: { ...partyRow(leoParty, "Leo"), from: null, hidden: false, owner: false, guests: false },
 				},
 				{
 					probe: "picker",
@@ -244,15 +282,13 @@ describe("the list hooks", { skip: BROWSER_SKIP }, () => {
 		});
 	});
 
-	it("useSelection: its registered Selection's rows, `since` sent, and sent again when the hold is live anew", async () => {
+	it("useSelection: a Selection's rows from its `since` on, a param its hold sends with its list, paged", async () => {
 		await probing(async (w) => {
-			const ids: string[] = [];
 			for (let i = 0; i < 60; i += 1) {
 				const id = await w.workspace(`W${String(i).padStart(2, "0")}`, w.team);
 				await w.store((s, ctx) => s.setFacts({ row: id, kind: "things.plain", touchedAt: 1000 + i }, ctx));
-				ids.push(id);
 			}
-			// Since 1029: the 30 touched after it.
+			// Since 1029: the 30 touched after it, in the first answer.
 			await w.recordFrames();
 			await w.probe("selection", { since: "1029" });
 			await shows(w.page, `a.kind === "ready" && a.rows.length === 30 && a.moreAfter === false`);
@@ -260,44 +296,55 @@ describe("the list hooks", { skip: BROWSER_SKIP }, () => {
 				(await answer(w.page)).rows!.map(({ name }) => name),
 				Array.from({ length: 30 }, (_, i) => `W${String(30 + i).padStart(2, "0")}`),
 			);
-			// Without `since` every one (a page of 50): what a hold's source has until it is sent.
+			const frames = await sentFrames(w.page);
+			const hold = frames.find((frame) => frame.kind === "hold" && frame.contract === "things.selection-list");
+			assert.ok(hold?.kind === "hold" && JSON.parse(hold.params).since === 1029);
+			assert.ok(!frames.some((frame) => frame.kind === "follow" && frame.id === hold.id), "its list in its hold");
+			assert.ok(!frames.some((frame) => frame.kind === "call"), "no call: `since` came with the hold");
+			// Without `since` every one (a page of 50), the rest by `more`.
 			await w.probe("selection");
 			await shows(w.page, `a.kind === "ready" && a.rows.length === 50 && a.moreAfter === true`);
-			await w.probe("selection", { since: "1029" });
-			await shows(w.page, `a.kind === "ready" && a.rows.length === 30`);
-			// A reload (the recorder starts over with the new document): its hold sends `since` again, a call after it.
-			await w.page.browser.reload();
-			await shows(w.page, `a.kind === "ready" && a.rows.length === 30`);
-			const after = await sentFrames(w.page);
-			const held = after.findIndex((frame) => frame.kind === "hold" && frame.contract === "things.selection-list");
-			assert.ok(held >= 0);
-			assert.ok(after.slice(held).some((frame) => frame.kind === "call"));
-			// The page's links dropped (as a revoke does), the same document: its list object and source end on the
-			// server (no linger), and the hold live anew sends `since` again to the new source.
-			const person = w.party.kind === "person" ? w.party.person : "";
-			const signIn = await w.page.server.host.root(
-				async (ctx) =>
-					(await (await ctx.get(SignIns, {})).rows.ofPersonByLastUse.page({ person }, 10, ctx)).items[0]!.id,
-				context,
-			);
-			const dropped = (await sentFrames(w.page)).length;
-			(await w.page.server.host.registry(ServerRuntime, context)).value.closeLinks(signIn);
-			const calls = await eventually(
-				async () => {
-					const frames = (await sentFrames(w.page)).slice(dropped);
-					const at = frames.findIndex(
-						(frame) => frame.kind === "hold" && frame.contract === "things.selection-list",
+			await w.page.browser.click("[data-more]");
+			await shows(w.page, `a.kind === "ready" && a.rows.length === 60 && a.moreAfter === false`);
+		});
+	});
+
+	// A window's end is a position (Chord's window): a container above every row of a list ordered by place renamed or
+	// moved sorts them all past it, and the window is told with no row while more follow.
+	for (const change of ["renamed", "moved"] as const) {
+		it(`a Selection by place whose rows all left its window (their container ${change}) asks its next page itself`, async () => {
+			await probing(async (w) => {
+				// Containers of a kind the Selection doesn't list, so only the rows inside them are its rows.
+				const container = (name: string) =>
+					w.store((s, ctx) =>
+						s.makeWorkspace({ kind: "lists-probe.alpha", workspace: w.team, name, input: {}, by: BY }, ctx),
 					);
-					return at < 0 ? -1 : frames.slice(at).filter((frame) => frame.kind === "call").length;
-				},
-				(count) => count >= 1,
-			);
-			assert.ok(calls >= 1);
-			// Only those since, through the end the list kept (its first source's page of 50), then the rest by `more`.
-			const older = JSON.stringify(ids.slice(0, 30));
-			await shows(w.page, `a.kind === "ready" && a.rows.every((row) => !${older}.includes(row.id))`);
-			if ((await answer(w.page)).moreAfter === true) await w.page.browser.click("[data-more]");
-			await shows(w.page, `a.kind === "ready" && a.rows.length === 30 && a.moreAfter === false`);
+				const aa = await container("Aa");
+				const mm = await container("Mm");
+				const yy = await container("Yy");
+				for (let i = 0; i < 60; i += 1) await w.workspace(`r${String(i).padStart(2, "0")}`, aa);
+				for (let i = 0; i < 5; i += 1) await w.workspace(`m${i}`, mm);
+				await w.probe("places");
+				await shows(w.page, `a.kind === "ready" && a.rows.length === 50 && a.moreAfter === true`);
+				assert.ok((await answer(w.page)).rows!.every(({ name }) => name!.startsWith("r")));
+				// Aa's rows now sort after Mm's: every row of the window past its end.
+				if (change === "renamed") await w.rename(aa, "Zz");
+				else await w.store((s, ctx) => s.moveWorkspace({ parent: w.team, workspace: aa, to: yy }, ctx));
+				await shows(w.page, `a.kind === "ready" && a.rows.length > 0 && a.rows[0].name === "m0"`);
+				assert.equal(
+					await w.page.browser.evaluate(`document.body.dataset.sawEmpty === undefined`),
+					true,
+					"the hook answered an empty window as ready",
+				);
+			});
+		});
+	}
+
+	it("a Selection with nothing in it is ready and empty", async () => {
+		await probing(async (w) => {
+			const none = await w.workspace("Nothing", w.team);
+			await w.probe("places", { w: none });
+			await shows(w.page, `a.kind === "ready" && a.rows.length === 0 && a.moreAfter === false`);
 		});
 	});
 

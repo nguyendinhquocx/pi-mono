@@ -1,8 +1,9 @@
-// The mutation check (testing.md rule 9; `test/mutate.ts`) for the things layer's rules and fixes and the notes kind.
+// The mutation check (testing.md rule 12; `test/mutate.ts`) for the things layer's rules and fixes and the notes kind.
 // Run by hand (through `heavy.sh test`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/things/test/mutations.ts [--rule=<rule>...]
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
+import { MOVES } from "./move-mutations.ts";
 
 const T = "plugins/things";
 
@@ -81,7 +82,7 @@ const APPS: readonly Mutation[] = [
 		find: 'if (asked !== undefined) return { kind: "app", app: asked, root: rootOf(asked, path) };',
 		replace: "",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'things.admin@-'",
+		fails: "expected: 'admin.app@-'",
 	},
 	{
 		rule: "ERNDL-1409 pickApp: `?view=` means no app",
@@ -145,7 +146,7 @@ const APPS: readonly Mutation[] = [
 		find: "const app = byId(installDefault) ?? apps.firstGlobal;",
 		replace: "const app = byId(installDefault);",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'things.admin@-'",
+		fails: "expected: 'admin.app@-'",
 	},
 	{
 		rule: "ERNDL-1409 home: the picked app is written into the address in place (in a browser)",
@@ -310,6 +311,44 @@ const APPS: readonly Mutation[] = [
 		replace: "if (route.piece.length > 0)",
 		tests: [`${T}/test/page-view.test.ts`],
 		fails: "location.pathname + location.search ===",
+	},
+	{
+		rule: "ERNDL-1504 the page host: a thing whose kind and interface have no view opens its Settings face (in a browser)",
+		file: `${T}/page-view.ts`,
+		find: 'case "settings":\n\t\t\treturn { kind: "replace", path: targetPath(route.path, target, SETTINGS) };',
+		// What the coding app's focus did: the order's Settings drawn as an empty page.
+		replace:
+			'case "settings":\n\t\t\treturn shown({ kind: "target", target, path, end, face: NONE, area: "main", content: { of: "none" } });',
+		tests: [`${T}/test/page-view.test.ts`],
+		fails: "a kind with no view opens its Settings face, written in place",
+	},
+	{
+		rule: "ERNDL-1504 the page host: a thing's Settings face is drawn, not a blank page (in a browser)",
+		file: `${T}/page-view.tsx`,
+		find: 'case "settings":\n\t\t\treturn target.kind === "workspace" || target.kind === "thing" ? <Settings target={target} /> : null;',
+		// Astra, ERNDL-1504 round 1: the thing's Settings mounted hidden passed a check of the DOM alone.
+		replace:
+			'case "settings":\n\t\t\tif (target.kind === "thing") return <div hidden><Settings target={target} /></div>;\n\t\t\treturn target.kind === "workspace" || target.kind === "thing" ? <Settings target={target} /> : null;',
+		tests: [`${T}/test/page-view.test.ts`],
+		fails: "the thing's Settings shows its General",
+	},
+	{
+		rule: "ERNDL-1504 opening a thing from What is here is one history step (in a browser)",
+		file: `${T}/view-host.ts`,
+		find: "if (at !== -1) {\n\t\t\tnavigate(addressOf(",
+		// Astra, ERNDL-1504 round 1: an extra entry before the step passed the bare-entry and one-Back checks.
+		replace: "if (at !== -1) {\n\t\t\tnavigate(location.pathname + location.search);\n\t\t\tnavigate(addressOf(",
+		tests: [`${T}/test/page-view.test.ts`],
+		fails: "one step to the Settings face, the entries before it kept",
+	},
+	{
+		rule: "ERNDL-1504 the address's resolution is written in place: a cold link leaves no entry behind (in a browser)",
+		file: "src/api/v1/route.ts",
+		find: 'historyOf(window).replace(undefined, (state) => (keyOf(state) === "" ? keyed(state) : undefined));',
+		// Astra, ERNDL-1504 round 1 recheck: the first entry keyed by a push left `…/t/<tag>` behind its Settings.
+		replace: 'if (keyOf(window.history.state) === "") historyOf(window).push(location.href, keyed);',
+		tests: [`${T}/test/page-view.test.ts`],
+		fails: "no entry names no face",
 	},
 	{
 		rule: "ERNDL-1409 DefaultApp: only an owner is granted set",
@@ -1158,6 +1197,267 @@ const RESHAPED: Mutation[] = [
 ];
 
 /** The mutations, one per rule or fix the design names. */
+/** A Guests group's rows capped by Everyone here, no Take out trap, refusals by reason (ERNDL-1502 parts 1 and 3). */
+const GUESTS_ROWS: readonly Mutation[] = [
+	{
+		rule: "ERNDL-1502: a Guests group's given rows are capped by Everyone's",
+		file: `${T}/rules.ts`,
+		find: "for (const tick of own) if (everyone.has(tick)) route.add(tick);",
+		replace: "for (const tick of own) route.add(tick);",
+		tests: [`${T}/test/rules.test.ts`],
+		fails: "the Guests row's Draw is capped by Everyone",
+	},
+	{
+		rule: "ERNDL-1502: a ✕ on the Guests row takes a default away",
+		file: `${T}/rules.ts`,
+		find: "if (!withheld.has(tick) && everyone.has(tick)) route.add(tick);",
+		replace: "if (everyone.has(tick)) route.add(tick);",
+		tests: [`${T}/test/rules.test.ts`],
+		fails: "a ✕ on the Guests row takes the default away",
+	},
+	{
+		rule: "ERNDL-1502: a Guests group's rows never count uncapped among a guest's parties",
+		file: `${T}/rules.ts`,
+		find: "for (const party of counted.plain) for (const tick of given.ticks.get(party) ?? []) add(tick);",
+		replace: "for (const party of counted.parties) for (const tick of given.ticks.get(party) ?? []) add(tick);",
+		tests: [`${T}/test/rules.test.ts`],
+		fails: "the Guests row's Draw is capped by Everyone",
+	},
+	{
+		rule: "ERNDL-1502: what a group's row withholds is kept for its Guests route",
+		file: `${T}/rules.ts`,
+		find: 'if (party.startsWith("group/")) {',
+		replace: "if (false) {",
+		tests: [`${T}/test/rules.test.ts`],
+		fails: "a ✕ on the Guests row takes the default away",
+	},
+	{
+		rule: "ERNDL-1502: a Guests group's Make rows are capped by what Everyone may make",
+		file: `${T}/makes.ts`,
+		find: "}) && everyoneMakes(kind);",
+		replace: "});",
+		tests: [`${T}/test/makes.test.ts`],
+		fails: "the Guests row's Make is capped by what Everyone may make",
+	},
+	{
+		rule: "ERNDL-1502: a Guests group's Make rows never count uncapped among a guest's parties",
+		file: `${T}/makes.ts`,
+		find: "\t\tfor (const party of counted.plain) {",
+		replace: "\t\tfor (const party of counted.parties) {",
+		tests: [`${T}/test/makes.test.ts`],
+		fails: "the Guests row's Make is capped by what Everyone may make",
+	},
+	{
+		rule: "ERNDL-1502: a Guests line offers no ✓ where Everyone here lacks the tick",
+		file: `${T}/who-may-lines.ts`,
+		find: ": line.guests !== undefined && !inEffect(table, line.guests.cap, EVERYONE_LINE, tableColumn)",
+		replace: ": false",
+		tests: [`${T}/test/who-may-lines.test.ts`],
+		fails: "no ✓ where Everyone here lacks the tick",
+	},
+	{
+		rule: "ERNDL-1502: a Guests line reads its capped route, a default inherited",
+		file: `${T}/who-may-lines.ts`,
+		find: ": guestRoute(given, line.key, guests.defaults, guests.cap.ticks);",
+		replace: ": (given.ticks.get(line.key) ?? NONE);",
+		tests: [`${T}/test/who-may-lines.test.ts`],
+		fails: "a guest's default reads inherited",
+	},
+	{
+		rule: "ERNDL-1502: Who may's simulated write keeps what a group's row withholds",
+		file: `${T}/who-may-lines.ts`,
+		find: "\t\tgroupsWithheld: withTickOf(given.groupsWithheld, key, tick, partial.groupsWithheld.get(key)),\n",
+		replace: "",
+		tests: [`${T}/test/who-may-lines.test.ts`],
+		fails: "a switch turns a guest's default off",
+	},
+	{
+		rule: "ERNDL-1502: a guest link isn't made while Guests is out",
+		file: `${T}/invites.ts`,
+		find: 'if (role === "guest" && guestsOf(c, workspace).kind === "refused") {',
+		replace: "if (false) {",
+		tests: [`${T}/test/invites.test.ts`],
+		fails: "Missing expected rejection",
+	},
+	{
+		rule: "ERNDL-1502: a link into a workspace out of the tree says gone",
+		file: `${T}/invites.ts`,
+		find: "\t\t\treturn REFUSED.gone;\n",
+		replace: "\t\t\treturn REFUSED.invalid;\n",
+		tests: [`${T}/test/invites.test.ts`],
+		fails: "its workspace is gone",
+	},
+	{
+		rule: "ERNDL-1502: an expired link stays and keeps saying so",
+		file: `${T}/invites.ts`,
+		find: "if (row.expires <= Date.now()) return REFUSED.expired;",
+		replace:
+			"if (row.expires <= Date.now()) {\n\t\t\ttx.delete(this.#t.invites, { invite: row.invite });\n\t\t\treturn REFUSED.expired;\n\t\t}",
+		tests: [`${T}/test/invites.test.ts`],
+		fails: "still expired",
+	},
+	{
+		rule: "ERNDL-1502: putGuestsBack puts the Guests group in again",
+		file: `${T}/invites.ts`,
+		find: "if (guests === undefined) return null;",
+		replace: "return null;",
+		tests: [`${T}/test/invites.test.ts`],
+		fails: "Guests put back by hand",
+	},
+	{
+		rule: "ERNDL-1502: the invite route answers a refusal's reason",
+		file: "plugins/sign-in/invite.ts",
+		find: 'if (made.kind === "refused") return refused(made.reason);',
+		replace: 'if (made.kind === "refused") return refused("invalid");',
+		tests: ["plugins/sign-in/test/invite.test.ts"],
+		fails: "Guests out",
+	},
+	{
+		rule: "ERNDL-1502: Who is here asks before taking the Guests group out",
+		file: `${T}/who-is-here.tsx`,
+		find: 'party.party.kind === "group" && party.guests',
+		replace: "false",
+		tests: [`${T}/test/who-is-here.test.ts`],
+		fails: "data-things-take-out-guests-go",
+	},
+	{
+		rule: "ERNDL-1502: the invite dialog puts Guests back before the link",
+		file: `${T}/invite-dialog.tsx`,
+		find: "await manage.putGuestsBack({}, ctx);",
+		replace: "",
+		tests: [`${T}/test/who-is-here.test.ts`],
+		fails: "data-things-invite-url",
+	},
+	{
+		rule: "ERNDL-1502: the link page words a refusal by its reason",
+		file: "plugins/sign-in/link-page.ts",
+		find: "refusals[answer?.refused] ??",
+		replace: "undefined ??",
+		tests: ["plugins/sign-in/test/link-page.test.ts"],
+		fails: "Guests have been taken out of this place",
+	},
+];
+
+/** The newcomer names themself (ERNDL-1502 part 2). */
+const NEWCOMER: readonly Mutation[] = [
+	{
+		rule: "ERNDL-1502: a redemption without a name only asks, writing nothing",
+		file: `${T}/invites.ts`,
+		find: 'return name === undefined ? UNNAMED : { kind: "named", name };',
+		replace: 'return { kind: "named", name: name ?? "someone" };',
+		tests: [`${T}/test/invites.test.ts`],
+		fails: "without a name it asks, offering the note",
+	},
+	{
+		rule: "ERNDL-1502: the newcomer is made with the name they gave, never the note",
+		file: `${T}/invites.ts`,
+		find: "{ name: who.name, madeBy: row.by }",
+		replace: "{ name: row.note, madeBy: row.by }",
+		tests: [`${T}/test/invites.test.ts`],
+		fails: "the person bears the name they gave",
+	},
+	{
+		rule: "ERNDL-1502: the invite route refuses a blank name",
+		file: "plugins/sign-in/invite.ts",
+		find: "name.length === 0 || name.length > NAME_MAX",
+		replace: "name.length > NAME_MAX",
+		tests: ["plugins/sign-in/test/invite.test.ts"],
+		fails: "a blank name is refused",
+	},
+];
+
+/** The owners in the people lists (ERNDL-1524): from Pi for every reader, patched in as they come and go. */
+const OWNERS: readonly Mutation[] = [
+	{
+		rule: "ERNDL-1524: an owner's row in every people list",
+		file: `${T}/list-rows.ts`,
+		find: 'for (const { person } of r.c.persons.index("owners").get(1).values()) {',
+		replace: 'for (const { person } of r.c.persons.index("owners").get(2).values()) {',
+		tests: [`${T}/test/list-objects.test.ts`],
+		fails: "the owner's own row in Pi, from here",
+	},
+	{
+		rule: "ERNDL-1524 r1: the owners come by their index, never a scan of the persons",
+		file: `${T}/list-rows.ts`,
+		find: 'for (const { person } of r.c.persons.index("owners").get(1).values()) {',
+		replace: "for (const { person } of [...r.c.persons.rows()].filter((row) => row.owner === 1)) {",
+		tests: [`${T}/test/list-objects.test.ts`],
+		fails: "no other person read, no scan of the persons",
+	},
+	{
+		rule: "ERNDL-1524 r1: a person's row reads the person once",
+		file: `${T}/list-rows.ts`,
+		find: 'const label = party.kind === "person" ? labelled(person) : labelOf(r, party, here.who);',
+		replace: "const label = labelOf(r, party, here.who);",
+		tests: [`${T}/test/list-objects.test.ts`],
+		fails: "one read per person row",
+	},
+	{
+		rule: "ERNDL-1524 r1: a guest's list reads no member present",
+		file: `${T}/list-rows.ts`,
+		find: "const present = people.sees ? here.access.present : NO_KEYS;",
+		replace: "const present = here.access.present;",
+		tests: [`${T}/test/list-objects.test.ts`],
+		fails: "a guest's list reads no member",
+	},
+	{
+		rule: "ERNDL-1524: an owner's row comes from Pi, also where a member row puts them lower",
+		file: `${T}/list-rows.ts`,
+		find: "{ at: pi, hidden: false, owner: true, guests: false }",
+		replace: "{ at: putIn(r, here.workspace, key), hidden: false, owner: true, guests: false }",
+		tests: [`${T}/test/list-objects.test.ts`],
+		fails: "the owner's row at Deploy, from Pi",
+	},
+	{
+		rule: "ERNDL-1524: an owner's row is never hidden",
+		file: `${T}/list-rows.ts`,
+		find: "{ at: pi, hidden: false, owner: true, guests: false }",
+		replace: "{ at: pi, hidden: true, owner: true, guests: false }",
+		tests: [`${T}/test/list-objects.test.ts`],
+		fails: "the owner's own row in Pi, from here",
+	},
+	{
+		rule: "ERNDL-1524: an owner made, turned or gone is patched into every people list",
+		file: `${T}/world.ts`,
+		find: 'for (const key of pending.owners) for (const list of this.#lists) patch(list, "parties", key);',
+		replace: "void pending.owners;",
+		tests: [`${T}/test/list-objects.test.ts`],
+		fails: "each list patched to the owners a fresh World lists",
+	},
+	{
+		rule: "ERNDL-1524: an owner is no move loss",
+		file: `${T}/move-report.ts`,
+		find: "if (after.present.has(party) || isOwner(personOf(c, partyOf(party)))) continue;",
+		replace: "if (after.present.has(party)) continue;",
+		tests: [`${T}/test/move-workspace.test.ts`],
+		fails: "an owner is no loss",
+	},
+	{
+		rule: "ERNDL-1524: Who is here offers no control on an owner's row",
+		file: `${T}/who-is-here.tsx`,
+		find: "{manage === undefined || party.owner ? null : party.from === null ? (",
+		replace: "{manage === undefined ? null : party.from === null ? (",
+		tests: [`${T}/test/who-is-here.test.ts`],
+		fails: "[data-things-hide-party]",
+	},
+	{
+		rule: "ERNDL-1524: Who is here marks an owner's row",
+		file: `${T}/who-is-here.tsx`,
+		find: "{party.owner ? (",
+		replace: "{false ? (",
+		tests: [`${T}/test/who-is-here.test.ts`],
+		fails: "data-things-party-owner",
+	},
+	{
+		rule: "ERNDL-1524: the person page's header marks an owner",
+		file: `${T}/person-view.tsx`,
+		find: '{row.owner ? <Mark marker="owner" text={t("owner")} /> : null}',
+		replace: "",
+		tests: [`${T}/test/person-view.test.ts`],
+		fails: 'data-things-person-mark=\\"owner\\"',
+	},
+];
+
 const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the World's views: a group viewer is counted as a party of its group alone",
@@ -1419,7 +1719,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1247: a tick given by name reaches a guest",
 		file: `${T}/rules.ts`,
-		find: "\tif (guests && !self) parties.push(person);\n",
+		find: "\tif (guests !== undefined && !self) parties.push(person);\n",
 		replace: "",
 		tests: [`${T}/test/world.test.ts`, `${T}/test/rules.test.ts`],
 	},
@@ -1595,15 +1895,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1247: a Guests group's ticks are live: its kind's guests defaults Everyone has here",
 		file: `${T}/rules.ts`,
-		find: "\tif (counted.guests) {",
-		replace: "\tif (false) {",
+		find: "\tfor (const group of guestGroups) for (const tick of guestRoute(given, group, guests, everyone)) add(tick);\n",
+		replace: "",
 		tests: [`${T}/test/rules.test.ts`, `${T}/test/world.test.ts`],
 	},
 	{
 		rule: "ERNDL-1247: a workspace's own Guests group is an outside group the workspace manages",
-		file: `${T}/entries.ts`,
-		find: 'const guests = row.outside && row.managedBy.kind === "workspace";',
-		replace: "const guests = false;",
+		file: `${T}/placement.ts`,
+		find: 'return group.outside && group.managedBy.kind === "workspace";',
+		replace: "return false;",
 		tests: [`${T}/test/world.test.ts`],
 	},
 	{
@@ -2124,13 +2424,6 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/who-may-lines.ts`,
 		find: 'table.own && tick === "manageTicks" && line.party.kind === "person" && isOwner(table, line.party.person);',
 		replace: "false;",
-		tests: [`${T}/test/who-may-lines.test.ts`],
-	},
-	{
-		rule: "a Guests group's Who may line is read-only",
-		file: `${T}/who-may-lines.ts`,
-		find: 'if (placed === "guests") return { next: [], reason: messages.message("guestsNoCells") };',
-		replace: "",
 		tests: [`${T}/test/who-may-lines.test.ts`],
 	},
 	{
@@ -3673,7 +3966,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1346 s4: a kind registers on the page without its look",
 		file: `${T}/thing-page.ts`,
-		find: "collect(self, ThingPages, [{ kind: Kind.name, info: Kind.info, views: [] }]);",
+		find: "collect(self, ThingPages, [\n\t\t\t{ kind: Kind.name, info: Kind.info, contract: Kind.contract, follows: NO_FOLLOWS, views: [] },\n\t\t]);",
 		replace: "",
 		tests: [`${T}/test/thing-page.test.ts`],
 	},
@@ -3760,8 +4053,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a redemption's check decides what it brings the redeemer into",
 		file: `${T}/invites.ts`,
-		find: "\t\t\t\tdestinationOf(asks.reads, row) !== undefined;",
-		replace: "\t\t\t\ttrue;",
+		find: 'if (into.kind === "refused")',
+		replace: "if (false)",
 		tests: [`${T}/test/invites.test.ts`],
 	},
 	{
@@ -3850,11 +4143,10 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/access-rules.test.ts`],
 	},
 	{
-		rule: "an expired link is cleared with no check holding it back",
+		rule: "a gone workspace's link is cleared with no check holding it back",
 		file: `${T}/invites.ts`,
-		find: "\t\tif (row.expires <= Date.now() || !this.#tree.isLive(row.workspace)) {",
-		replace:
-			"\t\tcheck({ permission: makerMay(row) });\n\t\tif (row.expires <= Date.now() || !this.#tree.isLive(row.workspace)) {",
+		find: "\t\tif (!this.#tree.isLive(row.workspace)) {",
+		replace: "\t\tcheck({ permission: makerMay(row) });\n\t\tif (!this.#tree.isLive(row.workspace)) {",
 		tests: [`${T}/test/invites.test.ts`],
 	},
 	{
@@ -3960,8 +4252,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a guest's ticks are capped by what Everyone has in effect, the ticks Everyone's ticks give included",
 		file: `${T}/rules.ts`,
-		find: "const everyone = effectiveTicks(given.kind, given.ticks.get(EVERYONE) ?? NO_NAMES_SET, kinds);",
-		replace: "const everyone = given.ticks.get(EVERYONE) ?? NO_NAMES_SET;",
+		find: "return effectiveTicks(given.kind, given.ticks.get(EVERYONE) ?? NO_NAMES_SET, kinds);",
+		replace: "return given.ticks.get(EVERYONE) ?? NO_NAMES_SET;",
 		tests: [`${T}/test/who-may-lines.test.ts`, `${T}/test/world.test.ts`],
 	},
 	{
@@ -4308,20 +4600,6 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/picker.test.ts`],
 	},
 	{
-		rule: "a screen holding its World view alone moves it in place",
-		file: `${T}/world-views.ts`,
-		find: "if (view.observers.size === 1 && !this.#byId.has(key)) {",
-		replace: "if (false) {",
-		tests: [`${T}/test/selection-list.test.ts`],
-	},
-	{
-		rule: "a World view another screen shares never moves",
-		file: `${T}/world-views.ts`,
-		find: "if (view.observers.size === 1 && !this.#byId.has(key)) {",
-		replace: "if (!this.#byId.has(key)) {",
-		tests: [`${T}/test/selection-list.test.ts`],
-	},
-	{
 		rule: "a place key names only the workspaces its viewer is present in",
 		file: `${T}/world-views.ts`,
 		find: "const part = this.#w.seesLine(state, line) ? line.sort : line.workspace;",
@@ -4386,13 +4664,6 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 
 	{
-		rule: "a source re-pointed while it attached resolves at the new key",
-		file: `${T}/selection-list.ts`,
-		find: "if (since !== asked) attached.point(since);",
-		replace: "",
-		tests: [`${T}/test/selection-list.test.ts`],
-	},
-	{
 		rule: "a container's place key is memoized for its viewer",
 		file: `${T}/world-view.ts`,
 		find: "return holds ? this.#w.pathNames(this.state, workspace) : undefined;",
@@ -4407,17 +4678,114 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/lists-page.test.ts`],
 	},
 	{
+		rule: "ERNDL-1476: a whole list's hold names its list (in a browser)",
+		file: `${T}/lists-page.ts`,
+		find: "const hold = useThingHold<WholeContract>(Type, params, LIST);",
+		replace: "const hold = useThingHold<WholeContract>(Type, params);",
+		tests: [`${T}/test/lists-page.test.ts`],
+		fails: "its list travelled in its hold",
+	},
+	{
+		rule: "ERNDL-1476: a take's follow set travels in its hold",
+		file: "src/api/v1/held.ts",
+		find: "ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT, follow === undefined ? undefined : { follow });",
+		replace: "ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT);",
+		tests: ["test/held.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: a held entry follows the union of what its takes named",
+		file: "src/api/v1/held.ts",
+		find: "union = new Set(followed);",
+		replace: "union = new Set();",
+		tests: ["test/held.test.ts"],
+		fails: "the first added name stays with the second",
+	},
+	{
+		rule: "ERNDL-1476: a take within the linger lets go of nothing",
+		file: "src/api/v1/held.ts",
+		find: "\t\tentry.timer = undefined;\n\t\tthis.#lingering.delete(entry);\n\t}",
+		replace:
+			"\t\tentry.timer = undefined;\n\t\tthis.#lingering.delete(entry);\n\t\tentry.lease?.();\n" +
+			"\t\tentry.lease = undefined;\n\t\tentry.followed = undefined;\n\t}",
+		tests: ["test/held.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: a kind's view holds with its follow (in a browser)",
+		file: `${T}/thing-page.ts`,
+		find: "paramsOf<K>(workspace, thing), { follow });",
+		replace: "paramsOf<K>(workspace, thing));",
+		tests: ["test/open-request-waves.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: the page host holds the thing view an address names while Locate loads (in a browser)",
+		file: `${T}/page-view.ts`,
+		find: "useHeld<Contract>(early?.contract ?? Workspace, params, { follow: early?.follow });",
+		replace: "",
+		tests: ["test/open-request-waves.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: a workspace's address holds its Workspace beside Locate (in a browser)",
+		file: `${T}/page-view.ts`,
+		find: "useHeld(Workspace, own ? { workspace: target.workspace } : undefined);",
+		replace: "",
+		tests: ["test/open-request-waves.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: the group page's hold names its members (in a browser)",
+		file: `${T}/group-view.tsx`,
+		find: "useThingHold(Group, { group }, MEMBERS);",
+		replace: "useThingHold(Group, { group });",
+		tests: [`${T}/test/group-view.test.ts`],
+	},
+	{
+		rule: "ERNDL-1476: a person's details hold Person naming their groups (in a browser)",
+		file: `${T}/person-details.tsx`,
+		find: "usePerson(admitted ? person : undefined, GROUPS);",
+		replace: "usePerson(admitted ? person : undefined);",
+		tests: [`${T}/test/person-view.test.ts`],
+	},
+	{
+		rule: "ERNDL-1476: a path Locate rejects lets go of the address's own objects (in a browser)",
+		file: `${T}/page-view.ts`,
+		find: 'const rejected = rows.kind === "denied" || (rows.kind === "ready" && !real);',
+		replace: "const rejected = false;",
+		tests: [`${T}/test/page-view.test.ts`],
+	},
+	{
+		rule: "ERNDL-1476: a follow naming no followed member is refused also while a holder follows all",
+		file: "src/api/v1/held.ts",
+		find: 'if (follow !== "all") followMembers(entry.ref, follow)();',
+		replace: "",
+		tests: ["test/held.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: a follow naming no followed member is refused for its taker alone",
+		file: "src/api/v1/held.ts",
+		find: "if (namesNoFollowedMember(error)) return refusedAlone(error);",
+		replace: "",
+		tests: ["test/held.test.ts"],
+		fails: "the refusal was its taker's alone",
+	},
+	{
+		rule: "ERNDL-1476: a thing's row opens the view the order picks from its facts (in a browser)",
+		file: `${T}/use-view-order.ts`,
+		find: 'host.openTarget(target, ordered.kind === "view" ? { kind: "view", view: ordered.entry.view } : SETTINGS);',
+		replace: "host.openTarget(target);",
+		tests: ["test/open-request-waves.test.ts"],
+	},
+	{
+		rule: "ERNDL-1476: a Selection's `since` is its list's param (in a browser)",
+		file: `${T}/lists-page.ts`,
+		find: "since: options.since ?? 0 },",
+		replace: "since: 0 },",
+		tests: [`${T}/test/lists-page.test.ts`],
+		fails: "a.rows.length === 30 && a.moreAfter === false",
+	},
+	{
 		rule: "the picker's agents read a first page at each query (in a browser)",
 		file: `${T}/lists-page.ts`,
 		find: '\t}, [ref, state, query]);\n\tif (hold.kind === "refused")',
 		replace: '\t}, [ref, state]);\n\tif (hold.kind === "refused")',
-		tests: [`${T}/test/lists-page.test.ts`],
-	},
-	{
-		rule: "useSelection sends its since and keep again at a hold live anew (in a browser)",
-		file: `${T}/lists-page.ts`,
-		find: "\t\t\tsent.current = undefined;\n\t\t\treturn;",
-		replace: "\t\t\treturn;",
 		tests: [`${T}/test/lists-page.test.ts`],
 	},
 	{
@@ -4695,6 +5063,10 @@ const MUTATIONS: readonly Mutation[] = [
 	...APPS,
 	...RESHAPED,
 	...PEOPLE_PAGES,
+	...MOVES,
+	...NEWCOMER,
+	...OWNERS,
+	...GUESTS_ROWS,
 ];
 
 await mutate(MUTATIONS);

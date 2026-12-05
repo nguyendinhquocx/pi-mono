@@ -7,7 +7,8 @@
 // (target-api.md §2): the things layer's shared names and kinds (`defineThing`, `defineInterface`, `defineWorkspace`,
 // `Workspace`, the shared types), every built-in kind and interface (`NotesKind`, the environments plugin's `MachineV1`,
 // `ThisDevice` and its picker `Machines`, the secrets plugin's `VaultV1` and `FileVaultKind`, the backup plugin's
-// `BackupKind`) and the control plugin's `ControlPlugins`; later items add theirs. Their files are base files.
+// `BackupKind`, the tools plugin's `CodingToolsKind`) and the control plugin's `ControlPlugins`; later items add theirs.
+// Their files are base files.
 // Those files import this module in turn: what they use of it at their top level is Chord's (a re-export, evaluated
 // first), never a name this module defines itself.
 
@@ -56,14 +57,35 @@ export type {
 	Provider,
 	ProviderAuth,
 } from "@earendil-works/pi-ai";
-// The harness's shared names: how a conversation is named outside Durable, where one works and which model it runs.
+// Durable's typed entry kinds, for every host: a plugin declares its own in its contract (`defineEntry<D>(kind)`, the
+// transcript draws it with `entryRenderer`), and the built-in kinds are the transcript's own rows.
+export {
+	AssistantEntry,
+	CompactionEntry,
+	defineEntry,
+	type Entry,
+	ResetEntry,
+	SystemEntry,
+	ToolResultEntry,
+	UserEntry,
+} from "@earendil-works/pi-durable";
+// The harness's shared names: how a conversation is named outside Durable, where one works and which model it runs;
+// who sent an input (its entry, its author and the sender block the model reads first).
 export {
 	ConversationKey,
 	conversationId,
 	conversationKey,
+	INPUT_ENTRY,
+	InputAuthor,
+	type InputData,
+	inputAuthor,
+	inputDraft,
 	Location,
 	MAIN_CONVERSATION,
 	ModelChoice,
+	saidParts,
+	senderText,
+	THINKING_LEVELS,
 	ThinkingLevel,
 } from "../../../plugins/harness/contract.ts";
 export { MySignIn, MySignIns } from "../../../plugins/sign-in/contract.ts";
@@ -90,6 +112,7 @@ export {
 } from "../../../plugins/things/interface.ts";
 export type { InterfaceGranted, InterfaceRef } from "../../../plugins/things/interface-ref.ts";
 export { defineThing, type ThingKind } from "../../../plugins/things/kind.ts";
+export { KindView, ThingKindsView } from "../../../plugins/things/kinds-view.ts";
 export {
 	AgentsPage,
 	AgentsPicker,
@@ -121,6 +144,7 @@ export {
 export { Locate, LocateAnswer, PathRow } from "../../../plugins/things/locate.ts";
 export { MAKE_ANY, type Makes, makeTick, mayMake } from "../../../plugins/things/makes.ts";
 export { defineMark, type Mark, type MarkOptions, type MarkValue, MyMarks } from "../../../plugins/things/marks.ts";
+export { ChoiceCount, LostThing, MovedUses, MoveReport } from "../../../plugins/things/moves.ts";
 export { Person, PersonGroup, PersonInfo } from "../../../plugins/things/person.ts";
 export {
 	allOf,
@@ -310,15 +334,24 @@ export {
 } from "../../../plugins/providers/contract.ts";
 export { FileVaultKind, VaultV1 } from "../../../plugins/secrets/contract.ts";
 // The sessions plugin's shared names (target §9, §20): the agent thing, the session workspace kind, its summary and
-// its readers' read mark, the session defaults, a conversation's run, where a session starts, and the nullable choices.
+// its readers' read mark, the session defaults, a conversation's run, where a session starts, the nullable choices,
+// and an agent conversation on the session's worker (`AgentConversation`, "Reaching the worker") with what its members
+// take and answer.
 export {
+	AgentConversation,
 	AgentKind,
+	EntriesPage,
+	EntriesQuery,
+	ImageRef,
+	type ImageReference,
 	LocationOrNull,
 	ModelChoiceOrNull,
 	ReadAt,
 	RunState,
+	Send,
 	SessionDefaultsKind,
 	SessionSummary,
 	SessionWorkspace,
 	StartLocation,
 } from "../../../plugins/sessions/contract.ts";
+export { CodingToolsKind } from "../../../plugins/tools/contract.ts";
