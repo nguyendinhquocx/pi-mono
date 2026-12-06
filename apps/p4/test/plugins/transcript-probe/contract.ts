@@ -7,6 +7,7 @@ import {
 	bool,
 	defineEntry,
 	defineThing,
+	EpochMs,
 	InputAuthor,
 	int,
 	method,
@@ -15,6 +16,7 @@ import {
 	opt,
 	remote,
 	Session,
+	SessionId,
 	str,
 } from "@earendil-works/p4/v1";
 
@@ -42,8 +44,8 @@ export const Seed = obj({
 
 /**
  * What `stream` writes: an answer of `text` arriving in `deltas` growing pieces through `pi.live`, then committed
- * (unless `commit` is false); `thinking`, its thinking, arriving before the text in the same pieces; `at`, its
- * response's start, continues an answer streamed before; `every`, the milliseconds between deltas, paces them from the
+ * (unless `commit` is false); `thinking`, its thinking, arriving before the text in the same pieces; `startedAt`,
+ * its response's start, continues an answer streamed before; `every`, the milliseconds between deltas, paces them from the
  * first (none: as fast as the commits go).
  */
 export const Stream = obj({
@@ -51,15 +53,15 @@ export const Stream = obj({
 	thinking: opt(str()),
 	deltas: int({ min: 1 }),
 	commit: opt(bool()),
-	at: opt(int()),
+	startedAt: opt(EpochMs),
 	every: opt(int({ min: 1 })),
 });
 
 /** The probe's object on a session's worker (anyone may hold it: a test's). */
 export const TranscriptProbe = remote("transcript-probe.writer", {
 	version: 1,
-	params: { session: str() },
-	hostAddress: ({ session }) => Session({ id: session }),
+	params: { session: SessionId },
+	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
 	methods: {
 		seed: method(Seed),
@@ -97,7 +99,7 @@ export const TranscriptProbe = remote("transcript-probe.writer", {
 		script: method(
 			obj({ code: str(), calls: arr(obj({ name: str(), args: str(), status: oneOf("ok", "error", "cancelled") })) }),
 		),
-		/** Settles call `id` (from `slot`): its result appended, the slot and the run gone. */
-		settle: method(obj({ id: str(), result: str() })),
+		/** Settles tool call `toolCall` (from `slot`): its result appended, the slot and the run gone. */
+		settle: method(obj({ toolCall: str(), result: str() })),
 	},
 });

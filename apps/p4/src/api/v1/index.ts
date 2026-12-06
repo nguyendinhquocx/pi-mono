@@ -12,6 +12,7 @@
 // Those files import this module in turn: what they use of it at their top level is Chord's (a re-export, evaluated
 // first), never a name this module defines itself.
 
+import type { TableDefinition } from "@earendil-works/chord";
 import {
 	defineFacet as chordFacet,
 	type FacetHost,
@@ -21,11 +22,11 @@ import {
 	local,
 	PluginError,
 	type StoreSelf,
-	str,
 } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import type { NativeWatchable } from "@earendil-works/chord/watch";
 import type { P4Principal } from "../../app.ts";
+import { SessionId } from "./ids.ts";
 
 // Everything of Chord's root; the names this module defines itself (`defineFacet`) win over a same-named export of
 // Chord's.
@@ -99,8 +100,8 @@ export {
 	Party,
 	partyKey,
 	Source,
+	sessionOf,
 	sourceKey,
-	VIEW_ID_PATTERN,
 } from "../../../plugins/things/contract.ts";
 export { DefaultApp } from "../../../plugins/things/default-app.ts";
 export { Group } from "../../../plugins/things/group.ts";
@@ -111,7 +112,7 @@ export {
 	type ThingInterface,
 } from "../../../plugins/things/interface.ts";
 export type { InterfaceGranted, InterfaceRef } from "../../../plugins/things/interface-ref.ts";
-export { defineThing, type ThingKind } from "../../../plugins/things/kind.ts";
+export { defineThing, type IdOf, type IdOfEither, idOf, type ThingKind } from "../../../plugins/things/kind.ts";
 export { KindView, ThingKindsView } from "../../../plugins/things/kinds-view.ts";
 export {
 	AgentsPage,
@@ -159,7 +160,7 @@ export {
 	SelectionRow,
 	SelectionRowOrder,
 	SelectionSpec,
-	touchedSince,
+	touchedWithin,
 	unread,
 } from "../../../plugins/things/selection-spec.ts";
 export {
@@ -179,6 +180,34 @@ export {
 	TOKEN_PROTOCOL,
 } from "../../app.ts";
 export { checkValue } from "./check-value.ts";
+export {
+	CallerKey,
+	EpochMs,
+	epochNow,
+	epochOf,
+	epochPlus,
+	FolderPath,
+	GroupId,
+	ItemKey,
+	KindName,
+	LinkKey,
+	ManagedByKey,
+	NO_TIME,
+	PartyKey,
+	PersonId,
+	PI_WORKSPACE,
+	PluginName,
+	SelectionRowKey,
+	SessionId,
+	SignInId,
+	SourceKey,
+	ThingId,
+	ThingOrWorkspaceId,
+	VIEW_ID_PATTERN,
+	ViewId,
+	WorkspaceId,
+	WorkspacePath,
+} from "./ids.ts";
 export { type WithTicks, withTicks } from "./with-ticks.ts";
 
 /** Defines a facet of p4: its factories get p4's principals. */
@@ -190,7 +219,10 @@ export function defineFacet(setup: (host: FacetHost<P4Principal>, self: FacetSel
 export const Server = hostKind("server");
 
 /** A session: a worker process of its own, with its own store. */
-export const Session = hostKind("session", { id: str() });
+export const Session = hostKind("session", { session: SessionId });
+
+/** A table definition's columns, what Chord's `RowOf` takes: `RowOf<ColumnsOf<typeof Rows>>` is a row of `Rows`. */
+export type ColumnsOf<D> = D extends TableDefinition<infer C, readonly string[]> ? C : never;
 
 /**
  * Serves a host-lifetime local object named `name` with no members, whose factory only calls `register(self)`: what it
@@ -312,24 +344,28 @@ export {
 	ServerBase,
 } from "../../../plugins/control/contract.ts";
 export {
+	type MachineId,
 	MachineRow,
 	MachineStatus,
 	Machines,
 	MachineV1,
 	ThisDevice,
 } from "../../../plugins/environments/contract.ts";
-export { NotesKind } from "../../../plugins/notes/contract.ts";
+export { type NotebookId, NotesKind } from "../../../plugins/notes/contract.ts";
 // The providers plugin's contract (target §7, §14): the model provider interface, its built-in kinds, a model's summary
 // and the model lists.
 export {
 	BUILT_IN_MODEL_PROVIDERS,
 	type BuiltInModelProvider,
+	ModelId,
 	ModelInfo,
 	ModelProviderInfo,
 	ModelProviderModels,
 	ModelProviderV1,
 	NewSessionModels,
+	type ProviderId,
 	ProviderRows,
+	type ProviderTypeId,
 	SessionModels,
 } from "../../../plugins/providers/contract.ts";
 export { FileVaultKind, VaultV1 } from "../../../plugins/secrets/contract.ts";
@@ -340,6 +376,7 @@ export { FileVaultKind, VaultV1 } from "../../../plugins/secrets/contract.ts";
 export {
 	AgentConversation,
 	AgentKind,
+	AgentThingId,
 	EntriesPage,
 	EntriesQuery,
 	ImageRef,
@@ -354,4 +391,4 @@ export {
 	SessionWorkspace,
 	StartLocation,
 } from "../../../plugins/sessions/contract.ts";
-export { CodingToolsKind } from "../../../plugins/tools/contract.ts";
+export { type CodingToolsId, CodingToolsKind } from "../../../plugins/tools/contract.ts";

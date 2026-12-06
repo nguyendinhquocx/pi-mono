@@ -11,14 +11,19 @@ import {
 	and,
 	arr,
 	BACKGROUND_CONTEXT,
+	CallerKey,
 	contribute,
 	defineFacet,
 	defineTable,
 	eq,
 	json,
+	type PluginName,
 	query,
 	type Reference,
+	SessionId,
 	SessionWorkspace,
+	type Source,
+	sessionOf,
 	str,
 	until,
 } from "@earendil-works/p4/v1";
@@ -28,12 +33,13 @@ import { Probe, ProbeAgents } from "./contract.ts";
 /** One row per caller let in on a session's agent thing, with its ticks. */
 const Answers = defineTable("probe.answers", {
 	version: 1,
-	columns: { session: str(), caller: str(), ticks: json(arr(str()), { version: 1 }) },
-	key: ["session", "caller"],
+	columns: { session: SessionId, callerKey: CallerKey, ticks: json(arr(str()), { version: 1 }) },
+	key: ["session", "callerKey"],
 });
 
 /** Who makes the probe's sessions: the probe, as plugin server code. */
-const PROBE_SOURCE = { kind: "plugin", plugin: "p4-test-probe" } as const;
+// Its own plugin name: the name the test server loads it by.
+const PROBE_SOURCE: Source = { kind: "plugin", plugin: "p4-test-probe" as PluginName };
 
 export default defineFacet((host) => {
 	host.serve(ProbeAgents, (_params, self) => {
@@ -44,18 +50,18 @@ export default defineFacet((host) => {
 				{ map: ({ ticks }) => ({ ticks }), reads: ["ticks"] },
 				{
 					// The key.
-					one: ({ session, caller }: { session: string; caller: string }) =>
-						query(Answers).where((a) => and(eq(a.session, session), eq(a.caller, caller))),
+					one: ({ session, callerKey }: { session: SessionId; callerKey: CallerKey }) =>
+						query(Answers).where((a) => and(eq(a.session, session), eq(a.callerKey, callerKey))),
 				},
 			),
-			letIn: ({ session, caller, ticks }, ctx) =>
+			letIn: ({ session, callerKey, ticks }, ctx) =>
 				self.tx(async (tx) => {
-					tx.put(answers, { session, caller, ticks });
+					tx.put(answers, { session, callerKey, ticks });
 					return null;
 				}, ctx),
-			shut: ({ session, caller }, ctx) =>
+			shut: ({ session, callerKey }, ctx) =>
 				self.tx(async (tx) => {
-					tx.delete(answers, { session, caller });
+					tx.delete(answers, { session, callerKey });
 					return null;
 				}, ctx),
 		};
@@ -75,13 +81,14 @@ export default defineFacet((host) => {
 		self.contribute(ServerCommands, {
 			name: "probe.start",
 			run: async (ctx) => {
-				const { workspace: session } = await makeWorkspace(
+				const made = await makeWorkspace(
 					things,
 					SessionWorkspace,
 					{ workspace: await things.pi({}, ctx), name: `probe-${held.length + 1}`, input: {}, by: PROBE_SOURCE },
 					ctx,
 				);
 				// Held past the command's answer, until this object ends.
+				const session = sessionOf(made.workspace);
 				const probe = runtime.value.host.hold(Probe, { session }, BACKGROUND_CONTEXT);
 				held.push(probe);
 				await until(probe.state, (state) => state.kind === "live", ctx);
@@ -107,7 +114,9 @@ export default defineFacet((host) => {
 		const agents = self.get(ProbeAgents, {});
 		self.contribute(ServerCommands, {
 			name: "probe.commit",
-			run: async (ctx) => agents.letIn({ session: "committed", caller: "server", ticks: [] }, ctx),
+			// The command's own session and caller key: text the test reads back.
+			run: async (ctx) =>
+				agents.letIn({ session: "committed" as SessionId, callerKey: "server" as CallerKey, ticks: [] }, ctx),
 		});
 	});
 	contribute(host, "probe.routes", (self) => {

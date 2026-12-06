@@ -59,6 +59,14 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 
 Examples are from `apps/p4/plugins/notes/` unless named.
 
+**Planned** ([ERNDL-1539 Names: every declared name is `<package>.<name>`, checked at
+registration](https://linear.app/earendil/issue/ERNDL-1539)): every name a plugin declares (kind, workspace kind,
+interface, store, table, another object, messages' namespace, mark, Selection, preference, view and app id,
+component, entry kind) becomes `<package>.<name>` (`@earendil-works/p4-notes.notes`), made only by
+`plugin("<package>")` and refused at registration in any other package; routes go under `/x/<package>/`. Ticks,
+members, columns, indexes, message keys, tools and code-mode namespaces stay short. [target-api.md](target-api.md) §2
+"Names"; the table shows main's names until it lands.
+
 | What | Its name | Example |
 | --- | --- | --- |
 | folder, package | `plugins/<plugin>/`, `@earendil-works/p4-<plugin>` | `notes/package.json` |
@@ -79,7 +87,44 @@ Examples are from `apps/p4/plugins/notes/` unless named.
 | log and error text | starts with `<plugin>: ` | `notes: <id> has no note <id>` (`store.ts`) |
 | test | `describe` the mechanism, `it` the rule; never a review round | `notes/test/server.test.ts` |
 
+## Ids, keys and fields
+
+Every id, key, kind name, time, path and view id is a brand (target §2, "Typed ids"): a type and a schema constant of
+one name from `/v1`, so a value of one where another belongs doesn't compile.
+
+| What | Type | Field |
+| --- | --- | --- |
+| a workspace, a session, a person, a group | `WorkspaceId`, `SessionId`, `PersonId`, `GroupId` | `workspace`, `session`, `person`, `group` |
+| any thing; a thing of one kind or interface | `ThingId`; `IdOf<typeof Kind>`, aliased `<KindNoun>Id` beside its kind | `thing`; `agentThing`, `machine`, `notebook` |
+| a key a key function makes | `<Noun>Key`: `PartyKey`, `CallerKey`, `SourceKey`, `ItemKey`, `ManagedByKey`, `LinkKey`, `ConversationKey` | `partyKey`, `callerKey`, ...; `conversation` (below) |
+| a kind's name | `KindName` | `kind` |
+| a time | `EpochMs` | `<event>At`: `touchedAt`, `expiresAt` |
+| a folder, a workspace's path text, a view's or an app's id | `FolderPath`, `WorkspacePath`, `ViewId` | `folder`, `path`, `view` |
+| a plugin's own id | `<Noun>Id` in its contract, `Brand<string, "<plugin>.<noun>">` | `note` (a row's own id too) |
+
+- A field holding a key is `<noun>Key` where a `<noun>` field would hold the object itself (`partyKey`: `party`
+  holds a `Party`); a key that is its noun's only identifier is named after the noun (`conversation:
+  ConversationKey`: p4 holds no conversation object). Internal code names its variables the same way.
+- A plugin's own brand is named `<plugin>.<noun>` (`Brand<string, "notes.note">`), as kinds are: brands are told
+  apart by name only, so two plugins' `"device"` ids would pass for each other. With ERNDL-1539 (planned) it is
+  `<package>.<noun>` (`Brand<string, "@earendil-works/p4-notes.note">`), as kinds then are: a convention, since a
+  brand is type-only and `plugin()` makes none.
+- Never a bare `id`, never `of`: a field is named for what it holds. A TypeScript-only tag is `kind`, or the noun it
+  tags where `kind` is taken (`makes: "thing" | "workspace"`). A field that names a role keeps it (`parent`, `madeBy`,
+  `managedBy`, `redeemedBy`, `through`, `from`). Lists are plural.
+- One place makes each brand's values, with one cast and a comment saying why (the make, the people writes, a key
+  function, `defineThing`, the address parser; ERNDL-1539, planned: `plugin(...)`'s methods and `idOfPath`);
+  everything else reads them typed through its schema. Times come from `epochNow()` (the clock), `epochPlus(at, ms)`
+  (a time and a span), `epochOf(ms)` (an outside library's milliseconds, rounded) and `NO_TIME` (no time), all in
+  `/v1`.
+  Tests make theirs with `ids` (`/v1/testing`, testing.md).
+- Tick names have no brand: Chord's `TickName<C>` where the kind is known.
+
 ## Exceptions
 
 - The coding tools keep Durable's tool names: `read`, `write`, `edit`, `bash`.
 - A kind with many actions may have one tool with a tagged action.
+- A value that is an external library's own object, used as it is (Elanor's chip, also in stored drafts; Durable's
+  inbox item; pi-ai's tool call), keeps its field names (`id`); a type p4 declares follows the rule, also for a value
+  from Durable or pi-ai (a transcript's `ToolCall.toolCall`, a queued row's `item`).
+- The host bridge's region `id` is a wire format the native hosts share, kept as it is.

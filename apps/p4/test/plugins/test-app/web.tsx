@@ -12,7 +12,14 @@
 // things plugin's own views (`things.person`, `things.group`). The global app and the tabs host put a marker into the
 // top bar's slot (`TopBarSlot`).
 
-import { defineFacet, defineMessages, Translations } from "@earendil-works/p4/v1";
+import {
+	defineFacet,
+	defineMessages,
+	type PersonId,
+	Translations,
+	type ViewId,
+	type WorkspaceId,
+} from "@earendil-works/p4/v1";
 import {
 	type AppProps,
 	activatePane,
@@ -22,6 +29,7 @@ import {
 	groupOf,
 	HostedView,
 	type OnPiece,
+	type PaneId,
 	PaneLayout,
 	type PaneNode,
 	paneTree,
@@ -143,7 +151,7 @@ function AppProbe({ app, root, path, focus, route }: AppProps<string | undefined
 		<section
 			data-app={app}
 			data-focus={focus === null ? "" : keyOf(focus)}
-			data-path={path.map(({ id, present }) => (present ? id : `(${id})`)).join("/")}
+			data-path={path.map(({ workspace, present }) => (present ? workspace : `(${workspace})`)).join("/")}
 			data-root={root ?? ""}
 			data-tab={tab ?? ""}
 		>
@@ -156,7 +164,7 @@ function AppProbe({ app, root, path, focus, route }: AppProps<string | undefined
 				t2
 			</button>
 			{focus?.kind === "workspace" ? (
-				<HostedView target={focus} view="test-app.items" piece={route.inner} onPiece={onItems} />
+				<HostedView target={focus} view={"test-app.items" as ViewId} piece={route.inner} onPiece={onItems} />
 			) : null}
 		</section>
 	);
@@ -187,8 +195,9 @@ function SheetProbe() {
 function OpenProbe() {
 	const host = useViewHost();
 	const goTo = useOpenWorkspace();
+	// The id typed in the page: made here, as the address's are.
 	const typed = (button: HTMLElement) =>
-		(button.parentElement!.querySelector("[data-open-id]") as HTMLInputElement).value;
+		(button.parentElement!.querySelector("[data-open-id]") as HTMLInputElement).value as WorkspaceId;
 	return (
 		<span>
 			<input data-open-id="" />
@@ -210,7 +219,7 @@ function OpenProbe() {
 					const workspace = typed(event.currentTarget);
 					const person = (
 						event.currentTarget.parentElement!.querySelector("[data-open-person]") as HTMLInputElement
-					).value;
+					).value as PersonId;
 					host.openTarget(
 						person === "" ? { kind: "workspace", workspace } : { kind: "person", workspace, person },
 						{ kind: "settings" },
@@ -295,23 +304,31 @@ function Throws(): never {
 	throw new Error("the test app's view threw");
 }
 
+/** The nested layout's two panes: their ids are made here, where the layout gets them. */
+const ITEMS = ["p1", "p2"] as PaneId[];
+
+/** A tab's pane: the tabs host keys its tabs by the address's workspace text, its pane ids made here. */
+const tabPane = (key: string) => key as PaneId;
+
 /** A nested pane layout of two panes, the focused one in the route. */
 function Items({ workspace, route }: WorkspaceViewProps<string | undefined>) {
 	const [tree, setTree] = useStoredGrid<PaneNode>(`items.${workspace}`, {
 		parse: parsePaneTree,
-		initial: paneTree(["p1", "p2"]),
+		initial: paneTree(ITEMS),
 	});
-	const panes = ["p1", "p2"].map((id) => ({ id, title: id, closable: true, render: () => <p data-item={id} /> }));
+	const panes = ITEMS.map((pane) => ({ pane, title: pane, closable: true, render: () => <p data-item={pane} /> }));
+	// The address's piece names one of the items: a pane's id, read back as one.
+	const focused = route.value as PaneId | undefined;
 	return (
 		<div data-items={workspace} data-focused={route.value ?? ""} style={{ height: 300 }}>
 			<PaneLayout
 				panes={panes}
 				tree={tree}
 				onChange={setTree}
-				focused={route.value}
+				focused={focused}
 				onFocus={(pane) => route.go(pane)}
 				onClose={(closed) => {
-					const next = closePanes(tree, closed, route.value);
+					const next = closePanes(tree, closed, focused);
 					setTree(next.tree);
 					if (next.focus !== route.value) route.replace(next.focus);
 				}}
@@ -360,15 +377,15 @@ function Tabs({ workspace, route }: WorkspaceViewProps<Focus>) {
 	const focus = route.value;
 	// A tab's view and piece; the focused one also shown in its group.
 	const withTab = (key: string, view: string, piece: readonly string[], shown: boolean): TabsGrid => {
-		const tree = grid.tabs[key] !== undefined ? grid.tree : paneTree([...Object.keys(grid.tabs), key]);
-		return { tree: shown ? activatePane(tree, key) : tree, tabs: { ...grid.tabs, [key]: { view, piece } } };
+		const tree = grid.tabs[key] !== undefined ? grid.tree : paneTree([...Object.keys(grid.tabs), key].map(tabPane));
+		return { tree: shown ? activatePane(tree, tabPane(key)) : tree, tabs: { ...grid.tabs, [key]: { view, piece } } };
 	};
 	const focusedKey = focus?.workspace;
 	if (
 		focus !== undefined &&
 		(grid.tabs[focus.workspace]?.view !== focus.view ||
 			!same(grid.tabs[focus.workspace]?.piece, route.inner) ||
-			groupOf(grid.tree, focus.workspace)?.active !== focus.workspace)
+			groupOf(grid.tree, tabPane(focus.workspace))?.active !== focus.workspace)
 	) {
 		queueMicrotask(() => setGrid(withTab(focus.workspace, focus.view, route.inner, true)));
 	}
@@ -382,13 +399,13 @@ function Tabs({ workspace, route }: WorkspaceViewProps<Focus>) {
 					: route.replace({ workspace: key, view: tab.view }, next)
 				: setGrid(withTab(key, tab.view, next, false));
 		return {
-			id: key,
+			pane: tabPane(key),
 			title: key,
 			closable: true,
 			render: () => (
 				<HostedView
-					target={{ kind: "workspace", workspace: key }}
-					view={tab.view}
+					target={{ kind: "workspace", workspace: key as WorkspaceId }}
+					view={tab.view as ViewId}
 					piece={piece}
 					onPiece={onPiece}
 				/>
@@ -427,14 +444,16 @@ function Tabs({ workspace, route }: WorkspaceViewProps<Focus>) {
 				tree={grid.tree}
 				onChange={(tree) => setGrid({ ...grid, tree })}
 				onExternalDrop={(_at, drop) => route.go({ workspace: drop.key, view: "test-app.items" }, [])}
-				focused={focusedKey}
+				focused={focusedKey === undefined ? undefined : tabPane(focusedKey)}
 				onFocus={(key) => {
 					const tab = grid.tabs[key];
 					if (tab !== undefined) route.go({ workspace: key, view: tab.view }, tab.piece);
 				}}
 				onClose={(closed) => {
-					const next = closePanes(grid.tree, closed, focusedKey);
-					const tabs = Object.fromEntries(Object.entries(grid.tabs).filter(([key]) => !closed.includes(key)));
+					const next = closePanes(grid.tree, closed, focusedKey === undefined ? undefined : tabPane(focusedKey));
+					const tabs = Object.fromEntries(
+						Object.entries(grid.tabs).filter(([key]) => !closed.includes(tabPane(key))),
+					);
 					setGrid({ tree: next.tree, tabs });
 					const tab = next.focus === undefined ? undefined : tabs[next.focus];
 					if (next.focus !== focusedKey)

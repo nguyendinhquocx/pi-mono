@@ -38,7 +38,8 @@ import {
 	NodeExecutionEnv,
 	uploadSession,
 } from "@earendil-works/p4/v1/server";
-import type { BackupStatus } from "../plugins/backup/contract.ts";
+import { ids } from "@earendil-works/p4/v1/testing";
+import type { BackupStatus, DeviceId } from "../plugins/backup/contract.ts";
 import { StreamedUpload } from "../plugins/backup/streamed-upload.ts";
 import { BackupUploader } from "../plugins/backup/uploader.ts";
 import { benchResults } from "./support/result.ts";
@@ -164,8 +165,9 @@ async function upload(dir: string): Promise<void> {
 		uploader = new BackupUploader({
 			sync: { uploadSession, FlushScheduler, FileSyncStateStore },
 			store: session.store,
-			session: "s1",
-			device: "bench",
+			name: "s1",
+			// The bench's device: made here, as a Pi makes its own once.
+			device: "bench" as DeviceId,
 			remote: new FileSystemSyncRemote(files, target),
 			bookmarks: join(dir, "backup", "t1"),
 			files,
@@ -199,7 +201,7 @@ async function relay(dir: string): Promise<void> {
 	const peak = await peakOver(async () => {
 		await Promise.all(
 			Array.from({ length: 10 }, async (_, i) => {
-				const session = `s${i}`;
+				const session = ids.session(`s${i}`);
 				const upload = new StreamedUpload(session, (body) =>
 					remote.putBatch(session, 0, 1, "bench", body, context),
 				);

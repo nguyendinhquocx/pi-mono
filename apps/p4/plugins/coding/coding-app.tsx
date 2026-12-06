@@ -7,7 +7,7 @@
 // state.
 
 import type { PathRow } from "@earendil-works/p4/v1";
-import { SessionWorkspace } from "@earendil-works/p4/v1";
+import { SessionWorkspace, sessionOf, type WorkspaceId } from "@earendil-works/p4/v1";
 import {
 	type AppProps,
 	HostedView,
@@ -36,7 +36,7 @@ import { Start, StartGear } from "./start.tsx";
 export function CodingApp({ root, path, focus, route }: AppProps<CodingRoute>) {
 	const { t } = useMessages(messages);
 	if (root === null) return <Empty data="no-coding" text={t("noCoding")} />;
-	const rootPath = path.slice(0, path.findIndex((row) => row.id === root) + 1);
+	const rootPath = path.slice(0, path.findIndex((row) => row.workspace === root) + 1);
 	return (
 		// One rail per root: another Coding's starts afresh.
 		<RailTreeProvider focus={focus} key={root} path={path} rootPath={rootPath}>
@@ -60,7 +60,7 @@ function Main({
 	focus,
 	route,
 }: {
-	readonly root: string;
+	readonly root: WorkspaceId;
 	readonly path: readonly PathRow[];
 	readonly focus: Target | null;
 	readonly route: ViewRoute<CodingRoute>;
@@ -73,7 +73,8 @@ function Main({
 	if (focus.kind === "workspace") {
 		// The focus's own path row: the path ends at the focused workspace.
 		const kind = path.at(-1)!.kind;
-		if (kind === SessionWorkspace.name) return <SessionFrame key={focus.workspace} session={focus.workspace} />;
+		if (kind === SessionWorkspace.name)
+			return <SessionFrame key={focus.workspace} session={sessionOf(focus.workspace)} />;
 		if (kind === Project.name) return <ProjectScreen key={focus.workspace} path={path} project={focus.workspace} />;
 	}
 	return <HostedFocus route={route} target={focus} />;

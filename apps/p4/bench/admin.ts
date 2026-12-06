@@ -11,8 +11,10 @@
 
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, type Source } from "@earendil-works/p4/v1";
-import { DESKTOP, type OpenedPage, openPage } from "@earendil-works/p4/v1/testing";
+import { DESKTOP, ids, type OpenedPage, openPage } from "@earendil-works/p4/v1/testing";
 import { ThingsStore } from "../plugins/things/contract.server.ts";
+import { NO_PARENT } from "../plugins/things/tables.ts";
+import { Plain } from "../plugins/things/workspace.ts";
 import { benchResults } from "./support/result.ts";
 import { plantTeam } from "./support/team.ts";
 
@@ -21,7 +23,7 @@ if (process.env.CHROMIUM_BIN === undefined)
 
 const results = benchResults("admin");
 const ROUNDS = results.runs(5, 2);
-const BY: Source = { kind: "plugin", plugin: "bench" };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("bench") };
 const GRID = fileURLToPath(new URL("./plugins/admin-grid/", import.meta.url));
 
 /** The bench's tree, as its server made it. */
@@ -42,8 +44,8 @@ const page = await openPage(
 		as: (server, ctx) =>
 			server.host.root(async (rctx) => {
 				const store = await rctx.get(ThingsStore, {});
-				const pi = (await store.workspaces.children.page({ parent: "" }, 1, rctx)).items[0]!.workspace;
-				const team = await plantTeam(store, pi, { sessionKind: "things.plain", by: BY }, rctx);
+				const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, rctx)).items[0]!.workspace;
+				const team = await plantTeam(store, pi, { sessionKind: Plain.name, by: BY }, rctx);
 				const owner = await store.machineOwner({}, rctx);
 				made = {
 					pi,
@@ -53,7 +55,7 @@ const page = await openPage(
 					workspaces: [...team.projects, team.coding],
 					owner: owner.person,
 				};
-				return { kind: "person", id: owner.person, name: owner.name };
+				return { kind: "person", person: owner.person, name: owner.name };
 			}, ctx),
 	},
 	context,
@@ -102,7 +104,7 @@ async function treeNumbers(page: OpenedPage, made: Made): Promise<void> {
 async function tabNumbers(page: OpenedPage, made: Made): Promise<void> {
 	const keys = made.workspaces.map((workspace) => `w.${workspace}`);
 	const grid = {
-		tree: { kind: "group", id: "g1", tabs: keys, active: keys[0] },
+		tree: { kind: "group", paneGroup: "g1", tabs: keys, active: keys[0] },
 		tabs: Object.fromEntries(
 			keys.map((key, at) => [
 				key,

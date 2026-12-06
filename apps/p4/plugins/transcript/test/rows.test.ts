@@ -59,7 +59,7 @@ const kinds = (rows: readonly Row[]) => rows.map((row) => row.kind);
 describe("committed rows", () => {
 	it("draws an input entry as a user row, as Durable's own pi.user", () => {
 		id = 0;
-		const author = { kind: "person", id: "p1", name: "Ann" };
+		const author = { kind: "person", person: "p1", name: "Ann" };
 		const input = entry(
 			INPUT_ENTRY,
 			{ role: "user", content: [{ type: "text", text: "hi" }], timestamp: 1 },
@@ -88,7 +88,7 @@ describe("committed rows", () => {
 		]);
 		const activity = rows[3] as Extract<Row, { kind: "activity" }>;
 		assert.deepEqual(
-			activity.calls.map(({ id, result }) => [id, result !== undefined]),
+			activity.calls.map(({ toolCall, result }) => [toolCall, result !== undefined]),
 			[
 				["c1", true],
 				["c2", true],
@@ -145,7 +145,10 @@ describe("a result whose call isn't loaded", () => {
 		const rows = committedRows(items, new Set(["act:o1"]), cache, calls);
 		assert.deepEqual(kinds(rows), ["edge", "activity", "call", "user"]);
 		const orphan = rows[2] as Extract<Row, { kind: "call" }>;
-		assert.deepEqual([orphan.call.id, orphan.call.name, orphan.call.result !== undefined], ["o1", "bash", true]);
+		assert.deepEqual(
+			[orphan.call.toolCall, orphan.call.name, orphan.call.result !== undefined],
+			["o1", "bash", true],
+		);
 		const paged = committedRows([earlier, ...items.slice(1)], new Set(["act:o1"]), cache, calls);
 		assert.deepEqual(kinds(paged), ["edge", "activity", "call", "user"]);
 		assert.deepEqual((paged[2] as Extract<Row, { kind: "call" }>).call.args, { command: "ls" });

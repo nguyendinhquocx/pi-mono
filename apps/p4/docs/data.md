@@ -5,6 +5,9 @@ edited in place. Chord refuses a store whose recorded version has another defini
 owning object fails `broken`, its data unread. For the things store that stops the Pi, as dropping a column from
 `things.secrets` at version 1 did.
 
+Until [ERNDL-1539](https://linear.app/earendil/issue/ERNDL-1539) lands, renames are made in place and deploys start
+from fresh data (Mario, 2026-12-05).
+
 ## What is stored, and what versions it
 
 | Stored | Its version | A change is |
@@ -18,13 +21,25 @@ owning object fails `broken`, its data unread. For the things store that stops t
 An older store migrates when its object activates, one version at a time (a restored backup too:
 `store/import-migration.ts`); a fresh store gets the newest version. A store newer than the code is refused.
 
+A brand changes nothing stored: `str<ThingId>()` is `str()` in the fingerprint, so typing a column's ids
+(names.md "Ids, keys and fields") bumps no version, and it is checked wherever the column is named (a key in
+`tx.get`, `update`, `delete` or a cache lookup, a condition such as `eq` or `inArray`): a swapped or plain id there
+doesn't compile. Renaming a column changes the fingerprint: an `evolveTable` step, unless made in place (above).
+
+**Planned:** [ERNDL-1539 Names: every declared name is `<package>.<name>`, checked at
+registration](https://linear.app/earendil/issue/ERNDL-1539) moves every built-in name to `<package>.<name>` in one
+step, and with it the names stored data holds: things-store rows naming a kind, tick rows' `@make:<kind>`, marks,
+Selection and preference names, Chord tables and documents. Those change in place, an exception to this doc's rules:
+no version, no migration and no test opening the old store for names; the deploy that lands it starts from fresh data
+([target-api.md](target-api.md) §2 "Names", §23).
+
 ## A table: `evolveTable`
 
 ```ts
 // things/tables.ts: the column goes in version 2; version 1 stays, it is the history's base
 const SecretsV1 = defineTable("things.secrets", {
 	version: 1,
-	columns: { tokenHash: str(), thing: str(), vault: str(), vaultKind: str(), reference: str() },
+	columns: { tokenHash: str(), thing: ThingId, vault: ThingId, vaultKind: str(), reference: str() },
 	key: ["tokenHash"],
 	indexes: { by_thing: ["thing", "tokenHash"], by_vault: ["vault", "tokenHash"] },
 });
@@ -119,7 +134,7 @@ type-checks and passes (on main, the things store's `things.invites` version 2 h
 const OldStore = local("notes.store", {
 	version: 1,
 	params: {},
-	members: { put: method(obj({ notebook: str(), id: str(), text: str() })) },
+	members: { put: method(obj({ notebook: NotebookId, note: NoteId, text: str() })) },
 });
 const oldFacet = defineFacet((host) => {
 	host.serve(OldStore, (_params, self) => {
@@ -131,11 +146,14 @@ const oldFacet = defineFacet((host) => {
 it("reads the notes version 1 wrote", async () => {
 	const path = join(await mkdtemp(join(tmpdir(), "notes-")), "store.db");
 	await on(path, oldFacet, async (host) => {
-		await (await host.get(OldStore, {}, context)).put({ notebook: "n", id: "a", text: "hi" }, context);
+		// The note's id is the plugin's own brand: the old store's row names it as version 1 made it.
+		const row = { notebook: ids.thing("n", NotesKind), note: "a" as NoteId, text: "hi" };
+		await (await host.get(OldStore, {}, context)).put(row, context);
 	});
 	await on(path, defineFacet((host) => serveStore(host)), async (host) => {
-		const page = await (await host.get(NotesStore, {}, context)).notes.of.page({ notebook: "n" }, 10, context);
-		assert.deepEqual(page.items, [{ id: "a", text: "hi", pinned: false }]);
+		const notebook = ids.thing("n", NotesKind);
+		const page = await (await host.get(NotesStore, {}, context)).notes.ofNotebook.page({ notebook }, 10, context);
+		assert.deepEqual(page.items, [{ note: "a", text: "hi", pinned: false }]);
 	});
 });
 

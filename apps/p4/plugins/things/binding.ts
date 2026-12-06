@@ -6,7 +6,7 @@
 // `useThingAs` through `pageBinding`, on what the server advertises (`ThingKindsView`) and this page's version chain
 // of the kind, which adds `not_on_this_host` (the page lacks the kind's page facet, or has another build of it).
 
-import { type JsonValue, PluginError, type TableItem } from "@earendil-works/p4/v1";
+import { type JsonValue, type KindName, PluginError, type PluginName, type TableItem } from "@earendil-works/p4/v1";
 import type { InterfaceEntry, ServedBinding } from "./contract.server.ts";
 import { contradicts, type InterfaceIdentity } from "./interface.ts";
 import type { KindVersion } from "./kind.ts";
@@ -33,7 +33,7 @@ export type Selection<B extends Bindable = ServedBinding> =
  */
 export function selectBinding<B extends Bindable>(
 	wants: InterfaceIdentity,
-	kind: string,
+	kind: KindName,
 	item: TableItem<{ readonly served: readonly B[] }> | undefined,
 	owner: TableItem<Pick<InterfaceEntry, "versions">> | undefined,
 ): Selection<B> {
@@ -62,11 +62,16 @@ export function selectBinding<B extends Bindable>(
 
 /** What the server advertises for binding (`ThingKindsView`): every kind's data, and every interface's owner. */
 export type Advertised = {
-	readonly kinds: ReadonlyMap<string, KindView>;
+	readonly kinds: ReadonlyMap<KindName, KindView>;
 	readonly interfaces: Readonly<
-		Record<string, { readonly plugin: string; readonly versions: readonly InterfaceIdentity[] }>
+		Record<string, { readonly plugin: PluginName; readonly versions: readonly InterfaceIdentity[] }>
 	>;
 };
+
+/** The kinds view's record (`ThingKindsView.kinds`) as `Advertised` holds it: by kind name, the record's keys. */
+export function advertisedKinds(kinds: Readonly<Record<string, KindView>>): ReadonlyMap<KindName, KindView> {
+	return new Map(Object.entries(kinds) as [KindName, KindView][]);
+}
 
 /** A version the page may bind: one the server binds and this page knows, with this page's contract handle. */
 export type PageBinding = Bindable & { readonly contract: KindVersion["contract"] };
@@ -79,7 +84,7 @@ export type PageBinding = Bindable & { readonly contract: KindVersion["contract"
  */
 export function pageBinding(
 	wants: InterfaceIdentity,
-	kind: string,
+	kind: KindName,
 	chain: readonly KindVersion[] | undefined,
 	advertised: Advertised,
 ): Selection<PageBinding> {
@@ -111,7 +116,7 @@ function registration<B extends Bindable>(served: KindView, bindings: readonly B
 }
 
 /** The refusal of a kind whose registration this page lacks (its plugin's page facet, or the same build of it). */
-function notOnThisPage(kind: string, plugin: string, why: string): Selection<PageBinding> {
+function notOnThisPage(kind: KindName, plugin: PluginName, why: string): Selection<PageBinding> {
 	return refused(
 		"not_on_this_host",
 		`${kind} isn't on this page (${why}): reload the page or check the ${plugin} plugin's web facet`,
@@ -122,7 +127,7 @@ function notOnThisPage(kind: string, plugin: string, why: string): Selection<Pag
 /** Why no version `served` of `kind` (from `plugin`) fits `wants`: another copy of that version, or no such version. */
 function noBinding<B extends Bindable>(
 	wants: InterfaceIdentity,
-	kind: string,
+	kind: KindName,
 	plugin: string,
 	served: readonly Bindable[],
 ): Selection<B> {

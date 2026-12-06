@@ -20,6 +20,7 @@ import {
 	queries,
 	query,
 	str,
+	ThingId,
 	until,
 } from "@earendil-works/p4/v1";
 import { KindHooks } from "../contract.server.ts";
@@ -90,7 +91,7 @@ export const DEVICES: PluginFacet<P4Principal> = {
 /** The remote devices' addresses, by thing: the remote plugin's own table. */
 const Addresses = defineTable("test.remote.addresses", {
 	version: 1,
-	columns: { thing: str(), host: str() },
+	columns: { thing: ThingId, host: str() },
 	key: ["thing"],
 });
 
@@ -99,9 +100,9 @@ export const RemoteStore = local("test.remote.store", {
 	version: 1,
 	params: {},
 	members: {
-		addresses: queries(obj({ thing: str(), host: str() }), { one: obj({ thing: str() }) }),
-		put: method(obj({ thing: str(), host: str() })),
-		clear: method(obj({ thing: str() })),
+		addresses: queries(obj({ thing: ThingId, host: str() }), { one: obj({ thing: ThingId }) }),
+		put: method(obj({ thing: ThingId, host: str() })),
+		clear: method(obj({ thing: ThingId })),
 	},
 });
 
@@ -117,7 +118,7 @@ export const REMOTE: PluginFacet<P4Principal> = {
 					rows,
 					{ map: ({ thing, host: at }) => ({ thing, host: at }) },
 					{
-						one: ({ thing }: { thing: string }) => query(Addresses).where((r) => eq(r.thing, thing)),
+						one: ({ thing }: { thing: ThingId }) => query(Addresses).where((r) => eq(r.thing, thing)),
 					},
 				),
 				put: (row, ctx) =>

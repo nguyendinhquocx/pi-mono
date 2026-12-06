@@ -24,12 +24,13 @@ import {
 	str,
 } from "@earendil-works/p4/v1";
 import { openNodeSqliteDatabase } from "@earendil-works/p4/v1/server";
+import { ids } from "@earendil-works/p4/v1/testing";
 import { ThingsStore } from "../contract.server.ts";
-import type { Source } from "../contract.ts";
-import { InvitesV1 } from "../people.ts";
+import { type Source, sourceKey } from "../contract.ts";
+import { type InviteId, InvitesV1 } from "../people.ts";
 import { THINGS, type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: "test" };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
 
 let w: World;
 let store: Reference<typeof ThingsStore>;
@@ -66,17 +67,20 @@ describe("groups", () => {
 	it("hold a person once per source; another source's row keeps them in; `removeMember` keeps a share's row", async () => {
 		const ada = await store.createPerson({ name: "Ada", madeBy: BY }, context);
 		const kids = await store.makeGroup({ name: "Kids", managedBy: { kind: "people" }, outside: false }, context);
-		const share: Source = { kind: "thing", thing: "share" };
+		const share: Source = { kind: "thing", thing: ids.thing("share") };
 		await store.addToGroup({ group: kids, person: ada, source: BY }, context);
 		await store.addToGroup({ group: kids, person: ada, source: share }, context);
 		const rows = async () =>
-			(await store.groupMembers.of.page({ group: kids, person: ada }, 10, context)).items
+			(await store.groupMembers.one.page({ group: kids, person: ada }, 10, context)).items
 				.map(({ source }) => source.kind)
 				.sort();
 		assert.deepEqual(await rows(), ["plugin", "thing"]);
 		await store.removeFromGroup({ group: kids, person: ada, source: BY }, context);
 		assert.deepEqual(await rows(), ["thing"]);
-		await store.addToGroup({ group: kids, person: ada, source: { kind: "person", person: "mario" } }, context);
+		await store.addToGroup(
+			{ group: kids, person: ada, source: { kind: "person", person: ids.person("mario") } },
+			context,
+		);
 		await store.removeMember({ group: kids, person: ada }, context);
 		assert.deepEqual(await rows(), ["thing"]);
 	});
@@ -85,7 +89,10 @@ describe("groups", () => {
 describe("a provider's groups", () => {
 	it("are replaced per person by `setProviderGroups`, made when missing, other sources' rows kept", async () => {
 		const ada = await store.createPerson({ name: "Ada", madeBy: BY }, context);
-		await store.setProviderGroups({ provider: "radius", person: ada, groups: ["staff", "admins"] }, context);
+		await store.setProviderGroups(
+			{ provider: ids.thing("radius"), person: ada, groups: ["staff", "admins"] },
+			context,
+		);
 		const names = async () => {
 			const rows = (await store.groupMembers.ofPerson.page({ person: ada }, 10, context)).items;
 			const groups = (await store.groups.ofIds.page({ groups: rows.map(({ group }) => group) }, 10, context)).items;
@@ -94,11 +101,14 @@ describe("a provider's groups", () => {
 		assert.deepEqual(await names(), ["admins provider", "staff provider"]);
 		const kids = await store.makeGroup({ name: "Kids", managedBy: { kind: "people" }, outside: false }, context);
 		await store.addToGroup({ group: kids, person: ada, source: BY }, context);
-		await store.setProviderGroups({ provider: "radius", person: ada, groups: ["staff"] }, context);
+		await store.setProviderGroups({ provider: ids.thing("radius"), person: ada, groups: ["staff"] }, context);
 		assert.deepEqual(await names(), ["Kids people", "staff provider"]);
 		// The same name again is the same group.
 		const before = w.rows("groups").length;
-		await store.setProviderGroups({ provider: "radius", person: ada, groups: ["staff", "admins"] }, context);
+		await store.setProviderGroups(
+			{ provider: ids.thing("radius"), person: ada, groups: ["staff", "admins"] },
+			context,
+		);
 		assert.equal(w.rows("groups").length, before);
 	});
 });
@@ -110,8 +120,11 @@ describe("a provider's groups", () => {
 const OldStore = local("things.store", {
 	version: 1,
 	params: {},
-	members: { putLink: method(obj({ invite: str(), name: str() })) },
+	members: { putLink: method(obj({ invite: str<InviteId>(), name: str() })) },
 });
+
+/** When the old link expires: far ahead, so it stays open. */
+const EXPIRES = ids.epochMs(4_000_000_000_000);
 
 describe("an old store's invite links", () => {
 	it("open with the name the inviter typed as their note", async () => {
@@ -136,15 +149,15 @@ describe("an old store's invite links", () => {
 								tx.put(invites, {
 									invite,
 									hash: "h",
-									workspace: "w",
+									workspace: ids.workspace("w"),
 									role: "member",
 									name,
-									expires: Date.now() + 60_000,
+									expiresAt: EXPIRES,
 									several: false,
-									group: "",
+									group: ids.group(""),
 									by: BY,
-									byKey: "plugin/test",
-									redeemedBy: "",
+									byKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test") }),
+									redeemedBy: ids.person(""),
 								});
 								return null;
 							}, ctx),
@@ -152,7 +165,8 @@ describe("an old store's invite links", () => {
 				}),
 			);
 			await host.load([{ name: THINGS.name, facet }], context);
-			await (await host.get(OldStore, {}, context)).putLink({ invite: "old", name: "for Leo" }, context);
+			// The old code's link id, as its invite write made one.
+			await (await host.get(OldStore, {}, context)).putLink({ invite: "old" as InviteId, name: "for Leo" }, context);
 			await host.close(context);
 			await old.close(context);
 			assert.deepEqual(errors, []);

@@ -7,6 +7,10 @@ kind: a number people and agents count up), `rc-team` (workspace kinds, apps and
 and `rc-ops` (server code and people driving a real server). Every block below is an excerpt from those checked files,
 with the imports it uses; `cd apps/p4 && npm run check` type-checks them and `npm run test:recipes` runs their tests.
 They aren't installed: copy one into `apps/p4/plugins/<name>/` (fixing its relative test imports) and rename.
+Their names are written by hand with the raw definers, as main has them; [ERNDL-1539 Names: every declared name is
+`<package>.<name>`, checked at registration](https://linear.app/earendil/issue/ERNDL-1539) (planned) makes them
+`<package>.<name>` through `plugin("<package>")` ([target-api.md](target-api.md) §2 "Names"), and the recipes follow
+when it lands.
 
 ---
 
@@ -52,12 +56,13 @@ export const TallyKind = defineThing("tally.tally", {
 
 ```ts
 // rc-tally/store.ts
-import { defineTable, eq, type FacetHost, int, type P4Principal, query, str } from "@earendil-works/p4/v1";
+import { defineTable, eq, type FacetHost, int, type P4Principal, query } from "@earendil-works/p4/v1";
+import { TallyId } from "./contract.ts";
 
 /** One row per tally. */
 const Rows = defineTable("tally.rows", {
   version: 1,
-  columns: { tally: str(), count: int(), goal: int() },
+  columns: { tally: TallyId, count: int(), goal: int() },
   key: ["tally"],
 });
 
@@ -69,8 +74,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
       rows: self.queries(
         rows,
         { map: ({ count, goal }) => ({ count, goal }), reads: ["count", "goal"] },
-        // The key.
-        { of: ({ tally }: { tally: string }) => query(Rows).where((row) => eq(row.tally, tally)) },
+        // The key: typed by its column, so only a TallyId passes (keys and conditions are checked by brand).
+        { one: ({ tally }: { tally: TallyId }) => query(Rows).where((row) => eq(row.tally, tally)) },
       ),
       add: ({ tally, by }, ctx) =>
         self.tx(async (tx) => {
@@ -100,7 +105,7 @@ export default defineFacet((host) => {
       const store = self.get(TallyStore, {});
       const counting = self.get(TallyCounting, { tally: thing });
       // Builders: each runs only for a caller granted the member (Read gives all three).
-      const row = () => self.liveQuery(store.rows.of, { tally: thing }, { first: 1 });
+      const row = () => self.liveQuery(store.rows.one, { tally: thing }, { first: 1 });
       return {
         count: () => self.derive([row()], ([{ rows }]) => rows[0]?.count ?? 0),
         goal: () => self.derive([row()], ([{ rows }]) => rows[0]?.goal ?? 0),
@@ -192,7 +197,7 @@ import { TallyKind } from "../contract.ts";
 
   it("starts at the make's start, made by a person with the Make tick", async () => {
     const ann = await k.person("Ann");
-    await k.tick(k.pi, k.pi, { kind: "person", person: ann.id }, makeTick(TallyKind), true); // on Pi itself
+    await k.tick(k.pi, k.pi, { kind: "person", person: ann.person }, makeTick(TallyKind), true); // on Pi itself
     const tally = await k.host.root(
       async (ctx) => {
         const pi = await ctx.get(Workspace, { workspace: k.pi });
@@ -314,14 +319,14 @@ changes state emits after its write committed.
 
 ```ts
 // rc-tally/counting.ts
-import { event, type FacetHost, int, local, method, obj, type P4Principal, str } from "@earendil-works/p4/v1";
-import { Counted } from "./contract.ts";
+import { event, type FacetHost, int, local, method, obj, type P4Principal } from "@earendil-works/p4/v1";
+import { Counted, TallyId } from "./contract.ts";
 import { TallyStore } from "./store.ts";
 
 /** Tally `tally`'s counting: `add` writes, then fires `counted` to every caller granted it. */
 export const TallyCounting = local("tally.counting", {
   version: 1,
-  params: { tally: str() },
+  params: { tally: TallyId },
   members: {
     counted: event(Counted),
     add: method(obj({ by: int() }), int()),
@@ -410,7 +415,7 @@ contract the interface's members merged with its own.
 
 ```ts
 // rc-gauge/contract.ts
-import { defineInterface, defineThing, int, method, obj, str } from "@earendil-works/p4/v1";
+import { defineInterface, defineThing, type IdOf, int, method, obj, str } from "@earendil-works/p4/v1";
 import { messages } from "./messages.ts";
 
 /** A meter, whatever measures it: its level, read through Read. */
@@ -421,6 +426,10 @@ export const MeterV1 = defineInterface("gauge.meter", {
   defaultTicks: { everyone: ["read"], agents: ["read"] },
 });
 
+/** A meter's id, whatever its kind: a thing implementing `gauge.meter`. */
+export type MeterId = IdOf<typeof MeterV1>;
+export const MeterId = str<MeterId>();
+
 /** A meter set by hand: the interface's level and Read, plus its own Set. */
 export const ManualMeter = defineThing("gauge.manual", {
   implements: MeterV1,
@@ -429,7 +438,7 @@ export const ManualMeter = defineThing("gauge.manual", {
   methods: {
     setLevel: method(obj({ level: int({ min: 0, max: 100 }) })),
     /** Sets the level to another meter's in the same workspace: refused unless the caller may read that one. */
-    copyFrom: method(obj({ meter: str() })),
+    copyFrom: method(obj({ meter: MeterId })),
   },
   ticks: { set: { label: messages.message("tickSet"), for: "people", gives: ["read", "setLevel", "copyFrom"] } },
 });
@@ -656,7 +665,7 @@ apps"](target-api.md#views-and-apps).
 
 What an app shows on every screen (a sidebar, a phone's drawer) is held by the app's frame, at its root, for the app's
 whole life, and passed down by context: a drawer reopened, or a navigation inside the app, sends nothing. The example
-is the coding app's rail: `plugins/coding/rail-tree.tsx:47-135` and `plugins/coding/coding-app.tsx:36-80`.
+is the coding app's rail: `plugins/coding/rail-tree.tsx:47-140` and `plugins/coding/coding-app.tsx:36-81`.
 
 - Expansion state lives in the frame too; no cache of your own (the frame's holds are the page's, `useHeld`).
 - A paged list without `screen` belongs to the history entry: right for a view's own list, wrong for an app's chrome.
@@ -668,7 +677,7 @@ shows").
 
 The coding app reads which transcript and composer a coding session uses, and the items its header adds, from its own
 registry `CodingSessionParts` (`/v1/web`). Contribute an entry from your web facet:
-`self.contribute(CodingSessionParts, [{ slot: "header", id: "team.chip", Item: SessionChip }])` (`rc-team/web.tsx`,
+`self.contribute(CodingSessionParts, [{ slot: "header", part: "team.chip", Item: SessionChip }])` (`rc-team/web.tsx`,
 `rc-team/session-chip.tsx`).
 
 
@@ -686,7 +695,7 @@ See: target [§20](target-api.md#20-writing-an-app-the-coding-app) ("The session
 An app shows one settings screen per level in its own piece of the address (Back returns, a link names it): for each
 kind that stacks `nearest`, the thing that applies, read-only from above, with "Override here" and "Use inherited".
 The hub app shows the built-in `Settings` under `~settings`; the flat screen to copy is
-`plugins/coding/settings-screen.tsx:50-131` with `plugins/coding/applies-here.tsx`.
+`plugins/coding/settings-screen.tsx:51-132` with `plugins/coding/applies-here.tsx`.
 
 ```ts
 // rc-team/hub-route.ts
@@ -726,15 +735,15 @@ server](#i-want-to-test-against-a-real-server-with-a-model); commands: [`testing
 
 ```ts
 // rc-ops/setup.ts
-import { type Context, NotesKind, Plain, type Reference } from "@earendil-works/p4/v1";
+import { type Context, type NotebookId, NotesKind, type PersonId, Plain, type Reference, type WorkspaceId } from "@earendil-works/p4/v1";
 import { makeThing, makeWorkspace, type Things } from "@earendil-works/p4/v1/server";
 
 /** Makes "Home" below Pi for person `owner`, with the notebook "Groceries" the agents may only read; their ids. */
 export async function setUpHome(
   things: Reference<typeof Things>,
-  owner: string,
+  owner: PersonId,
   ctx: Context,
-): Promise<{ readonly home: string; readonly notebook: string }> {
+): Promise<{ readonly home: WorkspaceId; readonly notebook: NotebookId }> {
   const pi = await things.pi({}, ctx);
   const by = { kind: "person", person: owner } as const; // made for them: put in, with every workspace tick
   const { workspace: home } = await makeWorkspace(things, Plain, { workspace: pi, name: "Home", input: {}, by }, ctx);
@@ -776,10 +785,10 @@ async function as<T>(who: PagePerson, fn: (ctx: Ctx<P4Principal>) => Promise<T>)
 // rc-ops/test/ops.test.ts
 import { callerKey, Things } from "@earendil-works/p4/v1/server";
 
-/** The ticks `caller` (a principal's `callerKey`) has on `thing` in `workspace` now; none: not let in. */
-function ticksOf(workspace: string, thing: string, caller: string): Promise<readonly string[] | undefined> {
+/** The ticks a principal (its `callerKey`) has on `thing` in `workspace` now; none: not let in. */
+function ticksOf(workspace: WorkspaceId, thing: ThingOrWorkspaceId, callerKey: CallerKey): Promise<readonly string[] | undefined> {
   return asServer(
-    async (ctx) => (await (await ctx.get(Things, {})).answerOf({ workspace, thing, caller }, ctx))?.ticks,
+    async (ctx) => (await (await ctx.get(Things, {})).answerOf({ workspace, thing, callerKey }, ctx))?.ticks,
   );
 }
 ```
@@ -794,10 +803,10 @@ same checks as the add dialog. Offer it only while the workspace's `makes` offer
 
 ```tsx
 // rc-team/new-notebook.tsx
-import { mayMake, NotesKind } from "@earendil-works/p4/v1";
+import { mayMake, NotesKind, type WorkspaceId } from "@earendil-works/p4/v1";
 import { useWatch, useWorkspace } from "@earendil-works/p4/v1/web";
 
-export function NewNotebook({ workspace }: { readonly workspace: string }) {
+export function NewNotebook({ workspace }: { readonly workspace: WorkspaceId }) {
   const held = useWorkspace(workspace);
   const makes = useWatch(held.kind === "ready" ? held.ref.makes : undefined);
   if (makes === undefined || !mayMake(makes, NotesKind)) return null;
@@ -809,7 +818,7 @@ export function NewNotebook({ workspace }: { readonly workspace: string }) {
 
 - `mayMake(makes, Kind)` decides the button; the commit checks again.
 - A workspace kind is made with the parent's `Workspace.makeWorkspace({ kind, name, input })`.
-- `AddThing { workspace, of?, onAdded, onClose }` is the built-in make-or-link dialog.
+- `AddThing { workspace, kind?, onAdded, onClose }` is the built-in make-or-link dialog.
 
 See: target [§8](target-api.md#makes-and-make), [§18](target-api.md#18-reusing-built-ins).
 
@@ -832,7 +841,7 @@ import { callerKey } from "@earendil-works/p4/v1/server";
 
 describe("people", () => {
   it("puts Ann in, and takes her out", async () => {
-    const ANN = { kind: "person", person: ann.id } as const;
+    const ANN = { kind: "person", person: ann.person } as const;
     await as(owner, async (ctx) => {
       const manage = withTicks(await ctx.get(Workspace, { workspace: home }), "managePeople")!;
       await manage.putIn({ party: ANN }, ctx);
@@ -1001,7 +1010,7 @@ import { GaugeStore } from "./store.ts";
       return {
         level: () =>
           self.derive(
-            [self.liveQuery(store.levels.of, { meter: thing }, { first: 1 })],
+            [self.liveQuery(store.levels.one, { meter: thing }, { first: 1 })],
             ([{ rows }]) => rows[0]?.level ?? 0,
           ),
         setLevel: ({ level }, ctx) => store.setLevel({ meter: thing, level }, ctx),
@@ -1010,7 +1019,7 @@ import { GaugeStore } from "./store.ts";
           if (!(gives.value[meter]?.ticks.includes("read") ?? false)) {
             throw forbidden(`gauge: you may not read ${meter}`, { message: messages.message("mayNotRead") });
           }
-          const [row] = (await store.levels.of.page({ meter }, 1, ctx)).items;
+          const [row] = (await store.levels.one.page({ meter }, 1, ctx)).items;
           return store.setLevel({ meter: thing, level: row?.level ?? 0 }, ctx);
         },
       };
@@ -1055,7 +1064,7 @@ import { callerKey } from "@earendil-works/p4/v1/server";
 ```
 ```ts
 // rc-ops/test/ops.test.ts
-import { NotesKind } from "@earendil-works/p4/v1";
+import { NotesKind, type ThingId, type ViewId } from "@earendil-works/p4/v1";
 
   it("moves a thing below in one commit, and deletes it with its last link", async () => {
     const { thing: list } = await as(owner, async (ctx) => {
@@ -1096,7 +1105,7 @@ import { makeWorkspace, Things } from "@earendil-works/p4/v1/server";
   it("moves Work under another workspace, after a report of what stops coming down", async () => {
     const away = await asServer(async (ctx) => {
       const things = await ctx.get(Things, {});
-      const by = { kind: "person", person: owner.id } as const;
+      const by = { kind: "person", person: owner.person } as const;
       const pi = await things.pi({}, ctx);
       return (await makeWorkspace(things, Plain, { workspace: pi, name: "Away", input: {}, by }, ctx)).workspace;
     });
@@ -1115,11 +1124,11 @@ import { makeWorkspace, Things } from "@earendil-works/p4/v1/server";
 ```tsx
 // rc-team/team-rows.tsx
 import { Stack, Text } from "@earendil-works/elanor-react";
-import { type ChildRow } from "@earendil-works/p4/v1";
+import { type ChildRow, type WorkspaceId } from "@earendil-works/p4/v1";
 import { MoveDialog, useMoveDrop, useWatch, useWorkspace, useWorkspaceDrag } from "@earendil-works/p4/v1/web";
 import { useState } from "react";
 
-export function TeamRows({ team, path }: { readonly team: string; readonly path: readonly string[] }) {
+export function TeamRows({ team, path }: { readonly team: WorkspaceId; readonly path: readonly WorkspaceId[] }) {
   const held = useWorkspace(team, { follow: ["children"] });
   const level = useWatch(held.kind === "ready" ? held.ref.children : undefined);
   const moves = useMoveDrop();
@@ -1132,10 +1141,10 @@ export function TeamRows({ team, path }: { readonly team: string; readonly path:
       {moves.view /* the dialog, or the notice of a move made at once */}
       {moves.error === undefined ? null : <Text role="alert">{moves.error}</Text>}
       {moving === undefined ? null : (
-        <MoveDialog kind={moving.kind} onClose={() => setMoving(undefined)} parent={team} workspace={moving.id} />
+        <MoveDialog kind={moving.kind} onClose={() => setMoving(undefined)} parent={team} workspace={moving.workspace} />
       )}
       {(level?.rows ?? []).map((row) => (
-        <TeamRow drag={drag} key={row.id} onMove={setMoving} path={path} row={row} team={team} />
+        <TeamRow drag={drag} key={row.workspace} onMove={setMoving} path={path} row={row} team={team} />
       ))}
     </Stack>
   );
@@ -1157,10 +1166,13 @@ asks it before deciding to move at once; an offer on by default makes a drop ope
 
 ```ts
 // rc-team/move-board.ts
-import { type Context, type Host, type P4Principal, Workspace, withTicks } from "@earendil-works/p4/v1";
+import { type Context, type Host, type P4Principal, type ViewId, Workspace, type WorkspaceId, withTicks } from "@earendil-works/p4/v1";
 import type { MoveOption } from "@earendil-works/p4/v1/web";
 import { Team } from "./contract.ts";
 import { messages } from "./messages.ts";
+
+/** The team kind's board (its `views` in contract.ts): the view id named here. */
+const BOARD = "team.board" as ViewId;
 
 export const opensOnBoard: MoveOption = {
   kinds: [Team.name],
@@ -1172,7 +1184,7 @@ export const opensOnBoard: MoveOption = {
       run: async (ctx) => {
         const there = await host.get(Workspace, { workspace: to }, ctx);
         try {
-          await withTicks(there, "rename")?.setWorkspaceView({ workspace, view: "team.board" }, ctx);
+          await withTicks(there, "rename")?.setWorkspaceView({ workspace, view: BOARD }, ctx);
         } finally {
           there.release();
         }
@@ -1182,7 +1194,7 @@ export const opensOnBoard: MoveOption = {
 };
 
 /** Whether the person may rename and set views in `to` (Rename there), read through `host` and let go. */
-async function mayRename(host: Host<P4Principal>, to: string, context: Context): Promise<boolean> {
+async function mayRename(host: Host<P4Principal>, to: WorkspaceId, context: Context): Promise<boolean> {
   const there = await host.get(Workspace, { workspace: to }, context);
   try {
     return withTicks(there, "rename") !== undefined;
@@ -1242,14 +1254,14 @@ See: target [§8 "Archived workspaces"](target-api.md#archived-workspaces).
 
 ### I want a list of things in a view
 
-`useThings(workspace, { of?, from? })` lists the things linked in a workspace or coming down to it that the reader is
+`useThings(workspace, { kind?, from? })` lists the things linked in a workspace or coming down to it that the reader is
 let in on, whole and live, nearest last; the page sorts them by name to show them (`compareNames`). Every screen
 asking the same list shares one.
 
 ```tsx
 // rc-team/team-board.tsx
 import { Stack, Text } from "@earendil-works/elanor-react";
-import { NotesKind } from "@earendil-works/p4/v1";
+import { NotesKind, type ThingId, type ViewId } from "@earendil-works/p4/v1";
 import {
   compareNames,
   SettingsButton,
@@ -1266,16 +1278,19 @@ import { messages } from "./messages.ts";
 import { NewNotebook } from "./new-notebook.tsx";
 import styles from "./team-board.module.css";
 
+/** The notes plugin's notebook view: its id, named here. */
+const NOTES_VIEW = "notes.notes" as ViewId;
+
 export function TeamBoard({ workspace }: WorkspaceViewProps<undefined>) {
-  const notebooks = useThings(workspace, { of: NotesKind });
+  const notebooks = useThings(workspace, { kind: NotesKind });
   const narrow = useNarrowViewport();
   const host = useViewHost();
   const { t } = useMessages(messages);
   // Sorted once per list, and one callback for every row: an unchanged row keeps its props and doesn't render.
   const rows = useMemo(() => (notebooks.kind === "ready" ? [...notebooks.rows].sort(compareNames) : []), [notebooks]);
   const open = useMemo(
-    () => (thing: string) =>
-      host.openTarget({ kind: "thing", workspace, thing }, { kind: "view", view: "notes.notes" }),
+    () => (thing: ThingId) =>
+      host.openTarget({ kind: "thing", workspace, thing }, { kind: "view", view: NOTES_VIEW }),
     [host, workspace],
   );
   return (
@@ -1292,7 +1307,7 @@ export function TeamBoard({ workspace }: WorkspaceViewProps<undefined>) {
       ) : (
         <div className={styles.grid}>
           {rows.map((row) => (
-            <Notebook key={row.id} row={row} open={open} />
+            <Notebook key={row.thing} row={row} open={open} />
           ))}
         </div>
       )}
@@ -1306,7 +1321,7 @@ export function TeamBoard({ workspace }: WorkspaceViewProps<undefined>) {
   holders; `useLinkable` what may be linked here. `useThings` never carries bare rows.
 - A row's `fixed`, `available` and `from` say what to offer: no Remove on a fixed thing, where it comes from with
   `<FromLabel from={row.from} />` (`null`: set here).
-- `of` takes a kind or an interface token; the hook sends its name.
+- `kind` takes a kind or an interface token; the hook sends its name.
 
 See: target [§14](target-api.md#14-lists-finding-things).
 
@@ -1344,11 +1359,11 @@ export function Overview({ workspace }: WorkspaceViewProps<undefined>) {
 
 /** Home (no path): the reader's topmost workspaces (Pi's children); elsewhere, the ones below the path's workspace. */
 export function TeamsHome({ path }: AppProps) {
-  return <Workspaces workspace={path.at(-1)?.id} />;
+  return <Workspaces workspace={path.at(-1)?.workspace} />;
 }
 
 /** The workspaces right below `workspace` (Pi when left out), by name; a click opens one in its own view. */
-function Workspaces({ workspace }: { readonly workspace?: string }) {
+function Workspaces({ workspace }: { readonly workspace?: WorkspaceId }) {
   const held = useWorkspace(workspace, { follow: ["children"] }); // the level comes with the hold
   const level = useWatch(held.kind === "ready" ? held.ref.children : undefined); // whole, live
   const host = useViewHost();
@@ -1360,15 +1375,15 @@ function Workspaces({ workspace }: { readonly workspace?: string }) {
       {[...level.rows].sort(compareNames).map((row) =>
         row.presence.kind === "present" ? (
           <Button
-            key={row.id}
+            key={row.workspace}
             hierarchy="tertiary"
-            data-team-workspace={row.id}
-            onClick={() => host.openTarget({ kind: "workspace", workspace: row.id })}
+            data-team-workspace={row.workspace}
+            onClick={() => host.openTarget({ kind: "workspace", workspace: row.workspace })}
           >
             {row.name}
           </Button>
         ) : (
-          <Workspaces key={row.id} workspace={row.id} /> // inert: the places below it in its stead
+          <Workspaces key={row.workspace} workspace={row.workspace} /> // inert: the places below it in its stead
         ),
       )}
     </Stack>
@@ -1418,17 +1433,17 @@ import { SeenAt } from "./contract.ts";
 ```
 ```ts
 // rc-tally/seen.ts
-import { isChordError, MyMarks } from "@earendil-works/p4/v1";
+import { isChordError, MyMarks, type WorkspaceId } from "@earendil-works/p4/v1";
 import { messageOf, useAction, useHeld } from "@earendil-works/p4/v1/web";
 import { useCallback, useEffect, useState } from "react";
-import { SeenAt } from "./contract.ts";
+import { SeenAt, type TallyId } from "./contract.ts";
 
-export function useMarkSeen(workspace: string, tally: string): (shown: number) => void {
+export function useMarkSeen(workspace: WorkspaceId, tally: TallyId): (shown: number) => void {
   const marks = useHeld(MyMarks, {});
   const action = useAction();
   // The newest count reported, with the tally it was reported for: kept until the marks are held (a report before
   // then isn't lost), and never written for another tally the component shows since.
-  const [seen, setSeen] = useState<{ readonly tally: string; readonly shown: number }>();
+  const [seen, setSeen] = useState<{ readonly tally: TallyId; readonly shown: number }>();
   useEffect(() => {
     if (marks === undefined || seen?.tally !== tally) return;
     const { shown } = seen;
@@ -1482,22 +1497,23 @@ import {
   useViewHost,
   type WorkspaceViewProps,
 } from "@earendil-works/p4/v1/web";
+import type { WorkspaceId } from "@earendil-works/p4/v1";
 import { useMemo } from "react";
 import { TeamSessions } from "./contract.ts";
 import { messages } from "./messages.ts";
 
 export function Sessions({ workspace }: WorkspaceViewProps<undefined>) {
   const Mark = useComponent(SessionMark);
-  const rows = useSelection(TeamSessions, { under: workspace });
+  const rows = useSelection(TeamSessions, { workspace });
   const host = useViewHost();
   const action = useAction();
   const { t } = useMessages(messages);
-  const open = useMemo(() => (session: string) => host.openTarget({ kind: "workspace", workspace: session }), [host]);
+  const open = useMemo(() => (session: WorkspaceId) => host.openTarget({ kind: "workspace", workspace: session }), [host]);
   if (rows.kind !== "ready") return null;
   return (
     <Stack gap="xSmall">
       {rows.rows.map((row) => (
-        <SessionRow key={row.id} row={row} Mark={Mark} open={open} />
+        <SessionRow key={row.row} row={row} Mark={Mark} open={open} />
       ))}
       {rows.moreAfter && (
         <Button hierarchy="tertiary" pending={action.pending} onClick={() => action.run((ctx) => rows.more(ctx))}>
@@ -1530,15 +1546,24 @@ starts the worker.
 
 ```ts
 // rc-ops/setup.ts
-import { type Context, type ModelChoice, type Reference, SessionWorkspace } from "@earendil-works/p4/v1";
+import {
+  type Context,
+  type ModelChoice,
+  type PersonId,
+  type Reference,
+  type SessionId,
+  SessionWorkspace,
+  sessionOf,
+  type WorkspaceId,
+} from "@earendil-works/p4/v1";
 import { makeWorkspace, type Things } from "@earendil-works/p4/v1/server";
 
 /** Makes session `name` in `workspace` for person `owner`, its agents on `model`; its id. */
 export async function startSession(
   things: Reference<typeof Things>,
-  { workspace, name, owner, model }: { workspace: string; name: string; owner: string; model: ModelChoice },
+  { workspace, name, owner, model }: { workspace: WorkspaceId; name: string; owner: PersonId; model: ModelChoice },
   ctx: Context,
-): Promise<string> {
+): Promise<SessionId> {
   const by = { kind: "person", person: owner } as const;
   const { workspace: session } = await makeWorkspace(
     things,
@@ -1546,7 +1571,7 @@ export async function startSession(
     { workspace, name, input: { model }, by },
     ctx,
   );
-  return session;
+  return sessionOf(session); // a session's workspace is the session
 }
 ```
 ```ts
@@ -1562,7 +1587,7 @@ describe("a session", () => {
   it("takes Ann's input and answers; she reads the answer in its transcript", async () => {
     await as(owner, async (ctx) => {
       const manage = withTicks(await ctx.get(Workspace, { workspace: home }), "managePeople")!;
-      await manage.putIn({ party: { kind: "person", person: ann.id } }, ctx); // Ann gets Send there by default
+      await manage.putIn({ party: { kind: "person", person: ann.person } }, ctx); // Ann gets Send there by default
     });
     const answer = await as(ann, async (ctx) => {
       const feed = await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION });
@@ -1594,7 +1619,7 @@ See: target [§9](target-api.md#9-sessions-and-the-agent-thing); [`sessions.md`]
 ### I want to read a session's transcript
 
 Read on the agent thing gives `AgentConversation`'s `view` (Durable's conversation view: a window over the newest
-entries, live, and the conversation's documents) and `entries({ minEntryId?, maxEntryId?, order?, limit })`, pages of at
+entries, live, and the conversation's documents) and `entries({ minEntry?, maxEntry?, order?, limit })`, pages of at
 most 100 entries before what a view holds. Entries are Durable's `EntryRecord`s: `kind` (`pi.user`, `pi.assistant`, a
 plugin's own), `model` (the messages they add to the model's context) and `data`; images come as references
 (`image(ref)` gives the bytes).
@@ -1777,15 +1802,16 @@ export default defineFacet((_host, self) => {
 ```
 ```ts
 // rc-tally/worker.ts
-import { forbidden, int, invalid, obj, str, withTicks } from "@earendil-works/p4/v1";
+import { forbidden, int, invalid, obj, withTicks } from "@earendil-works/p4/v1";
 import { defineTool } from "@earendil-works/p4/v1/worker";
+import { TallyId } from "./contract.ts";
 
 /** tally_add: counts a tally up. */
 function tallyAdd(things: readonly Tally[]) {
   return defineTool({
     name: "tally_add",
     description: "Adds `by` (1 to 1000) to a tally you may count (`tally` from tally_list). Answers `{ count }`.",
-    parameters: obj({ tally: str(), by: int({ min: 1, max: 1_000 }) }),
+    parameters: obj({ tally: TallyId, by: int({ min: 1, max: 1_000 }) }),
     structuredOutputSchema: obj({ count: int() }),
     execute: async ({ tally, by }, _api, context) => {
       const held = things.find(({ thing }) => thing === tally);
@@ -2031,7 +2057,7 @@ import { type AppProps } from "@earendil-works/p4/v1/web";
 
 /** Home (no path): the reader's topmost workspaces (Pi's children); elsewhere, the ones below the path's workspace. */
 export function TeamsHome({ path }: AppProps) {
-  return <Workspaces workspace={path.at(-1)?.id} />;
+  return <Workspaces workspace={path.at(-1)?.workspace} />;
 }
 ```
 
@@ -2265,12 +2291,18 @@ agent; `runTool` runs a tool as the agent would, `toolNames` lists them.
 // rc-tally/test/worker.test.ts
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
+import { ids } from "@earendil-works/p4/v1/testing";
 import { refused, runTool } from "../../../../plugins/things/test/kind-server.ts";
 import { within } from "../../../../test/until.ts";
 
+const S1 = ids.session("s1");
+
   it("refuses tally_add once Count is taken back after the offer", async () => {
     const tally = await k.thingIn(s1, "Laps");
-    await k.giving({ session: "s1", workspace: s1 }, [tally], async (part, ctx, [held]) => {
+    // Read given on its own: the agents' default is Count alone, so taking it back would leave the agent nothing here
+    // (the reference denied), not a reader whose call is refused.
+    await k.tick(s1, tally, AGENT, "read", true);
+    await k.giving({ session: S1, workspace: s1 }, [tally], async (part, ctx, [held]) => {
       await k.tick(s1, tally, AGENT, "write", false);
       // The part still offers tally_add; wait until the held reference lost Count, then call it.
       await until(held!.ref.state, () => held!.ref.add === undefined, within("Count taken back", ctx));
@@ -2284,7 +2316,7 @@ import { within } from "../../../../test/until.ts";
   `plugins/notes/test/worker.test.ts:146-168` does.
 - `runTool` calls `execute` and returns the output text: a tool that drops `structuredOutput` still passes it (the
   types require the schema, not the value). Only a script through code mode catches that:
-  `plugins/harness/test/codemode.test.ts:649-721`.
+  `plugins/harness/test/codemode.test.ts:650-722`.
 - Test with nothing held too (`[]`: no tools), and a hook by calling it ([a hook while
   held](#i-want-a-hook-while-my-kind-is-held-a-gate)).
 - A part needing a model's answer runs on a real server: [the next
@@ -2307,6 +2339,7 @@ import { afterEach, beforeEach, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { callerKey, Things } from "@earendil-works/p4/v1/server";
 import {
+  ids,
   owner as machineOwner,
   type PagePerson,
   person,
@@ -2320,11 +2353,11 @@ import { setUpHome, startSession } from "../setup.ts";
 let t: TestServer;
 let owner: PagePerson;
 let ann: PagePerson;
-let home: string;
-let notebook: string;
-let session: string;
+let home: WorkspaceId;
+let notebook: NotebookId;
+let session: SessionId;
 /** The caller key of `session`'s agents (their worker's principal). */
-let agents: string;
+let agents: CallerKey;
 
 // Every case gets its own server, and its own place on it.
 beforeEach(async () => {
@@ -2332,11 +2365,11 @@ beforeEach(async () => {
   // People come from sign-ins; a test makes them with `person` and names the machine's owner with `owner`.
   owner = await machineOwner(t, context);
   ann = await person(t, { name: "Ann" }, context);
-  ({ home, notebook } = await asServer(async (ctx) => setUpHome(await ctx.get(Things, {}), owner.id, ctx)));
+  ({ home, notebook } = await asServer(async (ctx) => setUpHome(await ctx.get(Things, {}), owner.person, ctx)));
   const provider = await testModelProvider(t, { workspace: home, by: owner, script: ["Hello, Ann."] }, context);
-  const model = { provider, model: "faux-1", thinking: "off" } as const;
+  const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
   session = await asServer(async (ctx) =>
-    startSession(await ctx.get(Things, {}), { workspace: home, name: "Errands", owner: owner.id, model }, ctx),
+    startSession(await ctx.get(Things, {}), { workspace: home, name: "Errands", owner: owner.person, model }, ctx),
   );
   agents = callerKey({ kind: "worker", session });
 });

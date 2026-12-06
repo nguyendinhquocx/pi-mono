@@ -14,6 +14,7 @@ import {
 	obj,
 	opt,
 	str,
+	ThingId,
 	type Tx,
 } from "@earendil-works/p4/v1";
 import { ModelDefinitions, thingServer } from "@earendil-works/p4/v1/server";
@@ -22,7 +23,7 @@ import { FAUX_MODELS, FAUX_PROVIDER, FauxModelProvider, SCRIPT_ENV } from "./con
 /** Each test model provider's script. */
 const Scripts = defineTable("test-models.scripts", {
 	version: 1,
-	columns: { thing: str(), script: json(arr(str()), { version: 1 }) },
+	columns: { thing: ThingId, script: json(arr(str()), { version: 1 }) },
 	key: ["thing"],
 });
 
@@ -31,15 +32,15 @@ const ScriptStore = local("test-models.store", {
 	version: 1,
 	params: {},
 	members: {
-		put: method(obj({ thing: str(), script: opt(arr(str())) })),
-		get: method(obj({ thing: str() }), arr(str())),
-		remove: method(obj({ thing: str() })),
+		put: method(obj({ thing: ThingId, script: opt(arr(str())) })),
+		get: method(obj({ thing: ThingId }), arr(str())),
+		remove: method(obj({ thing: ThingId })),
 	},
 });
 
 /** The models as `info` shows them. */
 const INFOS = FAUX_MODELS.map(({ id, name, reasoning, contextWindow, cost }) => ({
-	id,
+	model: id,
 	name,
 	reasoning,
 	contextWindow,
@@ -49,7 +50,7 @@ const INFOS = FAUX_MODELS.map(({ id, name, reasoning, contextWindow, cost }) => 
 export default defineFacet((host, self) => {
 	host.serve(ScriptStore, (_params, object) => {
 		const scripts = object.table(Scripts);
-		const read = (thing: string, tx: Tx) => tx.get(scripts, { thing });
+		const read = (thing: ThingId, tx: Tx) => tx.get(scripts, { thing });
 		return {
 			put: ({ thing, script }, ctx) =>
 				object.tx(async (tx) => {
@@ -69,7 +70,7 @@ export default defineFacet((host, self) => {
 			const store = object.get(ScriptStore, {});
 			return {
 				info: constant({
-					provider: FAUX_PROVIDER,
+					providerType: FAUX_PROVIDER,
 					providerName: "Faux",
 					method: "api_key" as const,
 					status: "signedIn" as const,
