@@ -7,6 +7,12 @@ import { stripBom } from "../../utils/text.ts";
 export interface ExternalEditorOptions {
 	command: string;
 	content: string;
+	/**
+	 * Pre-split argv for commands that were resolved as full paths (e.g. the micro
+	 * fallback of the prompt-editor detect chain); avoids the naive split-on-space
+	 * that breaks quoted paths containing spaces.
+	 */
+	commandArgs?: string[];
 }
 
 export type ExternalEditorResult = { status: "complete"; content: string } | { status: "failed"; message: string };
@@ -16,7 +22,7 @@ export async function editInExternalEditor(options: ExternalEditorOptions): Prom
 	const filePath = join(directory, "prompt.md");
 	try {
 		writeFileSync(filePath, options.content, "utf-8");
-		const [editor, ...editorArgs] = options.command.split(" ");
+		const [editor, ...editorArgs] = options.commandArgs ?? options.command.split(" ");
 		process.stdout.write(`Launching external editor: ${options.command}\nPi will resume when the editor exits.\n`);
 
 		// Do not use spawnSync here. On Windows, synchronous child_process calls can keep

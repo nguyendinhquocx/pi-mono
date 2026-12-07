@@ -97,7 +97,8 @@ These variables are read by Pi itself:
 | `PI_IMAGE_PROTOCOL` | Override inline image detection with `kitty`, `iterm2`, `none`, or `auto` |
 | `PI_TRUE_COLOR` | Override truecolor detection with `1`, `0`, or `auto` |
 | `PI_TUI_ESC_TIMEOUT` | How long to wait after a lone ESC before treating it as Escape, in milliseconds; defaults to `100` over SSH and `10` otherwise. Increase if Alt-key input is misread as Escape |
-| `VISUAL`, `EDITOR` | External editor fallback when `externalEditor` is unset |
+| `VISUAL`, `EDITOR` | External editor fallback when `externalEditor` is unset; when both are unset in Li on Windows, the built-in Prompt Scratchpad is used if micro and WezTerm are found |
+| `WEZTERM_EXECUTABLE` | Hint for the WezTerm GUI location used by the built-in Prompt Scratchpad; only accepted when the file exists and is named `wezterm-gui.exe`, otherwise the standard install path is used |
 | `HTTP_PROXY`, `HTTPS_PROXY` | Proxy outbound HTTP requests |
 
 Provider credentials such as `ANTHROPIC_API_KEY`, `OPENAI_API_KEY`, and provider-specific configuration are listed in [Providers](providers.md#use-an-api-key-from-the-environment).

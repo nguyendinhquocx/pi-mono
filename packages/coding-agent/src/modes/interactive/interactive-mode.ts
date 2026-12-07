@@ -200,6 +200,14 @@ import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { applyLiLocale, liCopy } from "./locale.ts";
+import {
+	editInPromptScratchpad,
+	planScratchpadApply,
+	resolvePromptEditorPlan,
+	type PromptEditorPlan,
+	type PromptScratchpadResult,
+	type ScratchpadSnapshot,
+} from "./prompt-scratchpad.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchText } from "./model-search.ts";
 import { OwnerBridgeServer, type OwnerBridgeSession } from "./owner-bridge-server.ts";
@@ -550,6 +558,11 @@ export class InteractiveMode {
 	private streamingComponent: AssistantMessageComponent | undefined = undefined;
 	private readonly entriesRenderedByBoundaryCompaction = new Set<string>();
 	private streamingMessage: AssistantMessage | undefined = undefined;
+
+	// Prompt scratchpad (Ctrl+G builtin): generation survives editor replacement and is
+	// bumped on every editor mutation so scratchpad results can detect conflicts (ABA).
+	private promptEditorGeneration = 0;
+	private pendingScratchpad: Promise<void> | undefined = undefined;
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
@@ -3134,6 +3147,8 @@ export class InteractiveMode {
 		if (factory) {
 			// Create the custom editor with tui, theme, and keybindings
 			const newEditor = factory(this.ui, getEditorTheme(), this.keybindings);
+			// Editor replacement invalidates any in-flight scratchpad snapshot.
+			this.bumpPromptEditorGeneration();
 
 			// Wire up callbacks from the default editor
 			newEditor.onSubmit = this.defaultEditor.onSubmit;
@@ -3185,6 +3200,8 @@ export class InteractiveMode {
 			// Restore default editor with text from custom editor
 			this.defaultEditor.setText(currentText);
 			this.editor = this.defaultEditor;
+			// Restoring the default editor also invalidates scratchpad snapshots.
+			this.bumpPromptEditorGeneration();
 		}
 
 		if (!dialogOpen) this.editorContainer.addChild(this.editor as Component);
@@ -3362,6 +3379,9 @@ export class InteractiveMode {
 		this.defaultEditor.onAction("app.session.resume", () => this.showSessionSelector());
 
 		this.defaultEditor.onChange = (text: string) => {
+			// Every mutation of the default editor (typing, paste, undo, submit-clear,
+			// setText) passes through this chain: bump the scratchpad generation first.
+			this.bumpPromptEditorGeneration();
 			const wasBashMode = this.isBashMode;
 			this.isBashMode = text.trimStart().startsWith("!");
 			if (wasBashMode !== this.isBashMode) {
@@ -4958,13 +4978,18 @@ export class InteractiveMode {
 	}
 
 	private async handleOpenExternalEditor(): Promise<void> {
-		const editorCmd = this.settingsManager.getExternalEditorCommand();
+		const plan = resolvePromptEditorPlan({ settingsEditor: this.settingsManager.getSettings().externalEditor });
+		if (plan.kind === "builtinScratchpad") {
+			await this.openPromptScratchpad(plan);
+			return;
+		}
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
 		this.ui.stop();
 		try {
 			const result = await editInExternalEditor({
-				command: editorCmd,
+				command: plan.command,
 				content,
+				commandArgs: plan.commandArgs,
 			});
 			if (result.status === "complete") {
 				this.editor.setText(result.content);
@@ -4975,6 +5000,78 @@ export class InteractiveMode {
 			this.ui.start();
 			this.ui.requestRender(true);
 		}
+	}
+
+	/**
+	 * Builtin Ctrl+G: open the scratchpad window without stopping the TUI. The in-flight
+	 * transaction is tracked on the instance so a second Ctrl+G is refused instead of
+	 * silently stacking windows that would fight over the same editor snapshot.
+	 */
+	private async openPromptScratchpad(plan: Extract<PromptEditorPlan, { kind: "builtinScratchpad" }>): Promise<void> {
+		if (this.pendingScratchpad !== undefined) {
+			this.showStatus("Prompt scratchpad is already open for this session.");
+			return;
+		}
+		const snapshot: ScratchpadSnapshot = {
+			sessionId: this.session.sessionId,
+			editorGeneration: this.promptEditorGeneration,
+			customEditorActive: this.editor !== this.defaultEditor,
+		};
+		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
+		const run = (async () => {
+			try {
+				const result = await editInPromptScratchpad({
+					promptContent: content,
+					microPath: plan.microPath,
+					weztermPath: plan.weztermPath,
+					sessionId: snapshot.sessionId,
+				});
+				this.consumePromptScratchpadResult(result, snapshot);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				this.showStatus(`Prompt scratchpad failed: ${message}`);
+			} finally {
+				this.pendingScratchpad = undefined;
+				this.ui.requestRender();
+			}
+		})();
+		this.pendingScratchpad = run;
+		await run;
+	}
+
+	/** Apply or preserve a finished scratchpad transaction; check and setText stay synchronous. */
+	private consumePromptScratchpadResult(result: PromptScratchpadResult, snapshot: ScratchpadSnapshot): void {
+		const current: ScratchpadSnapshot = {
+			sessionId: this.session.sessionId,
+			editorGeneration: this.promptEditorGeneration,
+			customEditorActive: this.editor !== this.defaultEditor,
+		};
+		const plan = planScratchpadApply(result, snapshot, current);
+		if (plan.action === "apply") {
+			this.editor.setText(result.content ?? "");
+			// Consume succeeded: the published submit file is no longer needed as recovery.
+			if (result.submitPath !== undefined) {
+				try {
+					fs.rmSync(result.submitPath, { force: true });
+				} catch {
+					// Best effort; a leftover file only means a stale recovery copy.
+				}
+			}
+			if (plan.statusMessage !== undefined) this.showStatus(plan.statusMessage);
+			return;
+		}
+		if (plan.action === "report" && plan.cleanupLock && result.lockPath !== undefined) {
+			try {
+				fs.rmSync(result.lockPath, { force: true });
+			} catch {
+				// Best effort.
+			}
+		}
+		this.showStatus(plan.statusMessage);
+	}
+
+	private bumpPromptEditorGeneration(): void {
+		this.promptEditorGeneration += 1;
 	}
 
 	// =========================================================================
@@ -5127,6 +5224,8 @@ export class InteractiveMode {
 		const currentText = options?.currentText ?? this.editor.getExpandedText?.() ?? this.editor.getText();
 		const combinedText = [queuedText, currentText].filter((t) => t.trim()).join("\n\n");
 		this.editor.setText(combinedText);
+		// Queue restore (including Esc-abort restore and dequeue) mutates the editor.
+		this.bumpPromptEditorGeneration();
 		this.updatePendingMessagesDisplay();
 		if (options?.abort) {
 			void (options.recoverExternal ? this.session.abortForEscape() : this.session.abort());
@@ -6258,6 +6357,8 @@ export class InteractiveMode {
 			if (result.cancelled) {
 				return result;
 			}
+			// Session switch (either direction) invalidates in-flight scratchpad snapshots.
+			this.bumpPromptEditorGeneration();
 			if (APP_NAME !== "li") this.showStatus("Resumed session");
 			return result;
 		} catch (error: unknown) {
@@ -6276,7 +6377,10 @@ export class InteractiveMode {
 							if (conflict) return conflict;
 							throw retryError;
 						}
-						if (!retryResult.cancelled) this.showStatus(liCopy().status.resumedIn(error.issue.fallbackCwd));
+						if (!retryResult.cancelled) {
+							this.bumpPromptEditorGeneration();
+							this.showStatus(liCopy().status.resumedIn(error.issue.fallbackCwd));
+						}
 						return retryResult;
 					}
 					case "fork":
@@ -7509,6 +7613,8 @@ export class InteractiveMode {
 			if (result.cancelled) {
 				return;
 			}
+			// /clear switches sessions; scratchpad snapshots are invalid afterwards.
+			this.bumpPromptEditorGeneration();
 			this.chatContainer.addChild(new Spacer(1));
 			this.chatContainer.addChild(new ThemedText(() => theme.fg("accent", "✓ New session started"), 1, 1));
 			this.ui.requestRender();

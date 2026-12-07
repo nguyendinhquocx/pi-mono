@@ -1,0 +1,633 @@
+import { type ChildProcess } from "node:child_process";
+import { EventEmitter } from "node:events";
+import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { describe, expect, it } from "vitest";
+import { Editor, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import {
+	buildLauncherScript,
+	buildWrapperScript,
+	createTxnLockExclusive,
+	editInPromptScratchpad,
+	formatTxnLockIni,
+	generateTxnId,
+	getPromptScratchpadStateDir,
+	parseTxnLockIni,
+	planScratchpadApply,
+	psSingleQuote,
+	resolveMicroPath,
+	resolvePromptEditorPlan,
+	resolveWeztermGuiPath,
+	winQuoteArg,
+	type PromptScratchpadResult,
+	type ScratchpadSnapshot,
+} from "../src/modes/interactive/prompt-scratchpad.ts";
+
+function existsMock(files: Record<string, boolean>): (path: string) => boolean {
+	return (path: string) => files[path.toLowerCase()] === true;
+}
+
+describe("resolveMicroPath", () => {
+	it("walks PATH entries in order and resolves the first matching file", () => {
+		const resolved = resolveMicroPath({
+			exists: existsMock({ "c:\\bin\\micro.exe": true, "d:\\other\\micro.exe": true }),
+			pathEntries: ["", '""quoted"', "C:\\bin", "D:\\Other"],
+			pathExt: ".EXE",
+		});
+		expect(resolved).toBe(join("C:\\bin", "micro.exe"));
+	});
+
+	it("honors PATHEXT order (cmd before exe)", () => {
+		const resolved = resolveMicroPath({
+			exists: existsMock({ "c:\\bin\\micro.cmd": true, "c:\\bin\\micro.exe": true }),
+			pathEntries: ["C:\\bin"],
+			pathExt: ".CMD;.EXE",
+		});
+		expect(resolved).toBe(join("C:\\bin", "micro.cmd"));
+	});
+
+	it("falls back to the default PATHEXT when the variable is unset", () => {
+		const resolved = resolveMicroPath({
+			exists: existsMock({ "c:\\bin\\micro.bat": true }),
+			pathEntries: ["C:\\bin"],
+			pathExt: "",
+		});
+		expect(resolved).toBe(join("C:\\bin", "micro.bat"));
+	});
+
+	it("skips quoted and empty PATH entries", () => {
+		const resolved = resolveMicroPath({
+			exists: existsMock({ "c:\\quoted dir\\micro.exe": true, "c:\\bin\\micro.exe": true }),
+			pathEntries: ['"C:\\quoted dir"', "   ", "C:\\bin"],
+			pathExt: ".EXE",
+		});
+		expect(resolved).toBe(join("C:\\bin", "micro.exe"));
+	});
+
+	it("resolves paths containing spaces verbatim", () => {
+		const resolved = resolveMicroPath({
+			exists: existsMock({ "c:\\my tools\\micro.exe": true }),
+			pathEntries: ["C:\\my tools"],
+			pathExt: ".EXE",
+		});
+		expect(resolved).toBe(join("C:\\my tools", "micro.exe"));
+	});
+
+	it("ignores directories that share the candidate name (file check)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-micro-path-"));
+		const pretendDir = join(dir, "micro.exe");
+		mkdirSync(pretendDir);
+		try {
+			const realDir = join(dir, "real");
+			mkdirSync(realDir);
+			writeFileSync(join(realDir, "micro.exe"), "");
+			const resolved = resolveMicroPath({
+				// Real filesystem check must reject the directory entry.
+				exists: (path: string) => {
+					try {
+						return statSync(path).isFile();
+					} catch {
+						return false;
+					}
+				},
+				pathEntries: [dir, realDir],
+				pathExt: ".EXE",
+			});
+			expect(resolved).toBe(join(realDir, "micro.exe"));
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("returns undefined when nothing matches", () => {
+		expect(resolveMicroPath({ exists: () => false, pathEntries: ["C:\\nowhere"] })).toBeUndefined();
+		expect(resolveMicroPath({ pathEntries: [] })).toBeUndefined();
+	});
+});
+
+describe("resolveWeztermGuiPath", () => {
+	it("accepts a WEZTERM_EXECUTABLE hint with the right basename", () => {
+		const hint = "D:\\tools\\wezterm-gui.exe";
+		expect(resolveWeztermGuiPath({ env: { WEZTERM_EXECUTABLE: hint }, exists: (p) => p === hint })).toBe(hint);
+	});
+
+	it("rejects hints with the wrong basename or missing file", () => {
+		const standard = "C:\\Program Files\\WezTerm\\wezterm-gui.exe";
+		expect(
+			resolveWeztermGuiPath({ env: { WEZTERM_EXECUTABLE: "D:\\x\\wezterm.exe" }, exists: (p) => p === standard }),
+		).toBe(standard);
+		expect(
+			resolveWeztermGuiPath({ env: { WEZTERM_EXECUTABLE: "D:\\x\\wezterm-gui.exe" }, exists: (p) => p === standard }),
+		).toBe(standard);
+	});
+
+	it("returns undefined when no wezterm-gui exists", () => {
+		expect(resolveWeztermGuiPath({ env: {}, exists: () => false })).toBeUndefined();
+	});
+});
+
+describe("resolvePromptEditorPlan", () => {
+	it("prefers a non-empty settings editor over everything", () => {
+		const plan = resolvePromptEditorPlan({
+			settingsEditor: "code -w",
+			deps: { platform: "win32", env: { VISUAL: "vim" }, exists: () => true },
+		});
+		expect(plan).toEqual({ kind: "command", command: "code -w" });
+	});
+
+	it("falls back to VISUAL/EDITOR without trimming", () => {
+		const plan = resolvePromptEditorPlan({
+			deps: { platform: "win32", env: { VISUAL: " vim -f " }, exists: () => true },
+		});
+		expect(plan).toEqual({ kind: "command", command: " vim -f " });
+	});
+
+	it("uses the builtin scratchpad when micro and wezterm-gui are present on win32", () => {
+		const micro = "C:\\bin\\micro.exe";
+		const plan = resolvePromptEditorPlan({
+			deps: {
+				platform: "win32",
+				env: {},
+				exists: (p) => p === micro || p === "C:\\Program Files\\WezTerm\\wezterm-gui.exe",
+				pathEntries: ["C:\\bin"],
+				pathExt: ".EXE",
+			},
+		});
+		expect(plan).toEqual({
+			kind: "builtinScratchpad",
+			microPath: micro,
+			weztermPath: "C:\\Program Files\\WezTerm\\wezterm-gui.exe",
+		});
+	});
+
+	it("falls back to the resolved micro path when wezterm-gui is missing", () => {
+		const micro = "C:\\bin\\micro.exe";
+		const plan = resolvePromptEditorPlan({
+			deps: { platform: "win32", env: {}, exists: (p) => p === micro, pathEntries: ["C:\\bin"], pathExt: ".EXE" },
+		});
+		expect(plan).toEqual({ kind: "command", command: micro, commandArgs: [] });
+	});
+
+	it("never uses the builtin outside win32", () => {
+		const plan = resolvePromptEditorPlan({
+			deps: {
+				platform: "linux",
+				env: {},
+				exists: () => true,
+				pathEntries: ["C:\\bin"],
+				pathExt: ".EXE",
+			},
+		});
+		expect(plan).toEqual({ kind: "command", command: "nano" });
+	});
+
+	it("defaults to notepad on win32", () => {
+		const plan = resolvePromptEditorPlan({ deps: { platform: "win32", env: {}, exists: () => false } });
+		expect(plan).toEqual({ kind: "command", command: "notepad" });
+	});
+});
+
+describe("transaction ids and locks", () => {
+	it("generates 32-char lowercase hex transaction ids", () => {
+		const id = generateTxnId();
+		expect(id).toMatch(/^[0-9a-f]{32}$/);
+		expect(generateTxnId()).not.toBe(id);
+	});
+
+	it("formats and parses the 2-owner INI lock", () => {
+		const ini = formatTxnLockIni({
+			txn: "a".repeat(32),
+			tempDir: "C:\\tmp\\pi-editor-x",
+			sessionId: "session-1",
+			liPid: 100,
+			liStartTime: 1234,
+			state: "spawning",
+		});
+		const parsed = parseTxnLockIni(ini);
+		expect(parsed.get("txn/id")).toBe("a".repeat(32));
+		expect(parsed.get("txn/class")).toBe(`quoc-li-prompt-${"a".repeat(32)}`);
+		expect(parsed.get("txn/sessionid")).toBe("session-1");
+		expect(parsed.get("txn/state")).toBe("spawning"); // keys are lowercased by the parser
+		expect(parsed.get("li/pid")).toBe("100");
+		expect(parsed.get("wrapper/pid")).toBe("0");
+	});
+
+	it("creates the lock exclusively (EEXIST on the second attempt)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-lock-test-"));
+		try {
+			const lockPath = join(dir, "txn-abc.lock");
+			expect(() => createTxnLockExclusive(lockPath, "[txn]\n")).not.toThrow();
+			expect(() => createTxnLockExclusive(lockPath, "[txn]\n")).toThrowError();
+			const written = readFileSync(lockPath, "utf-8");
+			expect(written.startsWith("[txn]\nid=") || written === "[txn]\n").toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("resolves the state dir from LOCALAPPDATA with a tmp fallback", () => {
+		expect(getPromptScratchpadStateDir({ LOCALAPPDATA: "C:\\Users\\x\\AppData\\Local" })).toBe(
+			join("C:\\Users\\x\\AppData\\Local", "quoc-li-prompt-scratchpad"),
+		);
+		expect(getPromptScratchpadStateDir({})).toContain("quoc-li-prompt-scratchpad");
+	});
+});
+
+describe("quoting helpers", () => {
+	it("single-quote escapes embedded quotes for PowerShell", () => {
+		expect(psSingleQuote("it's")).toBe("it''s");
+		expect(psSingleQuote("plain")).toBe("plain");
+	});
+
+	it("quotes args with spaces, ampersands, and unicode; leaves plain tokens bare", () => {
+		expect(winQuoteArg("plain")).toBe("plain");
+		expect(winQuoteArg("a b&c")).toBe('"a b&c"');
+		expect(winQuoteArg('say "hi"')).toBe('"say \\"hi\\""');
+		expect(winQuoteArg("")).toBe('""');
+		expect(winQuoteArg("tiếng Việt có dấu")).toBe('"tiếng Việt có dấu"');
+	});
+});
+
+describe("launcher script", () => {
+	it("forces absolute image paste and writes an atomic exit marker", () => {
+		const script = buildLauncherScript({ microPath: "C:\\bin\\micro.exe", promptPath: "C:\\t\\prompt.md", markerPath: "C:\\t\\m.txt" });
+		expect(script).toContain("QUOC_MICRO_ABS_IMAGES = '1'");
+		expect(script).toContain("normal-exit");
+		expect(script).toContain("exit=$exitCode");
+		// Atomic marker write: unique temp, then rename onto the final name.
+		const writeIdx = script.indexOf("WriteAllText($tempMarker");
+		const moveIdx = script.indexOf("[System.IO.File]::Move($tempMarker, $MarkerPath)");
+		expect(writeIdx).toBeGreaterThan(-1);
+		expect(moveIdx).toBeGreaterThan(writeIdx);
+		expect(script).toContain("& $MicroPath $PromptPath");
+	});
+});
+
+describe("wrapper script", () => {
+	const wrapperOptions = {
+		stateDir: "C:\\state",
+		txn: "t".repeat(32),
+		tempDir: "C:\\temp\\pi-editor-1",
+		microPath: "C:\\bin\\micro.exe",
+		weztermPath: "C:\\Program Files\\WezTerm\\wezterm-gui.exe",
+		liPid: 4242,
+	};
+
+	it("uses the per-transaction class and names files after the txn", () => {
+		const script = buildWrapperScript(wrapperOptions);
+		expect(script).toContain("quoc-li-prompt-");
+		expect(script).toContain("txn-\" + $Txn + \".lock");
+		expect(script).toContain("submit-\" + $Txn + \".md");
+		expect(script).toContain("micro-exit-\" + $Txn + \".txt");
+	});
+
+	it("handshakes with atomic-rename fencing and aborts when the claim fails", () => {
+		const script = buildWrapperScript(wrapperOptions);
+		const claimIdx = script.indexOf('.active-" + $PID');
+		const claimMove = script.indexOf("[System.IO.File]::Move($lockPath, $claimPath)");
+		expect(claimIdx).toBeGreaterThan(-1);
+		expect(claimMove).toBeGreaterThan(-1);
+		// Abort without launching: exit 4 straight after a failed claim.
+		const catchIdx = script.indexOf("} catch {\n  # Original name is gone");
+		expect(script.slice(catchIdx, catchIdx + 200)).toContain("exit 4");
+		// GUI launch happens only after the fencing block.
+		const launchIdx = script.indexOf("$psi.FileName = $WeztermPath");
+		expect(launchIdx).toBeGreaterThan(claimMove);
+	});
+
+	it("resolves outcomes by marker first, never by window visibility", () => {
+		const script = buildWrapperScript(wrapperOptions);
+		const markerIdx = script.indexOf("Read-MarkerOutcome");
+		const windowIdx = script.indexOf("Get-ClassWindow $class");
+		expect(markerIdx).toBeGreaterThan(-1);
+		expect(windowIdx).toBeGreaterThan(markerIdx);
+		expect(script).not.toContain("IsWindowVisible");
+		// Malformed marker maps to recovery, never to a guessed outcome.
+		expect(script).toContain('return "RECOVERY"');
+	});
+
+	it("verifies GUI identity before tree-killing", () => {
+		const script = buildWrapperScript(wrapperOptions);
+		expect(script).toContain("Test-GuiIdentity");
+		expect(script).toContain("$probe.StartTime -eq $guiStartTime");
+		expect(script).toContain('"/T", "/F", "/PID"');
+	});
+
+	it("publishes before cleanup and never publishes a launch failure", () => {
+		const script = buildWrapperScript(wrapperOptions);
+		const launchFailureIdx = script.indexOf('if ($outcome -eq "LAUNCH_FAILURE") {');
+		const publishIdx = script.indexOf("$stream.Flush($true)");
+		const tempCleanupIdx = script.indexOf("Remove-Item -LiteralPath $TempDir -Recurse -Force");
+		expect(launchFailureIdx).toBeGreaterThan(-1);
+		expect(publishIdx).toBeGreaterThan(launchFailureIdx);
+		expect(tempCleanupIdx).toBeGreaterThan(publishIdx);
+		// Publish failure keeps everything and exits 6.
+		expect(script).toContain("exit 6");
+	});
+
+	it("maps outcomes to the documented exit codes", () => {
+		const script = buildWrapperScript(wrapperOptions);
+		expect(script).toContain('"SUBMITTED" { exit 0 }');
+		expect(script).toContain('"SUBMITTED_BEST_EFFORT" { exit 3 }');
+		expect(script).toContain('"BEST_EFFORT_CLOSE" { exit 2 }');
+		expect(script).toContain('"RECOVERY" { exit 7 }');
+		expect(script).toContain("exit 4");
+	});
+
+	it("writes per-session geometry and restores it on first sight", () => {
+		const script = buildWrapperScript(wrapperOptions);
+		expect(script).toContain('"geometry-" + $sessionId + ".ini"');
+		expect(script).toContain("Restore-Geometry $hwnd");
+		expect(script).toContain("updatedAt=$stamp");
+		// Cascade placement for overlapping live scratchpad windows.
+		expect(script).toContain("Find-CascadeOffset");
+		expect(script).toContain("$offset += 32");
+	});
+});
+
+describe("generation counter over a real editor", () => {
+	function makeEditor() {
+		const fakeTui = { requestRender() {} } as unknown as TUI;
+		const editor = new Editor(fakeTui, {} as EditorTheme);
+		let generation = 0;
+		editor.onChange = () => {
+			generation += 1;
+		};
+		return { editor, bump: () => (generation += 1), getGeneration: () => generation };
+	}
+
+	it("bumps on typing, programmatic insert, and setText", () => {
+		const { editor, getGeneration } = makeEditor();
+		const before = getGeneration();
+		editor.handleInput("a");
+		editor.handleInput("b");
+		editor.setText("replaced");
+		expect(getGeneration()).toBe(before + 3);
+	});
+
+	it("bumps on submit-clear so an ABA empty->typed->submitted->empty still conflicts", () => {
+		const { editor, getGeneration } = makeEditor();
+		editor.onChange = undefined;
+		const generation = { value: 0 };
+		editor.onChange = () => {
+			generation.value += 1;
+		};
+		const snapshot = generation.value;
+		editor.setText("draft");
+		editor.handleInput("\r"); // submit: clears the editor and fires onChange("")
+		editor.setText("");
+		expect(generation.value).toBeGreaterThan(snapshot);
+		const current: ScratchpadSnapshot = {
+			sessionId: "s1",
+			editorGeneration: generation.value,
+			customEditorActive: false,
+		};
+		const snapshotAtSpawn: ScratchpadSnapshot = { sessionId: "s1", editorGeneration: snapshot, customEditorActive: false };
+		const result: PromptScratchpadResult = {
+			status: "complete",
+			outcome: "submitted",
+			content: "scratchpad text",
+			submitPath: "C:\\state\\submit-x.md",
+			message: "",
+		};
+		expect(planScratchpadApply(result, snapshotAtSpawn, current).action).toBe("preserve");
+	});
+});
+
+describe("planScratchpadApply", () => {
+	const submitPath = "C:\\state\\submit-t.md";
+	const base = { sessionId: "s1", editorGeneration: 7, customEditorActive: false };
+
+	function submitted(overrides?: Partial<PromptScratchpadResult>): PromptScratchpadResult {
+		return {
+			status: "complete",
+			outcome: "submitted",
+			content: "new content",
+			submitPath,
+			message: "",
+			...overrides,
+		};
+	}
+
+	it("applies a clean submit", () => {
+		const plan = planScratchpadApply(submitted(), base, base);
+		expect(plan.action).toBe("apply");
+		if (plan.action === "apply") expect(plan.statusMessage).toBeUndefined();
+	});
+
+	it("preserves on generation change (typed while editing)", () => {
+		const current = { ...base, editorGeneration: 9 };
+		const plan = planScratchpadApply(submitted(), base, current);
+		expect(plan.action).toBe("preserve");
+		if (plan.action === "preserve") expect(plan.statusMessage).toContain(submitPath);
+	});
+
+	it("preserves on ABA: content identical but generation moved", () => {
+		const current = { ...base, editorGeneration: base.editorGeneration + 2 };
+		const plan = planScratchpadApply(
+			submitted({ content: "" }), // editor was emptied then cleared again
+			base,
+			current,
+		);
+		expect(plan.action).toBe("preserve");
+	});
+
+	it("preserves on session switch and on custom editors (fail-closed)", () => {
+		expect(planScratchpadApply(submitted(), base, { ...base, sessionId: "s2" }).action).toBe("preserve");
+		expect(planScratchpadApply(submitted(), base, { ...base, customEditorActive: true }).action).toBe("preserve");
+	});
+
+	it("applies best-effort outcomes with a status note", () => {
+		const close = planScratchpadApply(submitted({ outcome: "best-effort-close" }), base, base);
+		expect(close.action).toBe("apply");
+		if (close.action === "apply") expect(close.statusMessage).toBeDefined();
+		const microFail = planScratchpadApply(submitted({ outcome: "submitted-best-effort" }), base, base);
+		expect(microFail.action).toBe("apply");
+	});
+
+	it("never auto-applies recovery content", () => {
+		const plan = planScratchpadApply(submitted({ outcome: "recovery" }), base, base);
+		expect(plan.action).toBe("preserve");
+		if (plan.action === "preserve") expect(plan.statusMessage).toContain("NOT loaded");
+	});
+
+	it("reports launch failures with lock cleanup and publish failures as-is", () => {
+		const launch: PromptScratchpadResult = {
+			status: "failed",
+			outcome: "launch-failure",
+			lockPath: "C:\\state\\txn-t.lock",
+			tempDir: "C:\\temp",
+			message: "window never appeared",
+		};
+		const launchPlan = planScratchpadApply(launch, base, base);
+		expect(launchPlan.action).toBe("report");
+		if (launchPlan.action === "report") expect(launchPlan.cleanupLock).toBe(true);
+
+		const publish: PromptScratchpadResult = {
+			status: "failed",
+			outcome: "publish-fail",
+			tempDir: "C:\\temp",
+			message: "publish failed",
+		};
+		expect(planScratchpadApply(publish, base, base).action).toBe("report");
+
+		const spawn: PromptScratchpadResult = { status: "failed", outcome: "spawn-failed", message: "ENOENT" };
+		expect(planScratchpadApply(spawn, base, base).action).toBe("report");
+	});
+});
+
+describe("editInPromptScratchpad fault injection", () => {
+	function readDirNames(dir: string): string[] {
+		try {
+			return readdirSync(dir);
+		} catch {
+			return [];
+		}
+	}
+
+	function fakeWrapper(
+		exitCode: number | null,
+		prepare?: (stateDir: string, txn: string, tempDir: string) => void,
+	): (command: string, args: string[]) => ChildProcess {
+		return (_command: string, args: string[]): ChildProcess => {
+			const child = new EventEmitter() as ChildProcess;
+			const wrapperPath = args[args.indexOf("-File") + 1];
+			queueMicrotask(() => {
+				const script = readFileSync(wrapperPath, "utf-8");
+				const stateDir = /'([^']*)'/.exec(script.slice(script.indexOf("$StateDir")))?.[1] ?? "";
+				const txn = /'([0-9a-f]{32})'/.exec(script)?.[1] ?? "";
+				const tempDir = join(wrapperPath, "..");
+				prepare?.(stateDir, txn, tempDir);
+				if (exitCode === null) {
+					child.emit("error", new Error("spawn powershell.exe ENOENT"));
+				} else {
+					child.emit("close", exitCode);
+				}
+			});
+			return child;
+		};
+	}
+
+	async function runWith(
+		exitCode: number | null,
+		prepare?: (stateDir: string, txn: string, tempDir: string) => void,
+		onResult?: (result: PromptScratchpadResult) => void,
+	): Promise<PromptScratchpadResult> {
+		const stateDir = mkdtempSync(join(tmpdir(), "pi-scratch-state-"));
+		const tempRoot = mkdtempSync(join(tmpdir(), "pi-scratch-tmp-"));
+		try {
+			const result = await editInPromptScratchpad({
+				promptContent: "original prompt",
+				microPath: "C:\\bin\\micro.exe",
+				weztermPath: "C:\\Program Files\\WezTerm\\wezterm-gui.exe",
+				sessionId: "session-1",
+				stateDir,
+				tempRoot,
+				spawnFn: fakeWrapper(exitCode, prepare),
+			});
+			onResult?.(result);
+			return result;
+		} finally {
+			rmSync(stateDir, { recursive: true, force: true });
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
+	}
+
+	it("reports spawn failure (ENOENT), cleans temp and lock", async () => {
+		const stateDir = mkdtempSync(join(tmpdir(), "pi-scratch-state-"));
+		const tempRoot = mkdtempSync(join(tmpdir(), "pi-scratch-tmp-"));
+		try {
+			const result = await editInPromptScratchpad({
+				promptContent: "x",
+				microPath: "C:\\bin\\micro.exe",
+				weztermPath: "C:\\Program Files\\WezTerm\\wezterm-gui.exe",
+				sessionId: "s",
+				stateDir,
+				tempRoot,
+				spawnFn: fakeWrapper(null),
+			});
+			expect(result.outcome).toBe("spawn-failed");
+			expect(result.status).toBe("failed");
+			// No lock file remains in the state dir.
+			expect(readDirNames(stateDir).filter((name) => name.endsWith(".lock"))).toEqual([]);
+			// No pi-editor temp dir remains under the test temp root.
+			expect(readDirNames(tempRoot).filter((name) => name.startsWith("pi-editor-"))).toEqual([]);
+		} finally {
+			rmSync(stateDir, { recursive: true, force: true });
+			rmSync(tempRoot, { recursive: true, force: true });
+		}
+	});
+
+	it("returns published content on submit (exit 0)", async () => {
+		const result = await runWith(0, (stateDir, txn) => {
+			writeFileSync(join(stateDir, `submit-${txn}.md`), "edited content\n", "utf-8");
+		});
+		expect(result.outcome).toBe("submitted");
+		expect(result.content).toBe("edited content");
+		expect(result.submitPath).toBeDefined();
+	});
+
+	it("still exposes content for recovery outcomes (exit 7)", async () => {
+		const result = await runWith(7, (stateDir, txn) => {
+			writeFileSync(join(stateDir, `submit-${txn}.md`), "kept\n", "utf-8");
+		});
+		expect(result.outcome).toBe("recovery");
+		expect(result.content).toBe("kept");
+	});
+
+	it("maps best-effort close (exit 2) and micro-failure submit (exit 3)", async () => {
+		const close = await runWith(2, (stateDir, txn) => {
+			writeFileSync(join(stateDir, `submit-${txn}.md`), "saved\n", "utf-8");
+		});
+		expect(close.outcome).toBe("best-effort-close");
+		const micro = await runWith(3, (stateDir, txn) => {
+			writeFileSync(join(stateDir, `submit-${txn}.md`), "saved\n", "utf-8");
+		});
+		expect(micro.outcome).toBe("submitted-best-effort");
+	});
+
+	it("preserves temp + lock on launch failure (exit 4)", async () => {
+		let observed = false;
+		const result = await runWith(4, undefined, (r) => {
+			// Assert before the harness cleans the injected temp roots.
+			expect(r.outcome).toBe("launch-failure");
+			expect(r.content).toBeUndefined();
+			expect(r.lockPath).toBeDefined();
+			expect(r.tempDir).toBeDefined();
+			expect(existsSync(r.tempDir!)).toBe(true);
+			expect(existsSync(r.lockPath!)).toBe(true);
+			// The prompt copy stays preserved for inspection.
+			expect(existsSync(join(r.tempDir!, "prompt.md"))).toBe(true);
+			observed = true;
+		});
+		expect(observed).toBe(true);
+		expect(result.outcome).toBe("launch-failure");
+	});
+
+	it("reports publish failure (exit 6) without content", async () => {
+		const result = await runWith(6);
+		expect(result.outcome).toBe("publish-fail");
+		expect(result.content).toBeUndefined();
+		expect(result.tempDir).toBeDefined();
+	});
+
+	it("maps unexpected exit codes to a generic failure", async () => {
+		const result = await runWith(99);
+		expect(result.outcome).toBe("failed");
+		expect(result.message).toContain("99");
+	});
+
+	it("fails when the submit file is missing after a successful exit", async () => {
+		const result = await runWith(0);
+		expect(result.status).toBe("failed");
+		expect(result.content).toBeUndefined();
+	});
+
+	it("strips BOM and trailing newline from published content", async () => {
+		const result = await runWith(0, (stateDir, txn) => {
+			writeFileSync(join(stateDir, `submit-${txn}.md`), "﻿bom content\n", "utf-8");
+		});
+		expect(result.content).toBe("bom content");
+	});
+});
