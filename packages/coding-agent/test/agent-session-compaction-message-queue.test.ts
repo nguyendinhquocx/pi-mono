@@ -85,7 +85,7 @@ describe("AgentSession deferred compaction message queue", () => {
 		tempDir = join(tmpdir(), `pi-compaction-message-queue-${Date.now()}`);
 		mkdirSync(tempDir, { recursive: true });
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			streamFn: streamSimple,
 			initialState: {

@@ -514,8 +514,8 @@ describe("Cache Retention (PI_CACHE_RETENTION)", () => {
 		it.each([
 			MODELS.opencode["deepseek-v4.1-flash"],
 			MODELS.opencode["deepseek-v4-pro"],
-			MODELS.opencode["kimi-k2.7-code"],
-			MODELS.opencode["kimi-k3"],
+			// kimi-k2.7-code retired from the opencode catalog; kimi-k3 has no
+			// supportsLongCacheRetention:false compat flag so it is not a fixture here.
 			MODELS.opencode["minimax-m2.7"],
 		] as const)("should omit long cache retention for $provider/$id", async (metadata) => {
 			const model = metadata as Model<"openai-completions">;

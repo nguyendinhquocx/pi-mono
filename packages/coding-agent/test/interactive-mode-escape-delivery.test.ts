@@ -103,6 +103,8 @@ describe("InteractiveMode Esc delivery recovery", () => {
 			compactionQueuedMessages: [] as Array<{ text: string; mode: "steer" | "followUp" }>,
 			editor,
 			updatePendingMessagesDisplay: vi.fn(),
+			// Queue restore bumps the prompt-scratchpad generation (SPEC-2026-12-05).
+			bumpPromptEditorGeneration: vi.fn(),
 			clearAllQueues(reclaimExternal?: boolean) {
 				return clearAllQueues(this as unknown as InteractiveMode, reclaimExternal);
 			},

@@ -116,7 +116,7 @@ describe("AgentSession + InteractiveMode compaction queue handoff", () => {
 		tempDir = join(tmpdir(), `pi-interactive-compaction-queue-${Date.now()}`);
 		mkdirSync(tempDir, { recursive: true });
 
-		const model = getModel("anthropic", "claude-sonnet-4-5")!;
+		const model = getModel("anthropic", "claude-sonnet-4-6")!;
 		const agent = new Agent({
 			streamFn: streamSimple,
 			initialState: {

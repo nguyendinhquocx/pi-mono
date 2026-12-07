@@ -18,7 +18,7 @@
  *   # With API key
  *   CUSTOM_ANTHROPIC_API_KEY=sk-ant-... pi -e ./packages/coding-agent/examples/extensions/custom-provider
  *
- * Then use /model to select custom-anthropic/claude-sonnet-4-5
+ * Then use /model to select custom-anthropic/claude-sonnet-4-6
  */
 
 import Anthropic from "@anthropic-ai/sdk";
@@ -591,7 +591,7 @@ export default function (pi: ExtensionAPI) {
 				maxTokens: 64000,
 			},
 			{
-				id: "claude-sonnet-4-5",
+				id: "claude-sonnet-4-6",
 				name: "Claude Sonnet 4.5 (Custom)",
 				reasoning: true,
 				input: ["text", "image"],

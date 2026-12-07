@@ -743,7 +743,7 @@ describe("SessionManager session file creation", () => {
 
 	it("does not create a file for a session with only setup entries", () => {
 		const session = SessionManager.create(tempDir, tempDir);
-		session.appendModelChange("anthropic", "claude-sonnet-4-5");
+		session.appendModelChange("anthropic", "claude-sonnet-4-6");
 		session.appendThinkingLevelChange("off");
 
 		expect(existsSync(session.getSessionFile()!)).toBe(false);
@@ -752,7 +752,7 @@ describe("SessionManager session file creation", () => {
 	// #10000: the first prompt must survive a first turn that never produces an assistant message
 	it("creates the file when the first user message is appended", () => {
 		const session = SessionManager.create(tempDir, tempDir);
-		session.appendModelChange("anthropic", "claude-sonnet-4-5");
+		session.appendModelChange("anthropic", "claude-sonnet-4-6");
 		session.appendMessage(userMsg("first question"));
 
 		const file = session.getSessionFile()!;
@@ -792,7 +792,7 @@ describe("SessionManager session file creation", () => {
 		const sessionDir = join(tempDir, "sessions");
 		mkdirSync(sessionDir);
 		const session = SessionManager.create(tempDir, sessionDir);
-		const modelChangeId = session.appendModelChange("anthropic", "claude-sonnet-4-5");
+		const modelChangeId = session.appendModelChange("anthropic", "claude-sonnet-4-6");
 
 		chmodSync(sessionDir, 0o555);
 		try {

@@ -81,7 +81,7 @@ describe("model selector", () => {
 		harness = await createHarness({
 			models: [
 				{ id: "minimax/minimax-m3", name: "MiniMax M3 [parasail]" },
-				{ id: "claude-sonnet-4-5", name: "Claude Sonnet 4.5" },
+				{ id: "claude-sonnet-4-6", name: "Claude Sonnet 4.5" },
 			],
 		});
 		const provider = harness.getModel("minimax/minimax-m3")!.provider;
@@ -98,7 +98,7 @@ describe("model selector", () => {
 			.split("\n")
 			.map((line) => line.slice(4).trimEnd());
 		expect(rows).toContain(`minimax/minimax-m3 (MiniMax M3 [parasail]) [${provider}]`);
-		expect(rows).toContain(`claude-sonnet-4-5 [${provider}]`);
+		expect(rows).toContain(`claude-sonnet-4-6 [${provider}]`);
 		selector.dispose();
 	});
 
