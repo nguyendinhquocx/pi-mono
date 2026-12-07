@@ -1,10 +1,19 @@
-import { type ChildProcess } from "node:child_process";
+import type { ChildProcess } from "node:child_process";
 import { EventEmitter } from "node:events";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	statSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, expect, it } from "vitest";
 import { Editor, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
+import { describe, expect, it } from "vitest";
 import {
 	buildLauncherScript,
 	buildWrapperScript,
@@ -13,15 +22,15 @@ import {
 	formatTxnLockIni,
 	generateTxnId,
 	getPromptScratchpadStateDir,
+	type PromptScratchpadResult,
 	parseTxnLockIni,
 	planScratchpadApply,
 	psSingleQuote,
 	resolveMicroPath,
 	resolvePromptEditorPlan,
 	resolveWeztermGuiPath,
-	winQuoteArg,
-	type PromptScratchpadResult,
 	type ScratchpadSnapshot,
+	winQuoteArg,
 } from "../src/modes/interactive/prompt-scratchpad.ts";
 
 function existsMock(files: Record<string, boolean>): (path: string) => boolean {
@@ -118,7 +127,10 @@ describe("resolveWeztermGuiPath", () => {
 			resolveWeztermGuiPath({ env: { WEZTERM_EXECUTABLE: "D:\\x\\wezterm.exe" }, exists: (p) => p === standard }),
 		).toBe(standard);
 		expect(
-			resolveWeztermGuiPath({ env: { WEZTERM_EXECUTABLE: "D:\\x\\wezterm-gui.exe" }, exists: (p) => p === standard }),
+			resolveWeztermGuiPath({
+				env: { WEZTERM_EXECUTABLE: "D:\\x\\wezterm-gui.exe" },
+				exists: (p) => p === standard,
+			}),
 		).toBe(standard);
 	});
 
@@ -251,7 +263,11 @@ describe("quoting helpers", () => {
 
 describe("launcher script", () => {
 	it("forces absolute image paste and writes an atomic exit marker", () => {
-		const script = buildLauncherScript({ microPath: "C:\\bin\\micro.exe", promptPath: "C:\\t\\prompt.md", markerPath: "C:\\t\\m.txt" });
+		const script = buildLauncherScript({
+			microPath: "C:\\bin\\micro.exe",
+			promptPath: "C:\\t\\prompt.md",
+			markerPath: "C:\\t\\m.txt",
+		});
 		expect(script).toContain("QUOC_MICRO_ABS_IMAGES = '1'");
 		expect(script).toContain("normal-exit");
 		expect(script).toContain("exit=$exitCode");
@@ -277,9 +293,9 @@ describe("wrapper script", () => {
 	it("uses the per-transaction class and names files after the txn", () => {
 		const script = buildWrapperScript(wrapperOptions);
 		expect(script).toContain("quoc-li-prompt-");
-		expect(script).toContain("txn-\" + $Txn + \".lock");
-		expect(script).toContain("submit-\" + $Txn + \".md");
-		expect(script).toContain("micro-exit-\" + $Txn + \".txt");
+		expect(script).toContain('txn-" + $Txn + ".lock');
+		expect(script).toContain('submit-" + $Txn + ".md');
+		expect(script).toContain('micro-exit-" + $Txn + ".txt');
 	});
 
 	it("handshakes with atomic-rename fencing and aborts when the claim fails", () => {
@@ -354,7 +370,7 @@ describe("generation counter over a real editor", () => {
 		editor.onChange = () => {
 			generation += 1;
 		};
-		return { editor, bump: () => (generation += 1), getGeneration: () => generation };
+		return { editor, getGeneration: () => generation };
 	}
 
 	it("bumps on typing, programmatic insert, and setText", () => {
@@ -367,7 +383,7 @@ describe("generation counter over a real editor", () => {
 	});
 
 	it("bumps on submit-clear so an ABA empty->typed->submitted->empty still conflicts", () => {
-		const { editor, getGeneration } = makeEditor();
+		const { editor } = makeEditor();
 		editor.onChange = undefined;
 		const generation = { value: 0 };
 		editor.onChange = () => {
@@ -383,7 +399,11 @@ describe("generation counter over a real editor", () => {
 			editorGeneration: generation.value,
 			customEditorActive: false,
 		};
-		const snapshotAtSpawn: ScratchpadSnapshot = { sessionId: "s1", editorGeneration: snapshot, customEditorActive: false };
+		const snapshotAtSpawn: ScratchpadSnapshot = {
+			sessionId: "s1",
+			editorGeneration: snapshot,
+			customEditorActive: false,
+		};
 		const result: PromptScratchpadResult = {
 			status: "complete",
 			outcome: "submitted",

@@ -200,18 +200,18 @@ import { UserMessageComponent } from "./components/user-message.ts";
 import { UserMessageSelectorComponent } from "./components/user-message-selector.ts";
 import { editInExternalEditor } from "./external-editor.ts";
 import { applyLiLocale, liCopy } from "./locale.ts";
-import {
-	editInPromptScratchpad,
-	planScratchpadApply,
-	resolvePromptEditorPlan,
-	type PromptEditorPlan,
-	type PromptScratchpadResult,
-	type ScratchpadSnapshot,
-} from "./prompt-scratchpad.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchText } from "./model-search.ts";
 import { OwnerBridgeServer, type OwnerBridgeSession } from "./owner-bridge-server.ts";
 import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
+import {
+	editInPromptScratchpad,
+	type PromptEditorPlan,
+	type PromptScratchpadResult,
+	planScratchpadApply,
+	resolvePromptEditorPlan,
+	type ScratchpadSnapshot,
+} from "./prompt-scratchpad.ts";
 import { shareSession } from "./session-share.ts";
 import {
 	evaluateEnableGate,

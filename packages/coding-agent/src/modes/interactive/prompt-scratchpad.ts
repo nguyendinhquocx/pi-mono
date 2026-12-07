@@ -1,6 +1,16 @@
-import { spawn, type ChildProcess } from "node:child_process";
+import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
-import { closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readFileSync, rmSync, writeFileSync, writeSync } from "node:fs";
+import {
+	closeSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	openSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+	writeSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { stripBom } from "../../utils/text.ts";
@@ -137,7 +147,10 @@ export function resolveWeztermGuiPath(deps: PromptEditorPlanDeps = {}): string |
  * 4. win32 + micro -> command (resolved full path, not a bare name)
  * 5. platform default (notepad / nano)
  */
-export function resolvePromptEditorPlan(options: { settingsEditor?: string; deps?: PromptEditorPlanDeps }): PromptEditorPlan {
+export function resolvePromptEditorPlan(options: {
+	settingsEditor?: string;
+	deps?: PromptEditorPlanDeps;
+}): PromptEditorPlan {
 	const deps = options.deps ?? {};
 	const env = deps.env ?? process.env;
 	const platform = deps.platform ?? process.platform;
@@ -260,7 +273,7 @@ export function buildLauncherScript(options: { microPath: string; promptPath: st
 		"  $exitCode = 1",
 		"}",
 		"$markerValue = 'normal-exit'",
-		"if ($exitCode -ne 0) { $markerValue = \"exit=$exitCode\" }",
+		'if ($exitCode -ne 0) { $markerValue = "exit=$exitCode" }',
 		"# Atomic marker write: unique temp in the same dir, then rename onto the final name.",
 		"$tempMarker = \"$MarkerPath.tmp-$PID-\" + [Guid]::NewGuid().ToString('N')",
 		"[System.IO.File]::WriteAllText($tempMarker, $markerValue, [System.Text.UTF8Encoding]::new($false))",
@@ -708,7 +721,11 @@ export async function editInPromptScratchpad(options: EditInPromptScratchpadOpti
 	try {
 		spawned = prepareTransaction(options, stateDir);
 	} catch (error) {
-		return { status: "failed", outcome: "failed", message: `Failed to prepare prompt scratchpad: ${errorMessage(error)}` };
+		return {
+			status: "failed",
+			outcome: "failed",
+			message: `Failed to prepare prompt scratchpad: ${errorMessage(error)}`,
+		};
 	}
 
 	const { child, lockPath, tempDir, txn } = spawned;
@@ -724,7 +741,11 @@ export async function editInPromptScratchpad(options: EditInPromptScratchpadOpti
 		// editor copy — clean the per-transaction files and report.
 		cleanupDir(tempDir);
 		removeFileQuiet(lockPath);
-		return { status: "failed", outcome: "spawn-failed", message: "Failed to launch the prompt scratchpad wrapper process." };
+		return {
+			status: "failed",
+			outcome: "spawn-failed",
+			message: "Failed to launch the prompt scratchpad wrapper process.",
+		};
 	}
 
 	switch (exitCode) {
@@ -741,7 +762,13 @@ export async function editInPromptScratchpad(options: EditInPromptScratchpadOpti
 				};
 			}
 			const outcome = outcomeFromExit(exitCode);
-			return { status: "complete", outcome, content, submitPath, message: `Prompt scratchpad finished: ${outcome}.` };
+			return {
+				status: "complete",
+				outcome,
+				content,
+				submitPath,
+				message: `Prompt scratchpad finished: ${outcome}.`,
+			};
 		}
 		case WRAPPER_EXIT_LAUNCH_FAILURE:
 			return {
@@ -852,8 +879,16 @@ function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: st
 
 	const spawnFn =
 		options.spawnFn ??
-		((command: string, args: string[]) => spawn(command, args, { stdio: "ignore", windowsHide: true, detached: true }));
-	const child = spawnFn("powershell.exe", ["-NoLogo", "-NoProfile", "-ExecutionPolicy", "Bypass", "-File", wrapperPath]);
+		((command: string, args: string[]) =>
+			spawn(command, args, { stdio: "ignore", windowsHide: true, detached: true }));
+	const child = spawnFn("powershell.exe", [
+		"-NoLogo",
+		"-NoProfile",
+		"-ExecutionPolicy",
+		"Bypass",
+		"-File",
+		wrapperPath,
+	]);
 	return { child, lockPath, tempDir, txn };
 }
 
@@ -917,7 +952,10 @@ export function planScratchpadApply(
 				};
 			}
 			if (result.outcome === "best-effort-close") {
-				return { action: "apply", statusMessage: "Scratchpad window closed without Ctrl-Q — last saved content loaded." };
+				return {
+					action: "apply",
+					statusMessage: "Scratchpad window closed without Ctrl-Q — last saved content loaded.",
+				};
 			}
 			if (result.outcome === "submitted-best-effort") {
 				return { action: "apply", statusMessage: "Micro exited non-zero — last saved content loaded." };
@@ -935,9 +973,8 @@ export function planScratchpadApply(
 			return { action: "report", statusMessage: result.message, cleanupLock: true };
 		case "publish-fail":
 			return { action: "report", statusMessage: result.message };
-		case "spawn-failed":
-		case "failed":
 		default:
+			// spawn-failed, unknown exits, and unreadable submits are all report-only.
 			return { action: "report", statusMessage: result.message };
 	}
 }
