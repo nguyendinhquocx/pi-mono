@@ -1220,9 +1220,9 @@ problem and recommendation.
      - **Images:** the worker has one image processor (`WorkerRuntime.images`), and the harness fits every tool
        result's image to the conversation model's limits before it is stored (Durable's `fit-images`, after the
        always-installed extensions).
-     - **Testing a part in the real harness:** `plugins/harness/test/world.ts` for the built-in plugins;
-       `testHarness` in `/v1/testing` for third-party ones is
-       [ERNDL-1331 p4: testHarness in /v1/testing for third-party plugins' harness parts](https://linear.app/earendil/issue/ERNDL-1331).
+     - **Testing a part in the real harness:** `plugins/harness/test/world.ts` for the built-in plugins (stand-ins);
+       a plugin's part with an agent: `testHarness` in `/v1/testing`
+       ([ERNDL-1331 p4: testHarness in /v1/testing for third-party plugins' harness parts](https://linear.app/earendil/issue/ERNDL-1331)).
 
 ## T1's polish (ERNDL-1244, 2026-12-01)
 
@@ -2233,7 +2233,7 @@ builds it.
        change) and a defaults row of the app's own (the screen would import the kind). Use inherited unlinks the one
        there (Link, not fixed).
      - **The model picker with nothing to pick** (no providers, or providers whose accounts offer no model) shows the
-       no-models line, or a chosen model marked not available; its chip, and the sheet it owns, go.
+       no-models line, or a chosen model marked not available; its model trigger, and the sheet it owns, go.
      - **Known consequences:** a project's Defaults are fixed, so its screen never offers Use inherited; a session is a
        leaf, so its own defaults change nothing below it; hiding the defaults that apply where a nearer thing of the
        kind dropped the farther ones (decision 75) leaves none applying there.
@@ -2395,31 +2395,95 @@ builds it.
 ## Every declared name is `<package>.<name>` (ERNDL-1539, 2026-12-05)
 
 223. DECIDED (Mario, 2026-12-05, on the brief of [ERNDL-1539 Names: every declared name is `<package>.<name>`, checked
-     at registration](https://linear.app/earendil/issue/ERNDL-1539); planned, target §2 "Names"): **every name a plugin
-     declares is its `package.json` name, a dot and a short name, made only through `plugin("<package>")`.** Main's
-     hand-written prefixes (`notes.store`, `coding.pinned`) are checked by nothing, and a clash behaved three ways:
+     at registration](https://linear.app/earendil/issue/ERNDL-1539); target §2 "Names"): **every name a plugin
+     declares is its `package.json` name, a dot and a short name, made only through `plugin("<package>")`.** The
+     hand-written prefixes (`notes.store`, `coding.pinned`) were checked by nothing, and a clash behaved three ways:
      Chord refused the second plugin whole for a served name, a mark, view or app id, component, preference or route
-     went silently to the first plugin by name, message namespaces merged.
+     went silently to the first plugin by name, message namespaces merged. (Amended by 224: plain plugin names, not the
+     package's; no registration check; no `pathName`.)
      - **The package name, not a declared namespace:** no second name to manage. A package rename renames its stored
        data (accepted).
      - **`plugin()` alone:** `plugin("<package>")` makes every name (`.thing`, `.workspace`, `.interface`, `.local`,
-       `.remote`, `.registry`, `.table`, `.document`, `.job`, `.messages`, `.mark`, `.selection`, `.preference`,
-       `.view`, `.app`, `.component`, `.route`, `.entry`); `/v1` stops exporting the raw definers. The base keeps them
-       for its own names, which start with `p4.`, reserved.
-     - **The check is one fact:** every token `plugin()` makes carries its package, and a registration declaring a name
-       refuses a token whose package isn't the registering plugin's (a fork keeping the original's package name, a
-       typo in it). Contributing to a name another package declared (a translation catalog, an implementation of a
-       component token, an entry renderer, a registry entry) declares nothing and is not checked. The check lives in
-       p4's registrations: Chord's "served twice" already refuses a served name declared twice.
-     - **Not prefixed:** ticks, members, events, columns, index names, message keys, summary fields, the segments of a
-       view's piece, and tool names and code-mode namespaces, which the model sees and model APIs bound; the harness
-       reports their clashes.
+       `.remote`, `.registry`, `.table`, `.document`, `.job`, `.messages`, `.mark`, `.selection`, `.view`, `.app`,
+       `.route`, `.entry`, `.kindName`, `.columns`, `.hostKind`, `.id`; `/v1/web`'s adds `.component`, a React component
+       `/v1` can't hold; a preference is named by the item that builds preferences); `/v1` exports no raw definer. The
+       base keeps them for its own names, which start with `p4.`, reserved. `.messages(catalog)` names the plugin's
+       catalog by the package; `.messages(catalog, short)` a second catalog of its own, `<package>.<short>`, for texts
+       kept apart (the things layer's page components, live-applied, beside the texts its base files read; the main
+       session, 2026-12-06).
+     - **Each plugin's maker in its own `plugin.ts`,** `export const <plugin>Plugin = plugin("<package>")` (the main
+       session, 2026-12-06): `contract.ts` imports `messages.ts` for its ticks' labels, and both name things, so the
+       maker in either is an import cycle at load. The things layer's `defineThing` and `defineInterface` get Chord's
+       `remote` from `plugin()` (the layer can't import Chord, `/v1` no longer exports it), `/v1` giving the layer its
+       types only.
+     - **A short name is `[a-z0-9][a-z0-9_-]*`** (the main session, 2026-12-06; kebab case since 224): no `.`, `/` or
+       `@`, so a name's
+       package is everything before its last dot, and the check is one function of the registering plugin's name and
+       the declared name (`foreignName(plugin, name)`). Two built-in short names held dots (`things.job.retry`,
+       `secrets.file.provisioner`) and lost them (`job-retry`, `file-provisioner`).
+     - **The check is one fact:** a registration declaring a name refuses one whose package isn't the registering
+       plugin's (a fork keeping the original's package name, a typo in it). Contributing to a name another package
+       declared (a translation catalog, an implementation of a component token, an entry renderer, a registry entry)
+       declares nothing and is not checked. The check lives in p4's registrations: Chord's "served twice" already
+       refuses a served name declared twice. Where it runs (at a facet's setup, or as a registry composes) is Mario's
+       open question.
+     - **Prefixed is every name in a space several plugins share** (the main session, 2026-12-06), through
+       `<plugin>Plugin.id(short)` where no method makes it: `contribute` objects, `ThingReferences` names, page-state
+       and localStorage keys, list screen ids, Durable extension and signal names, store owners (the harness's Durable
+       storage, `harnessPlugin.id("durable")`), telemetry counter names,
+       `PluginError` codes; where the space forbids `/` (Durable signals, an address's segment) written through
+       `pathName` (`/` as `:`). A key composed of a name and other parts joins them with `:` (no name holds one).
+       **Not prefixed:** what one plugin's own object scopes (ticks, members, events, columns, index names, message
+       keys, summary fields, the segments of a view's piece), tool names and code-mode namespaces, which the model sees
+       and model APIs bound (the harness reports their clashes), and `ServerCommands` names, which people type at the
+       command line (the registry reports a duplicate).
      - **Addresses:** full ids in query values; inside a path segment `/` written `:` (`pathName`, `idOfPath` in
-       `/v1/web`); a plugin's HTTP routes under `/x/<package>/`. Rejected: short aliases in addresses (they bring the
-       clashes back). The view and app id pattern widens to Chord's name characters, which lose `~` (a Chord change:
-       `[a-z0-9@/._-]`), so a host's `~` delimiter (Super Admin's tab keys) never meets a name, and Chord's published
-       plugin files, which write a name's `/` as `~`, can't collide.
-     - **One step for every built-in:** all built-in names and the names their data stores (things-store rows' kinds,
-       tick rows' `@make:<kind>`, marks, Selection and preference names, Chord tables and documents) change in place
-       in one change, and the deploy that lands it starts from fresh data. Rejected (Mario, 2026-12-05): versioned
-       migrations with tests opening the old store for names.
+       `/v1`, the second checking against the brand's schema); a plugin's HTTP routes under `/x/<package>/`.
+       Rejected: short aliases in addresses (they bring the clashes back). The view and app id pattern widens to
+       Chord's name characters, which lose `~` (a Chord change: `[a-z0-9@/._-]`), so a host's `~` delimiter (Super
+       Admin's tab keys) never meets a name, and Chord's published plugin files, which write a name's `/` as `~`,
+       can't collide.
+     - **One step for every built-in:** all built-in names, their plugin-own brands and the names their data stores
+       (things-store rows' kinds, tick rows' `@make:<kind>`, marks, Selection and preference names, Chord tables and
+       documents) changed in place in one change, and the deploy that landed it started from fresh data. Rejected
+       (Mario, 2026-12-05): versioned migrations with tests opening the old store for names.
+
+## Plain plugin names (ERNDL-1542, 2026-12-06)
+
+224. DECIDED (Mario, 2026-12-06, in conversation; [ERNDL-1542 Plain plugin names and Chord's plugin layout (several
+     plugins per repo, shared package.json)](https://linear.app/earendil/issue/ERNDL-1542); target §2 "Names";
+     amends 223): **a plugin's name is plain, declared by its one `plugin("<name>")` call.**
+     - **Characters:** dot-separated kebab-case parts, `[a-z0-9]+(-[a-z0-9]+)*` each (`acme.polls`: dots namespace it,
+       as a domain does), and short names made through `plugin()` kebab case too (Mario, 2026-12-06: agents see a kind's
+       name as a JavaScript identifier, `.` written `__` and `-` written `_` (`p4.environments.this-device` as
+       `p4__environments__this_device`), which converts back only when no name holds `_` or `--`; secrets' error ids
+       became `access-denied`, `item-missing`, `key-missing`, `vault-failed`); the author makes it unique. The npm
+       `name` plays no role (a scoped `@acme/…` one included), and no `package.json` field names a plugin. The built-ins
+       are `plugin("p4.<plugin>")` (`p4.notes`, `p4.things`, `p4.sign-in`); the base keeps `p4.<short>`; no plugin is
+       named `p4`.
+     - **No registration check** (Mario: "entirely unnecessary"): 223's `foreignName` rule goes. Clashes surface where
+       they do harm: Chord's "served twice" for a served name, a registry's duplicate report (the first by plugin
+       wins) for an entry.
+     - **Stored rows keep only declared names:** a plugin source (`madeBy`, `managedBy`, a cleanup's source, a default
+       tick's and `one`'s sources) stores the declared plugin name, taken from the kind's name (`pluginOfName`:
+       everything before its last dot), never Chord's name of the plugin. Two brands: `PluginName` (declared:
+       `plugin().name`, `pluginOfName`; stored sources, kind views, plugin titles) and `PluginPath` (Chord's: its
+       folder's path in its root; the Plugins tab, marks, reports; never stored). `pluginTitle` takes the declared name.
+     - **Diagnostics name a plugin as it declares itself:** a binding refusal (`thingAs`, `useThingAs`) and an
+       interface load report say which plugin to update by its declared name (`pluginOfName` of the kind or interface,
+       server and page alike); Chord's name of the folder appears only where it locates one (a load report's
+       parenthesis, the Plugins tab). The things store's index reaches admissions as the one contribution to
+       `AccessHandles` (server code is trusted: no mark tells it apart).
+     - **Plugin order is Chord's** (Mario, 2026-12-06, withdrawing a declared-name order: the built-ins keep their
+       order, third parties sort alike under both names): orders and picks across plugins (a registry's first
+       contribution winning, the View menu's views, apps and home's first global app, a coding session's parts, move
+       options) follow Chord's plugin order: by `PluginPath`, each plugin's folder path in its root (the built-ins
+       `admin`, `chrome`, ..., a third party's `acme-suite/polls`), not its declared name.
+     - **`pathName` and `idOfPath` go:** no name holds `/`, so a view id goes into a path segment as it is (Super
+       Admin's tab keys read it back after the first `~` against `ViewId`); a Durable signal's name is
+       `<plugin>Plugin.id(short)` as it is. `VIEW_ID_PATTERN` narrows to a plugin name's characters.
+     - **Routes:** a plugin's under `/x/<name>/`; sign-in keeps `/_p4/sign-in/` and `/_p4/sign-out` (base paths).
+     - **Unchanged:** `defineFacet`, `thingServer`, `thingPage`, `thingHarness` (Mario: keep): `plugin()` makes names,
+       facets register with them.
+     - **The built-ins' names changed in place once more,** the deploy starting from fresh data (no migrations for
+       names, as 223); stored data changes bump their version again afterwards (data.md).

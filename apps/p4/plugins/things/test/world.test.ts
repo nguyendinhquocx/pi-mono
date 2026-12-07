@@ -23,6 +23,8 @@ import {
 	type KindName,
 	type P4Principal,
 	type PersonId,
+	PI_WORKSPACE,
+	plugin,
 	type Reference,
 	type SessionId,
 	type ThingId,
@@ -30,6 +32,7 @@ import {
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { serveSelections } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { eventually, within } from "../../../test/until.ts";
 import { Gives, ThingsStore } from "../contract.server.ts";
@@ -49,11 +52,23 @@ import {
 import { foldName } from "../fold.ts";
 import { Group } from "../group.ts";
 import { EVERY_THING, hereOf, thingAt } from "../list-rows.ts";
+import { thingsPlugin } from "../plugin.ts";
 import { NO_PARENT } from "../tables.ts";
 import { whoMayList } from "../who-may-lines.ts";
 import { Plain, Workspace, WorkspaceContractKind } from "../workspace.ts";
 import type { Answers } from "../world.ts";
-import { BOARD_PLUGIN, Board, Defaults, Login, Seeded, TestArea, TestLeaf, TestSession, Tools } from "./kinds.ts";
+import {
+	BOARD_PATH,
+	BOARD_PLUGIN,
+	Board,
+	Defaults,
+	Login,
+	Seeded,
+	TestArea,
+	TestLeaf,
+	TestSession,
+	Tools,
+} from "./kinds.ts";
 import { answersFrom, type Caller, type KindTicks, kindTicksOf, type MakeKinds, readEverything } from "./reference.ts";
 import { seeded } from "./seeded.ts";
 import { type World, world, worldWithEngine } from "./world.ts";
@@ -67,7 +82,7 @@ const WORKSPACE_TICKS = [
 	"@make:*",
 	"@make:test.board",
 	"@make:test.login",
-	"@make:things.plain",
+	"@make:p4.things.plain",
 	"@make:test.leaf",
 	"@make:test.area",
 ];
@@ -82,14 +97,14 @@ const MAKE_KINDS: MakeKinds = [
 	{ name: Login.name, makers: "people", agents: true },
 	{ name: Tools.name, makers: "plugin", agents: true },
 	{ name: Seeded.name, makers: "anyone", agents: true },
-	{ name: "things.pi", makers: "plugin", agents: true, workspace: { leaf: false } },
-	{ name: "things.plain", makers: "people", agents: true, workspace: { leaf: false } },
+	{ name: "p4.things.pi", makers: "plugin", agents: true, workspace: { leaf: false } },
+	{ name: "p4.things.plain", makers: "people", agents: true, workspace: { leaf: false } },
 	{ name: TestLeaf.name, makers: "anyone", agents: true, workspace: { leaf: true } },
 	{
 		name: TestArea.name,
 		makers: "anyone",
 		agents: true,
-		workspace: { leaf: false, madeIn: ["things.plain"] },
+		workspace: { leaf: false, madeIn: ["p4.things.plain"] },
 	},
 	{ name: TestSession.name, makers: "anyone", agents: true, workspace: { leaf: true } },
 ];
@@ -200,7 +215,7 @@ class Run {
 		const [pi] = (await this.store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items;
 		this.workspaces.push(pi!.workspace);
 		this.depth.set(pi!.workspace, 0);
-		const plugin: Source = { kind: "plugin", plugin: ids.plugin("test") };
+		const plugin: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 		for (let i = 0; i < 7; i++)
 			this.persons.push(await this.store.createPerson({ name: `p${i}`, madeBy: plugin }, context));
 		// The machine's owner, the one person with the owner flag.
@@ -243,9 +258,9 @@ class Run {
 	 */
 	async vetoCase(pi: WorkspaceId): Promise<void> {
 		const by: Source = { kind: "thing", thing: ids.thing("veto-case") };
-		const plugin: Source = { kind: "plugin", plugin: ids.plugin("test") };
+		const plugin: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 		const v = await this.store.makeWorkspace(
-			{ kind: ids.kind("things.plain"), workspace: pi, name: "V", input: {}, by: plugin },
+			{ kind: ids.kind("p4.things.plain"), workspace: pi, name: "V", input: {}, by: plugin },
 			context,
 		);
 		const session = await this.store.makeWorkspace(
@@ -311,7 +326,7 @@ class Run {
 		const roll = this.below(100);
 		if (roll < 8) {
 			const parent = this.pick(this.workspaces.filter((w) => (this.depth.get(w) ?? 0) < MAX_DEPTH));
-			const by: Source = { kind: "plugin", plugin: ids.plugin("test") };
+			const by: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 			// Some are leaves (sessions): a workspace under one is refused; some have an app (made in a plain one only).
 			const kind = this.chance(0.25) ? TestLeaf.name : this.chance(0.15) ? TestArea.name : Plain.name;
 			const id = await s.makeWorkspace({ kind, workspace: parent, name: "w", input: {}, by }, context);
@@ -545,7 +560,7 @@ async function run(t: TestContext, seed: number, writes: number): Promise<void> 
 		}
 	}
 	// A fresh World (the store's next object, after a reload) answers the same, for every workspace and caller.
-	await w.reload("@earendil-works/p4-things", context);
+	await w.reload("p4.things", context);
 	const all = readEverything(w.path);
 	for (const workspace of r.workspaces) {
 		for (const caller of [
@@ -618,7 +633,7 @@ describe("answers read as data against a reference's granted ticks", () => {
 		t.after(() => w.close(context));
 		const store = await w.host.get(ThingsStore, {}, context);
 		const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
-		const by: Source = { kind: "plugin", plugin: ids.plugin("test") };
+		const by: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 		const bob = await store.createPerson({ name: "Bob", madeBy: by }, context);
 		await store.putParty({ workspace: pi, party: { kind: "person", person: bob }, source: by }, context);
 		const board = await store.make({ kind: Board.name, name: "B", workspace: pi, input: {}, by }, context);
@@ -705,7 +720,7 @@ describe("an uninstalled kind's things against the reference", () => {
 	/** Uninstalls the board's plugin from `w`'s host. */
 	const uninstall = (w: World) =>
 		w.reload(
-			BOARD_PLUGIN,
+			BOARD_PATH,
 			context,
 			defineFacet(() => {}),
 		);
@@ -749,7 +764,7 @@ describe("an uninstalled kind's things against the reference", () => {
 			assert.deepEqual(sorted(await asked(w, workspace, caller)), expected(workspace, caller));
 		// A restart with the kind's plugin still gone: the same answers, from the recorded ticks the store loaded.
 		await w.stop(context);
-		const next = await world(context, [], { at: w.path, without: [BOARD_PLUGIN] });
+		const next = await world(context, [], { at: w.path, without: [BOARD_PATH] });
 		t.after(() => next.close(context));
 		for (const [workspace, caller] of questions)
 			assert.deepEqual(sorted(await asked(next, workspace, caller)), expected(workspace, caller));
@@ -758,7 +773,7 @@ describe("an uninstalled kind's things against the reference", () => {
 });
 
 describe("what a change asks", () => {
-	const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+	const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 	/** A world with Ada present in Team and Club (each a plain workspace under Pi), a board in each. */
 	async function teamAndClub(w: World) {
@@ -766,7 +781,7 @@ describe("what a change asks", () => {
 		const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
 		const ada = await store.createPerson({ name: "Ada", madeBy: BY }, context);
 		const plain = (name: string) =>
-			store.makeWorkspace({ kind: ids.kind("things.plain"), workspace: pi, name, input: {}, by: BY }, context);
+			store.makeWorkspace({ kind: ids.kind("p4.things.plain"), workspace: pi, name, input: {}, by: BY }, context);
 		const [team, club] = [await plain("Team"), await plain("Club")];
 		for (const at of [team, club])
 			await store.putParty({ workspace: at, party: { kind: "person", person: ada }, source: BY }, context);
@@ -785,11 +800,14 @@ describe("what a change asks", () => {
 			[pi, team, club].map((workspace) => watch(w, workspace, { kind: "person", person: ada })),
 		);
 		const [team0, club0] = [views[1]!.last, views[2]!.last];
-		const [asks, renames] = [w.count("things.world.asks"), w.count("things.world.renames")];
+		const [asks, renames] = [w.count(thingsPlugin.id("world-asks")), w.count(thingsPlugin.id("world-renames"))];
 		await store.rename({ thing: plan, name: "Plan B" }, context);
 		await settle();
 		// Two views patched by key, none computed again; Pi's view shows nothing of it (Ada is not present in Pi).
-		assert.deepEqual([w.count("things.world.asks") - asks, w.count("things.world.renames") - renames], [0, 2]);
+		assert.deepEqual(
+			[w.count(thingsPlugin.id("world-asks")) - asks, w.count(thingsPlugin.id("world-renames")) - renames],
+			[0, 2],
+		);
 		assert.equal(views[1]!.last[plan]?.name, "Plan B");
 		assert.equal(views[2]!.last[plan]?.name, "Plan B");
 		assert.deepEqual(
@@ -808,15 +826,15 @@ describe("what a change asks", () => {
 		const views = await Promise.all(
 			[team, club].map((workspace) => watch(w, workspace, { kind: "person", person: ada })),
 		);
-		let asks = w.count("things.world.asks");
+		let asks = w.count(thingsPlugin.id("world-asks"));
 		await store.setView({ thing: plan, view: ids.view("board.big") }, context);
 		await settle();
-		assert.equal(w.count("things.world.asks") - asks, 0);
-		asks = w.count("things.world.asks");
+		assert.equal(w.count(thingsPlugin.id("world-asks")) - asks, 0);
+		asks = w.count(thingsPlugin.id("world-asks"));
 		const bo = await store.createPerson({ name: "Bo", madeBy: BY }, context);
 		await store.putParty({ workspace: team, party: { kind: "person", person: bo }, source: BY }, context);
 		await settle();
-		assert.equal(w.count("things.world.asks") - asks, 1);
+		assert.equal(w.count(thingsPlugin.id("world-asks")) - asks, 1);
 		for (const view of views) view.stop();
 	});
 
@@ -829,7 +847,7 @@ describe("what a change asks", () => {
 			context,
 		);
 		const callerKey = callerKeyOf({ kind: "person", person: ada });
-		const computes = () => w.count("things.world.computes");
+		const computes = () => w.count(thingsPlugin.id("world-computes"));
 		// Team (a workspace below it) is memoized: asking twice computes nothing the second time.
 		await store.answerOf({ workspace: team, thing: team, callerKey }, context);
 		let before = computes();
@@ -901,12 +919,15 @@ describe("what a change asks", () => {
 				observer("locate"),
 			),
 		];
-		const [lists, patches] = [w.count("things.world.lists"), w.count("things.world.patches")];
+		const [lists, patches] = [w.count(thingsPlugin.id("world-lists")), w.count(thingsPlugin.id("world-patches"))];
 		await store.renamePerson({ person: leo, name: "Leonardo" }, context);
 		await settle();
 		// Each source showing Leo patched once (Club's list shows him not); none asked again, no agent re-rowed.
 		assert.deepEqual(told.sort(), ["locate", "people", "picker", "whoMay"]);
-		assert.deepEqual([w.count("things.world.lists") - lists, w.count("things.world.patches") - patches], [0, 4]);
+		assert.deepEqual(
+			[w.count(thingsPlugin.id("world-lists")) - lists, w.count(thingsPlugin.id("world-patches")) - patches],
+			[0, 4],
+		);
 		// The same name tells nothing.
 		told.length = 0;
 		await store.renamePerson({ person: leo, name: "Leonardo" }, context);
@@ -914,10 +935,10 @@ describe("what a change asks", () => {
 		assert.deepEqual(told, []);
 		// A membership still decides presence: the people lists and the picker are asked again.
 		const kids = await store.makeGroup({ name: "Kids", managedBy: { kind: "people" }, outside: false }, context);
-		const asked = w.count("things.world.lists");
+		const asked = w.count(thingsPlugin.id("world-lists"));
 		await store.addToGroup({ group: kids, person: leo, source: BY }, context);
 		await settle();
-		assert.ok(w.count("things.world.lists") - asked >= 1);
+		assert.ok(w.count(thingsPlugin.id("world-lists")) - asked >= 1);
 		for (const each of attached) each?.detach();
 	});
 
@@ -931,7 +952,7 @@ describe("what a change asks", () => {
 		await w.host.root(
 			async (ctx) => {
 				const group = await ctx.get(Group, { group: kids }, { readyTimeout: 500 });
-				const asks = () => w.count("things.world.group_asks");
+				const asks = () => w.count(thingsPlugin.id("world-group-asks"));
 				let before = asks();
 				await store.putParty(
 					{ workspace: club, party: { kind: "agent", session: sessionOf(club) }, source: BY },
@@ -966,7 +987,7 @@ describe("the World's own mechanics, on its caches", () => {
 	it("answers a kind no plugin registers once its recorded ticks land, at version 0", async (t) => {
 		const { world: w, write, put, tables } = await probe(t);
 		const GONE = ids.kind("test.gone");
-		const by = { kind: "plugin", plugin: ids.plugin("test") } as const;
+		const by = { kind: "plugin", plugin: ids.plugin("test.maker") } as const;
 		await write((tx) => {
 			put.line(tx, ids.workspace("pi"));
 			put.member(tx, ids.workspace("pi"), ADA);
@@ -976,7 +997,7 @@ describe("the World's own mechanics, on its caches", () => {
 				name: "relic",
 				view: ids.view(""),
 				madeBy: by,
-				madeByKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test") }),
+				madeByKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test.maker") }),
 				madeAt: ids.epochMs(0),
 				linkCount: 1,
 				fixed: false,
@@ -993,7 +1014,7 @@ describe("the World's own mechanics, on its caches", () => {
 				gives: true,
 				version: 3,
 				source: by,
-				sourceKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test") }),
+				sourceKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test.maker") }),
 			});
 		});
 		const heard: Answers[] = [];
@@ -1072,7 +1093,7 @@ describe("the World's own mechanics, on its caches", () => {
 			for (let i = 0; i < 64; i++) put.line(tx, ids.workspace(`w${i}`), ids.workspace("pi"));
 		});
 		for (let i = 0; i < 64; i++) await w.attach(ids.workspace(`w${i}`), ADA, told([]));
-		const asks = count("things.world.asks");
+		const asks = count(thingsPlugin.id("world-asks"));
 		// Every memo is a Map entry: a walk would visit them.
 		const iterate = Map.prototype[Symbol.iterator];
 		let visited = 0;
@@ -1088,7 +1109,7 @@ describe("the World's own mechanics, on its caches", () => {
 			Map.prototype[Symbol.iterator] = iterate;
 		}
 		assert.ok(visited < 16, `${visited} Map entries visited`);
-		assert.equal(count("things.world.asks") - asks, 0);
+		assert.equal(count(thingsPlugin.id("world-asks")) - asks, 0);
 	});
 
 	it("a link among 50 watched workspaces asks the one view there", async (t) => {
@@ -1099,9 +1120,9 @@ describe("the World's own mechanics, on its caches", () => {
 			for (let i = 0; i < 50; i++) put.line(tx, ids.workspace(`w${i}`), ids.workspace("pi"));
 		});
 		for (let i = 0; i < 50; i++) await w.attach(ids.workspace(`w${i}`), ADA, told([]));
-		const asks = count("things.world.asks");
+		const asks = count(thingsPlugin.id("world-asks"));
 		await write((tx) => put.board(tx, ids.thing("sketch"), ids.workspace("w17")));
-		assert.equal(count("things.world.asks") - asks, 1);
+		assert.equal(count(thingsPlugin.id("world-asks")) - asks, 1);
 	});
 
 	it("a burst of held callers at leaves released leaves only the containers' memos", async (t) => {
@@ -1186,9 +1207,9 @@ async function counted(t: TestContext) {
 	t.after(() => w.close(context));
 	const store = await w.host.get(ThingsStore, {}, context);
 	const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
-	const by: Source = { kind: "plugin", plugin: ids.plugin("test") };
+	const by: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 	const plain = (parent: WorkspaceId, name: string) =>
-		store.makeWorkspace({ kind: ids.kind("things.plain"), workspace: parent, name, input: {}, by }, context);
+		store.makeWorkspace({ kind: ids.kind("p4.things.plain"), workspace: parent, name, input: {}, by }, context);
 	const board = (workspace: WorkspaceId, name: string) =>
 		store.make({ kind: Board.name, workspace, name, input: {}, by }, context);
 	return { w, store, engine, pi, by, plain, board };
@@ -1211,13 +1232,13 @@ describe("the World's counted work (Astra's round 1)", () => {
 			async () => engine.c.workspaces.index("children").get(parent).size,
 			(size) => size === 0,
 		);
-		const computes = w.count("things.world.computes");
+		const computes = w.count(thingsPlugin.id("world-computes"));
 		for (let i = 0; i < 3; i++)
 			await store.answerOf(
 				{ workspace: parent, thing: parent, callerKey: callerKeyOf({ kind: "person", person: owner }) },
 				context,
 			);
-		assert.equal(w.count("things.world.computes") - computes, 3);
+		assert.equal(w.count(thingsPlugin.id("world-computes")) - computes, 3);
 	});
 
 	it("a write deciding no access reads no workspace a group view looked at", async (t) => {
@@ -1330,10 +1351,10 @@ describe("the meaning rules, live (Astra's round 1)", () => {
 		const w = await world(context);
 		t.after(() => w.close(context));
 		const store = await w.host.get(ThingsStore, {}, context);
-		const by: Source = { kind: "plugin", plugin: ids.plugin("test") };
+		const by: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 		const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
 		const plain = (workspace: WorkspaceId, name: string) =>
-			store.makeWorkspace({ kind: ids.kind("things.plain"), workspace, name, input: {}, by }, context);
+			store.makeWorkspace({ kind: ids.kind("p4.things.plain"), workspace, name, input: {}, by }, context);
 		const team = await plain(pi, "Team");
 		const shop = await plain(team, "Weekly shop");
 		const board = await store.make({ kind: Board.name, name: "Sketch", workspace: team, input: {}, by }, context);
@@ -1452,10 +1473,10 @@ describe("the Agents party (1247 §9)", () => {
 		const w = await world(context);
 		t.after(() => w.close(context));
 		const store = await w.host.get(ThingsStore, {}, context);
-		const by: Source = { kind: "plugin", plugin: ids.plugin("test") };
+		const by: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 		const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
 		const team = await store.makeWorkspace(
-			{ kind: ids.kind("things.plain"), workspace: pi, name: "Team", input: {}, by },
+			{ kind: ids.kind("p4.things.plain"), workspace: pi, name: "Team", input: {}, by },
 			context,
 		);
 		const board = await store.make({ kind: Board.name, name: "Sketch", workspace: pi, input: {}, by }, context);
@@ -1691,5 +1712,38 @@ describe("the World's counted work (round 3)", () => {
 		const reads = get.mock.calls.filter(({ arguments: [key] }) => key === person).length;
 		attached?.detach();
 		assert.equal(reads, 1);
+	});
+});
+
+describe("the World's own views and names", () => {
+	// Astra must 2, round 1: a built view and a registered Selection share one map of views by name.
+	it("keeps Workspace.children apart from a plugin's Selection named `children`", async () => {
+		const other = plugin("things");
+		const selection = other.selection("children", { kinds: "all", depth: "here", sort: [] });
+		const { w, engine } = await worldWithEngine(context, [
+			{ name: other.name, facet: defineFacet((host) => serveSelections(host, [selection])) },
+		]);
+		try {
+			const source = { workspace: PI_WORKSPACE, viewer: { kind: "server" } as const };
+			const observer = { advance() {}, end() {}, fail() {} };
+			const children = await engine.attachChildren(source, observer);
+			const picked = await engine.attachView({ ...source, selection: selection.name }, observer);
+			assert.notEqual(children!.view, picked!.view, "Workspace.children and the Selection are two views");
+		} finally {
+			await w.close(context);
+		}
+	});
+
+	// Astra should 4, round 1: a counter's name is made once per module, never per measured read.
+	it("counts a picker's reads under a name made once", async (t) => {
+		const { w, engine } = await worldWithEngine(context);
+		try {
+			const id = t.mock.method(thingsPlugin, "id");
+			const { pickerRead } = engine.listReads();
+			for (let i = 0; i < 32; i++) pickerRead();
+			assert.equal(id.mock.callCount(), 0);
+		} finally {
+			await w.close(context);
+		}
 	});
 });

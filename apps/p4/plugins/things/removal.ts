@@ -1,17 +1,16 @@
 // Removing a workspace and telling the kinds a workspace is gone, as persisted jobs of the things store. A removal cuts
 // the workspace's line in one commit (its whole subtree gives nothing from then on: the index finds no way up) and
-// starts `things.remove` in it: its run clears the subtree in background commits of one workspace each, deepest first
-// (found by parent, so a move of a workspace above it changes nothing for the sweep: no path is kept in the job), links,
-// grants, switches, members, the things linked nowhere else with their delete hooks, then the workspace itself (its
-// kind's delete hook). Each clear
-// starts `things.gone` in its commit: every kind's `workspaceGone` hook runs for the workspace. One run per workspace
-// (the key); a crash or a reload resumes it (`rerun`: clearing and telling are safe to repeat); what throws is tried
-// again with backoff (`retrying`). A run cut off by crashes waits for new code before it runs again (`jobs.ts`): the
-// telling for another registration of the kinds' hooks, the removal (the things store's own code) for the next process.
+// starts `p4.things.remove` in it: its run clears the subtree in background commits of one workspace
+// each, deepest first (found by parent, so a move of a workspace above it changes nothing for the sweep: no path is
+// kept in the job), links, grants, switches, members, the things linked nowhere else with their delete hooks, then the
+// workspace itself (its kind's delete hook). Each clear starts `p4.things.gone` in its commit: every
+// kind's `workspaceGone` hook runs for the workspace. One run per workspace (the key); a crash or a reload resumes it
+// (`rerun`: clearing and telling are safe to repeat); what throws is tried again with backoff (`retrying`). A run cut
+// off by crashes waits for new code before it runs again (`jobs.ts`): the telling for another registration of the
+// kinds' hooks, the removal (the things store's own code) for the next process.
 
 import {
 	type Ctx,
-	defineJob,
 	type JobHandle,
 	KindName,
 	obj,
@@ -32,6 +31,7 @@ import {
 	retrying,
 	untilAnyRegistrationChange,
 } from "./jobs.ts";
+import { thingsPlugin } from "./plugin.ts";
 
 /**
  * A workspace being removed, with its workspace kind (its line is cut in the removal's commit, so its kind is kept here
@@ -39,11 +39,11 @@ import {
  */
 export const RemoveArgs = obj({ workspace: WorkspaceId, kind: KindName, ...CHAINED });
 
-/** What a `things.remove` run clears (see `RemoveArgs`). */
+/** What a `p4.things.remove` run clears (see `RemoveArgs`). */
 export type RemoveArgs = Static<typeof RemoveArgs>;
 
 /** A workspace's removal: its subtree cleared, then itself (see the file's head). */
-export const Remove = defineJob("things.remove", {
+export const Remove = thingsPlugin.job("remove", {
 	version: 1,
 	args: RemoveArgs,
 	result: obj({}),
@@ -54,11 +54,11 @@ export const Remove = defineJob("things.remove", {
 /** A workspace gone (cleared) whose kinds are told. */
 export const GoneArgs = obj({ workspace: WorkspaceId, ...CHAINED });
 
-/** What a `things.gone` run tells (see `GoneArgs`). */
+/** What a `p4.things.gone` run tells (see `GoneArgs`). */
 export type GoneArgs = Static<typeof GoneArgs>;
 
 /** Every kind's `workspaceGone` for one gone workspace (see the file's head). */
-export const Gone = defineJob("things.gone", {
+export const Gone = thingsPlugin.job("gone", {
 	version: 1,
 	args: GoneArgs,
 	result: obj({}),
@@ -81,7 +81,10 @@ export type RemovalStore = {
 	readonly hooks: HooksRegistry;
 	/** Who gives a `workspaceGone` now: the names of the kinds with one. */
 	workspaceGoneNames(): readonly KindName[];
-	/** The `workspaceGone` kind `kind` gives now, if it still does: looked up as it is called, never kept across an await. */
+	/**
+	 * The `workspaceGone` kind `kind` gives now, if it still does: looked up as it is called, never kept across an
+	 * await.
+	 */
 	workspaceGoneOf(kind: KindName): NonNullable<ServerHooks<unknown>["workspaceGone"]> | undefined;
 	/** The incarnation of this process (the store's own context's, `incarnationOf`). */
 	incarnation(): string;
@@ -95,7 +98,10 @@ export type Removal = {
 	goneIn(tx: Tx, workspace: WorkspaceId): void;
 };
 
-/** Declares the things store's `things.remove` and `things.gone` jobs on `self` (see the file's head). */
+/**
+ * Declares the things store's `p4.things.remove` and `p4.things.gone` jobs on `self`
+ * (see the file's head).
+ */
 export function serveRemoval(self: StoreSelf<P4Principal>, store: RemovalStore): Removal {
 	const remove: JobHandle<RemoveArgs, unknown, unknown> = self.job(Remove, {
 		run: async ({ workspace, kind, crashedIn }, ctx) => {

@@ -30,7 +30,6 @@ import {
 	type CommitChanges,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	defineSelection,
 	epochNow,
 	Locate,
 	MachineV1,
@@ -38,6 +37,7 @@ import {
 	type P4Principal,
 	type PersonId,
 	type PluginFacet,
+	plugin,
 	type Reference,
 	SelectionList,
 	type SessionId,
@@ -63,6 +63,8 @@ import { subtreeOf } from "../plugins/things/thing-references.ts";
 import { World } from "../plugins/things/world.ts";
 import { benchResults } from "./support/result.ts";
 
+const benchPlugin = plugin("bench");
+
 const results = benchResults("move");
 const SESSIONS = results.runs(10_188, 300);
 const ARCHIVED = results.runs(512, 16);
@@ -77,14 +79,14 @@ const GROUP_SESSIONS = Math.min(100, SESSIONS);
 const BY: Source = { kind: "plugin", plugin: ids.plugin("bench") };
 
 /** Every session under a workspace grouped by where it is, by name: a sidebar's view across projects. */
-const ByPlace = defineSelection("bench.by-place", {
+const ByPlace = benchPlugin.selection("by-place", {
 	kinds: [TestLeaf],
 	depth: "below",
 	group: "where",
 	sort: [{ by: "name", dir: "asc" }],
 });
 /** The sessions right in a workspace, newest first. */
-const Newest = defineSelection("bench.newest", {
+const Newest = benchPlugin.selection("newest", {
 	kinds: [TestLeaf],
 	depth: "here",
 	sort: [{ by: "touchedAt", dir: "desc" }],
@@ -94,7 +96,8 @@ const VIEWS: PluginFacet<P4Principal> = {
 	facet: defineFacet((host) => serveSelections(host, [ByPlace, Newest])),
 };
 
-// The sessions plugin's base parts: a work root of the bench's own, no worker current, no runner (its start pass waits).
+// The sessions plugin's base parts: a work root of the bench's own, no worker current, no runner (its start pass
+// waits).
 const workRoot = await mkdtemp(join(tmpdir(), "p4-move-bench-"));
 const BASE: PluginFacet<P4Principal> = {
 	name: "p4.server",
@@ -110,7 +113,7 @@ const BASE: PluginFacet<P4Principal> = {
 		facet.serve(WorkerRunners, { compose: () => undefined });
 	}),
 };
-const SESSIONS_PLUGIN: PluginFacet<P4Principal> = { name: "@earendil-works/p4-sessions", facet: sessionsFacet };
+const SESSIONS_PLUGIN: PluginFacet<P4Principal> = { name: "p4.sessions", facet: sessionsFacet };
 
 // The World's part of each commit, timed around `World.apply`; the World itself kept for the report.
 const applies: number[] = [];
@@ -147,7 +150,7 @@ async function plant(w: TestWorld, count: number, archived: number): Promise<Tre
 	const store = await w.host.get(ThingsStore, {}, context);
 	const pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
 	const plain = (parent: WorkspaceId, name: string) =>
-		store.makeWorkspace({ kind: ids.kind("things.plain"), workspace: parent, name, input: {}, by: BY }, context);
+		store.makeWorkspace({ kind: ids.kind("p4.things.plain"), workspace: parent, name, input: {}, by: BY }, context);
 	const person = (name: string) => store.createPerson({ name, madeBy: BY }, context);
 	const putIn = (workspace: WorkspaceId, id: PersonId) =>
 		store.putParty({ workspace, party: { kind: "person", person: id }, source: BY }, context);

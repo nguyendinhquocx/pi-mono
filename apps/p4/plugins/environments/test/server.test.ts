@@ -2,8 +2,9 @@
 // machine kind's plugin, `test.box`), target §3 (`one`), §7: This device is made in Pi at the first
 // start, found again after a restart and fixed there: its last link can't be removed (`OneThing`); its status is
 // `ready` while its plugin serves it; who gets what (a person present and the owner Use, the agents Work, a share's
-// guest nothing); `@make:environments.machine` offers every machine kind people may make, never This device;
-// uninstalled, its holders wait and the interface's holders are told `uninstalled`, reinstalled it is back as it was.
+// guest nothing); `@make:p4.environments.machine` offers every machine kind people may make, never This
+// device; uninstalled, its holders wait and the interface's holders are refused `UNINSTALLED` (the things layer's
+// code), reinstalled it is back as it was.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -12,7 +13,6 @@ import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
 	type IdOf,
-	local,
 	type MachineId,
 	MachineV1,
 	makeTick,
@@ -22,6 +22,7 @@ import {
 	type Party,
 	PluginError,
 	type PluginFacet,
+	plugin,
 	str,
 	ThisDevice,
 	until,
@@ -31,22 +32,25 @@ import {
 import { callerKey, OneThing, Things, thingAs } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { within } from "../../../test/until.ts";
+import { UNINSTALLED } from "../../things/binding.ts";
 import { BY, type KindServer, kindServer, refused } from "../../things/test/kind-server.ts";
 import { world } from "../../things/test/world.ts";
 import environmentsServer from "../server.ts";
 import { BOXES, TestBox } from "./test-machine.ts";
 
+const testNames = plugin("test");
+
 /** The environments plugin's root. */
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
 /** The environments plugin's name. */
-const ENVIRONMENTS = "@earendil-works/p4-environments";
+const ENVIRONMENTS = "p4.environments";
 
 /** The environments plugin as a test host loads it. */
 const PLUGIN = { name: ENVIRONMENTS, facet: environmentsServer };
 
 /** Server code holding a machine through the interface: its status, or the code of the refusal. */
-const AsMachine = local("test.as-machine", {
+const AsMachine = testNames.local("as-machine", {
 	version: 1,
 	params: {},
 	members: { status: method(obj({ workspace: WorkspaceId, thing: str<MachineId>() }), str()) },
@@ -210,7 +214,7 @@ describe("making machines", () => {
 });
 
 describe("uninstalled", () => {
-	it("its holders wait, the interface's are told uninstalled; reinstalled, it is back as it was", async () => {
+	it("its holders wait, the interface's are refused UNINSTALLED; reinstalled, it is back as it was", async () => {
 		const device = await thisDevice(n.host);
 		const leo = await n.person("Leo");
 		const probe = await n.host.get(AsMachine, {}, context);
@@ -222,7 +226,7 @@ describe("uninstalled", () => {
 				defineFacet(() => {}),
 			);
 			await until(held.state, (state) => state.kind !== "live", within("not served", ctx));
-			assert.equal(await probe.status({ workspace: n.pi, thing: device }, context), "uninstalled");
+			assert.equal(await probe.status({ workspace: n.pi, thing: device }, context), UNINSTALLED);
 			await n.world.reload(ENVIRONMENTS, context, environmentsServer);
 			await until(held.state, (state) => state.kind === "live", within("served again", ctx));
 			assert.equal(held.status.value, "ready");

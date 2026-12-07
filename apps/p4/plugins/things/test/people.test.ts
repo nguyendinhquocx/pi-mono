@@ -2,7 +2,7 @@
 // after the machine's user and marked, once (a reload or a restart makes no second); persons made by a source, with no
 // owner flag; groups and their members, one row per source (another source's row keeps a person in), and
 // `removeMember` keeping a provider's and a share's rows (theirs to rewrite); an old store's invite links (version 1 of
-// `things.invites`, the name the inviter typed) read with that text as their note.
+// `p4.things.invites`, the name the inviter typed) read with that text as their note.
 
 import assert from "node:assert/strict";
 import { mkdtemp, rm } from "node:fs/promises";
@@ -13,7 +13,6 @@ import {
 	BACKGROUND_CONTEXT as context,
 	createHost,
 	defineFacet,
-	local,
 	method,
 	obj,
 	openStore,
@@ -28,9 +27,10 @@ import { ids } from "@earendil-works/p4/v1/testing";
 import { ThingsStore } from "../contract.server.ts";
 import { type Source, sourceKey } from "../contract.ts";
 import { type InviteId, InvitesV1 } from "../people.ts";
+import { thingsPlugin } from "../plugin.ts";
 import { THINGS, type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 let w: World;
 let store: Reference<typeof ThingsStore>;
@@ -117,7 +117,7 @@ describe("a provider's groups", () => {
  * The things store as far as an old link's write needs it: an object of the store's own name, so the table is the same
  * one, at version 1.
  */
-const OldStore = local("things.store", {
+const OldStore = thingsPlugin.local("store", {
 	version: 1,
 	params: {},
 	members: { putLink: method(obj({ invite: str<InviteId>(), name: str() })) },
@@ -156,7 +156,7 @@ describe("an old store's invite links", () => {
 									several: false,
 									group: ids.group(""),
 									by: BY,
-									byKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test") }),
+									byKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test.maker") }),
 									redeemedBy: ids.person(""),
 								});
 								return null;

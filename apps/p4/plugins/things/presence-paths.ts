@@ -2,7 +2,7 @@
 // where the asker is present (a person, a session's agent). A workspace on such a path where they aren't present
 // themselves is held inert: `Workspace` admits them with fewer members, and a children list shows it toward their
 // presence. Built from the asker's member rows (`members.byParty` over their party keys) where they are present, and
-// those workspaces' lines up to the root: O(memberships x depth), counted (`things.world.paths`). Kept while held (an
+// those workspaces' lines up to the root: O(memberships x depth), counted (`WORLD_PATHS`). Kept while held (an
 // admission's source, a children view of the asker) and built again whenever a commit can change it
 // (`list-watches.ts`: a member or switch row of their parties, their groups, a line moved, gone or made private),
 // inside the commit, before the views settle: what a view and an admission read of it is the commit's.
@@ -19,7 +19,11 @@ import { type AccessRules, partyKeysOf } from "./access-rules.ts";
 import type { Caches } from "./caches.ts";
 import { partyKey } from "./contract.ts";
 import type { ListWatches } from "./list-watches.ts";
+import { thingsPlugin } from "./plugin.ts";
 import { NO_PARENT } from "./tables.ts";
+
+/** The telemetry names this module counts under, the things plugin's (target §2, "Names"). */
+const WORLD_PATHS = thingsPlugin.id("world-paths");
 
 /** Whose paths: a person, or a session's agent (its party: the session's agent is present where it is put in). */
 export type PathAsker =
@@ -148,7 +152,7 @@ export class PresencePaths {
 	 * workspace exists: no path is inert for them, nothing is built.
 	 */
 	#build(asker: PathAsker): ReadonlySet<WorkspaceId> {
-		this.#context.telemetry.metrics?.counter("things.world.paths").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_PATHS).add(1);
 		const who = this.#rules.who(asker);
 		if (who.everything) return NONE;
 		const set = new Set<WorkspaceId>();

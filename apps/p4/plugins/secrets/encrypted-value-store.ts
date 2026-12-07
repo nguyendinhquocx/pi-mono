@@ -1,10 +1,8 @@
 // Secrets' private ciphertext table: exact binding checks and atomic revision replacement, with no plaintext or keys.
 
 import {
-	defineTable,
 	type FacetHost,
 	lit,
-	local,
 	method,
 	nul,
 	obj,
@@ -16,6 +14,7 @@ import {
 	ThingId,
 	union,
 } from "@earendil-works/p4/v1";
+import { secretsPlugin } from "./plugin.ts";
 import { secretError } from "./vault-backends.ts";
 
 // The token hash also prevents key-independent removal through another token's row reference.
@@ -29,7 +28,7 @@ const ENCRYPTED = {
 };
 const EncryptedValue = obj({ ...ASSOCIATION, ...ENCRYPTED });
 
-const EncryptedValues = defineTable("secrets.encrypted-values", {
+const EncryptedValues = secretsPlugin.table("encrypted-values", {
 	version: 1,
 	columns: {
 		...ASSOCIATION,
@@ -42,7 +41,7 @@ const EncryptedValues = defineTable("secrets.encrypted-values", {
 	key: ["reference"],
 });
 
-const SecretWriter = defineTable("secrets.writer", {
+const SecretWriter = secretsPlugin.table("writer", {
 	version: 1,
 	columns: { row: str(), writer: str() },
 	key: ["row"],
@@ -55,7 +54,7 @@ const InsertResult = union([
 ]);
 
 /** Local encrypted-value storage. Neither plaintext nor encryption keys are accepted by this contract. */
-export const EncryptedValueStore = local("secrets.encrypted-value-store", {
+export const EncryptedValueStore = secretsPlugin.local("encrypted-value-store", {
 	version: 2,
 	params: {},
 	members: {
@@ -125,7 +124,7 @@ export function serveEncryptedValueStore(host: FacetHost<P4Principal>): void {
 					self.tx(async (tx) => {
 						const { reference, keyReference, nonce, ciphertext, tag, revision } = row;
 						const current = await tx.get(values, { reference });
-						if (current === undefined) throw secretError("item_missing");
+						if (current === undefined) throw secretError("item-missing");
 						checkBinding(current, row);
 						if (expectedRevision !== undefined && current.revision !== expectedRevision) {
 							throw secretError("changed");
@@ -161,6 +160,6 @@ function checkBinding(
 	binding: { readonly tokenHash: string; readonly thing: ThingId; readonly vault: ThingId },
 ): void {
 	if (row.tokenHash !== binding.tokenHash || row.thing !== binding.thing || row.vault !== binding.vault) {
-		throw secretError("access_denied");
+		throw secretError("access-denied");
 	}
 }

@@ -21,6 +21,7 @@ import {
 	defineFacet,
 	type KindName,
 	obj,
+	plugin,
 	type Reference,
 	str,
 	type ThingId,
@@ -34,12 +35,11 @@ import { eventually } from "../../../test/until.ts";
 import { ThingsStore, WorkspaceKinds } from "../contract.server.ts";
 import type { Source } from "../contract.ts";
 import type { WorkspaceHooks } from "../hooks.ts";
-import { defineThing } from "../kind.ts";
 import { PendingMakesRun } from "../pending-makes.ts";
+import { thingsPlugin } from "../plugin.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingServer, workspaceServer } from "../thing-server.ts";
 import { TreeWrites } from "../tree.ts";
-import { defineWorkspace } from "../workspace.ts";
 import {
 	FIXED,
 	FIXED_FACET,
@@ -54,7 +54,9 @@ import {
 } from "./kinds.ts";
 import { type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 let w: World;
 let store: Reference<typeof ThingsStore>;
@@ -122,7 +124,7 @@ describe("a crash", () => {
 			(deleted) => deleted.includes(MADE.making[0]!),
 		);
 		await eventually(
-			() => w.runs("things.retire"),
+			() => w.runs("p4.things.retire"),
 			(n) => n === 0,
 		);
 		assert.deepEqual(
@@ -142,12 +144,13 @@ describe("a crash", () => {
 			{ kind: TestRoom.name, name: "Room", workspace: pi, input: {}, by: BY },
 			context,
 		);
-		// The room's `making` ran, the fixture's waits: each written down as its own `things.making` job.
+		// The room's `making` ran, the fixture's waits: each written down as its own `p4.things.making`
+		// job.
 		await eventually(
 			() => FIXED.making.length,
 			(n) => n === 2,
 		);
-		assert.equal(w.runs("things.making"), 2);
+		assert.equal(w.runs("p4.things.making"), 2);
 		const crashed = join(await mkdtemp(join(tmpdir(), "p4-crash-")), "store.sqlite");
 		t.after(() => rm(dirname(crashed), { recursive: true, force: true }));
 		const db = new DatabaseSync(w.path, { readOnly: true });
@@ -187,7 +190,7 @@ describe("a crash", () => {
 			(n) => n === 1,
 		);
 		// The store object stops with the make under way: its next attempt abandons it, and its cleanup runs.
-		await w.reload("@earendil-works/p4-things", context);
+		await w.reload("p4.things", context);
 		await eventually(
 			() => MADE.deleted,
 			(deleted) => deleted.includes(MADE.making[0]!),
@@ -223,14 +226,14 @@ describe("a crash", () => {
 		assert.ok(w.rows("things").some((row) => row.thing === thing));
 		// The `making` job is abandoned at the start: its `finish` finds the thing standing and clears nothing.
 		await eventually(
-			() => w.count("things.making.abandoned"),
+			() => w.count(thingsPlugin.id("making-abandoned")),
 			(n) => n === 1,
 		);
 		await eventually(
 			() => MADE.made,
 			(made) => made.includes(`${thing} x`),
 		);
-		assert.deepEqual([MADE.deleted, w.runs("things.retire")], [[], 0]);
+		assert.deepEqual([MADE.deleted, w.runs("p4.things.retire")], [[], 0]);
 	});
 
 	it("after the commit: the next start runs `made`", async (t) => {
@@ -317,7 +320,7 @@ describe("a crash loop", () => {
 			(things) => things.includes(thing),
 		);
 		await eventually(
-			() => w.count("things.made.waits"),
+			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > 0,
 		);
 		const calls = MADE.calls;
@@ -357,14 +360,14 @@ describe("`made`", () => {
 			(n) => n === 1,
 		);
 		// Gone: its next try waits for it, and runs no hook.
-		const waits = w.count("things.made.waits");
+		const waits = w.count(thingsPlugin.id("made-waits"));
 		await w.reload(
 			SPACES_PLUGIN,
 			context,
 			defineFacet(() => {}),
 		);
 		await eventually(
-			() => w.count("things.made.waits"),
+			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > waits,
 		);
 		assert.deepEqual([MADE.calls, MADE.made], [1, []]);
@@ -388,23 +391,23 @@ describe("`made`", () => {
 			(n) => n === 1,
 		);
 		// Its kind's plugin goes: the next try waits for it, at the kind's own `made`.
-		const waits = w.count("things.made.waits");
+		const waits = w.count(thingsPlugin.id("made-waits"));
 		await w.reload(
 			SPACES_PLUGIN,
 			context,
 			defineFacet(() => {}),
 		);
 		await eventually(
-			() => w.count("things.made.waits"),
+			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > waits,
 		);
 		// The removal commits; its abort of the waiting run has not come (held), as after a commit not yet followed.
 		t.mock.method(PendingMakesRun.prototype, "removed", () => {});
 		await store.unlink({ workspace: pi, thing }, context);
-		const tries = w.count("things.made.tries");
+		const tries = w.count(thingsPlugin.id("made-tries"));
 		await w.reload(SPACES_PLUGIN, context, spacesFacet);
 		await eventually(
-			() => w.count("things.made.tries"),
+			() => w.count(thingsPlugin.id("made-tries")),
 			(n) => n > tries,
 		);
 		assert.deepEqual([MADE.calls, MADE.made], [1, []]);
@@ -417,14 +420,14 @@ describe("`made`", () => {
 			() => MADE.calls,
 			(n) => n === 1,
 		);
-		const waits = w.count("things.made.waits");
+		const waits = w.count(thingsPlugin.id("made-waits"));
 		await w.reload(
 			SPACES_PLUGIN,
 			context,
 			defineFacet(() => {}),
 		);
 		await eventually(
-			() => w.count("things.made.waits"),
+			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > waits,
 		);
 		// Its removal aborts the waiting `made`: nothing pending is left behind, waiting for a plugin forever.
@@ -439,7 +442,7 @@ describe("`made`", () => {
 	it("a removal of many pending things aborts their `made` in one pass over the runs", async (t) => {
 		MADE.madeFails = 1_000;
 		const team = await store.makeWorkspace(
-			{ kind: ids.kind("things.plain"), name: "T", workspace: pi, input: {}, by: BY },
+			{ kind: ids.kind("p4.things.plain"), name: "T", workspace: pi, input: {}, by: BY },
 			context,
 		);
 		const things: ThingId[] = [];
@@ -484,7 +487,7 @@ describe("`made` and the code that reads its stored input", () => {
 		const Path = obj({ path: str() });
 		const Folder = obj({ folder: str() });
 		const declared = (input: typeof Path | typeof Folder) =>
-			defineThing("test.upgraded", {
+			testNames.thing("upgraded", {
 				version: 1,
 				makers: "people",
 				input,
@@ -514,10 +517,10 @@ describe("`made` and the code that reads its stored input", () => {
 		);
 		fail = false;
 		// Version 2's input is `{ folder }`: the pending `{ path }` is no input of its; it waits, and is reported.
-		const waits = w.count("things.made.waits");
+		const waits = w.count(thingsPlugin.id("made-waits"));
 		await w.reload("test-upgraded", context, facetOf(2));
 		await eventually(
-			() => w.count("things.made.waits"),
+			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > waits,
 		);
 		assert.deepEqual([seen, store.madePending.value.map(({ thing }) => thing)], [[], [made]]);
@@ -606,7 +609,7 @@ describe("a workspace kind's `made`", () => {
 		);
 		// A leaf holds no workspaces: refused in the commit, after the studio's `making` ran.
 		await assert.rejects(studio(leaf), /holds no workspaces/);
-		assert.equal(w.runs("things.made"), 0);
+		assert.equal(w.runs("p4.things.made"), 0);
 		assert.deepEqual(FIXED.studioMade, []);
 	});
 
@@ -615,7 +618,7 @@ describe("a workspace kind's `made`", () => {
 		const gate = Promise.withResolvers<void>();
 		FIXED.studioMadeGate = gate.promise;
 		const team = await store.makeWorkspace(
-			{ kind: ids.kind("things.plain"), name: "Team", workspace: pi, input: {}, by: BY },
+			{ kind: ids.kind("p4.things.plain"), name: "Team", workspace: pi, input: {}, by: BY },
 			context,
 		);
 		const made = await studio(team);
@@ -643,7 +646,7 @@ describe("a workspace kind's `made`", () => {
 		assert.deepEqual(FIXED.studioMade, []);
 	});
 	/** A workspace kind of its own (`test.after`), its `made` given per case. */
-	const After = defineWorkspace("test.after", { input: obj({}), leaf: false, makers: "people" });
+	const After = testNames.workspace("after", { input: obj({}), leaf: false, makers: "people" });
 
 	/** A world serving `After` with `made`; answers its root and a make of `kind` in `parent` by server code. */
 	async function afterWorld(made: NonNullable<WorkspaceHooks<unknown>["made"]>) {
@@ -678,7 +681,7 @@ describe("a workspace kind's `made`", () => {
 		const subject = await make(After.name, pi);
 		await started.promise;
 		// Children whose lines the sweep clears after the cut: the cut alone must end the job.
-		for (let i = 0; i < 8; i++) await make(ids.kind("things.plain"), subject);
+		for (let i = 0; i < 8; i++) await make(ids.kind("p4.things.plain"), subject);
 		await store.removeWorkspace({ workspace: subject }, context);
 		assert.ok(!w.rows("workspaces").some((row) => row.workspace === subject));
 		gate.resolve();
@@ -694,7 +697,7 @@ describe("a workspace kind's `made`", () => {
 			if (fails) throw new Error("tried again later");
 			sent.push(workspace);
 		});
-		const team = await make(ids.kind("things.plain"), pi);
+		const team = await make(ids.kind("p4.things.plain"), pi);
 		const child = await make(After.name, team);
 		await eventually(
 			() => store.madePending.value[0]?.attempts,
@@ -707,7 +710,7 @@ describe("a workspace kind's `made`", () => {
 			defineFacet(() => {}),
 		);
 		await eventually(
-			() => w.count("things.made.waits"),
+			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n === 1,
 		);
 		// The sweep held (each clear refused): the child's line stays on disk below Team's cut line.
@@ -735,10 +738,14 @@ describe("a workspace kind's `made`", () => {
 
 	// Astra, ERNDL-1408 round 1.
 	it("stores no workspace input; a thing kind of the same name never runs its `made`; the workspace kind's next code does", async () => {
-		const name = "test.samename";
-		const First = defineWorkspace(name, { input: obj({ address: str() }), leaf: false, makers: "people" });
-		const Upgraded = defineWorkspace(name, { input: obj({ revision: str() }), leaf: false, makers: "people" });
-		const Other = defineThing(name, {
+		const name = testNames.id("samename");
+		const First = testNames.workspace("samename", { input: obj({ address: str() }), leaf: false, makers: "people" });
+		const Upgraded = testNames.workspace("samename", {
+			input: obj({ revision: str() }),
+			leaf: false,
+			makers: "people",
+		});
+		const Other = testNames.thing("samename", {
 			version: 1,
 			ticks: { ok: { label: { namespace: "test", key: "ok", params: [] } } },
 		});
@@ -766,7 +773,7 @@ describe("a workspace kind's `made`", () => {
 		const db = new DatabaseSync(w.path, { readOnly: true });
 		const rows = db
 			.prepare(
-				"SELECT r.content FROM chord_revisions r JOIN chord_documents d ON d.id = r.document_id WHERE d.namespace = 'chord.jobs' AND d.kind = 'things.made'",
+				"SELECT r.content FROM chord_revisions r JOIN chord_documents d ON d.id = r.document_id WHERE d.namespace = 'chord.jobs' AND d.kind = 'p4.things.made'",
 			)
 			.all();
 		db.close();
@@ -785,7 +792,7 @@ describe("a workspace kind's `made`", () => {
 			),
 		);
 		await eventually(
-			() => w.count("things.made.waits"),
+			() => w.count(thingsPlugin.id("made-waits")),
 			(n) => n > 0,
 		);
 		assert.deepEqual([seen, store.madePending.value[0]?.thing], [[], made]);
@@ -810,7 +817,7 @@ describe("a workspace kind's `made`", () => {
 			sent.push(workspace);
 		};
 		const make = await afterWorld(made);
-		const team = await make(ids.kind("things.plain"), pi);
+		const team = await make(ids.kind("p4.things.plain"), pi);
 		const child = await make(After.name, team);
 		await eventually(
 			() => store.madePending.value[0]?.attempts,
@@ -846,7 +853,7 @@ describe("a workspace kind's `made`", () => {
 			await close;
 		});
 		const a = await make(After.name, pi);
-		const b = await make(ids.kind("things.plain"), pi);
+		const b = await make(ids.kind("p4.things.plain"), pi);
 		await started.promise;
 		return { a, b, told: told.promise };
 	}
@@ -899,7 +906,7 @@ describe("a workspace kind's `made`", () => {
 		await told;
 		// The sweep cleared A's line and aborted its `made` again; both aborts wait for the hook to end.
 		await eventually(
-			() => w.runs("things.remove"),
+			() => w.runs("p4.things.remove"),
 			(n) => n === 0,
 		);
 		// The store ends before the hook does.
@@ -910,7 +917,7 @@ describe("a workspace kind's `made`", () => {
 			() => reports.length,
 			(n) => n === 2,
 		);
-		assert.ok(reports.every((line) => line.includes("things.store: ended")));
+		assert.ok(reports.every((line) => line.includes("p4.things.store: ended")));
 		await open(await world(context));
 	});
 });

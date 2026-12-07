@@ -1,13 +1,12 @@
 // The model providers' store: refresh leases, persisted rotation, refresh gated on settled credentials, explicit
-// sign-in winning over a stale refresh, cooling, cancellation, sanitized failures, model cuts after rotation, and the
-// serialized credential bound.
+// sign-in winning over a stale refresh, a refresh's write Secrets refuses as changed (its error code told apart),
+// cooling, cancellation, sanitized failures, model cuts after rotation, and the serialized credential bound.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	defineThing,
 	NO_TIME,
 	type Provider,
 	type Reference,
@@ -21,6 +20,7 @@ import { eventually } from "../../../test/until.ts";
 import { ModelProviderStore } from "../contract.server.ts";
 import { flowOf, ModelProviderInput, ModelProviderV1, type ProviderId } from "../contract.ts";
 import { serveBuiltInKind } from "../model-provider.ts";
+import { providersPlugin } from "../plugin.ts";
 import { own } from "./own-ids.ts";
 import {
 	type Person,
@@ -31,7 +31,7 @@ import {
 } from "./server-world.ts";
 import { workerWorld } from "./worker-world.ts";
 
-const Kind = defineThing("providers.test-oauth", {
+const Kind = providersPlugin.thing("test-oauth", {
 	implements: ModelProviderV1,
 	version: 1,
 	makers: "people",
@@ -130,7 +130,7 @@ afterEach(async () => {
 });
 
 /** The refusal of a model provider that needs a sign-in again. */
-const signInAgain = (error: { readonly code?: unknown }) => error.code === "providers.signInAgain";
+const signInAgain = (error: { readonly code?: unknown }) => error.code === "p4.providers.sign-in-again";
 
 /** The row's status and model ids now. */
 const rowOf = async (thing: ProviderId) => (await store.rows.one.page({ provider: thing }, 1, context)).items[0];
@@ -187,7 +187,7 @@ describe("refreshing", () => {
 		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
 		test.state.pause = pause;
 		const stale = assert.rejects(store.authorize({ provider: providerThing }, context), {
-			code: "providers.authFailed",
+			code: "p4.providers.auth-failed",
 		});
 		try {
 			assert.equal(await pause.started.promise, EXPIRED.refresh);
@@ -250,14 +250,18 @@ describe("refreshing", () => {
 		try {
 			await prepared.promise;
 			assert.equal(storedPendingCredentialCount(s.w, thing), 1);
-			await assert.rejects(store.authorize({ provider: thing }, context), { code: "providers.authFailed" });
+			await assert.rejects(store.authorize({ provider: thing }, context), {
+				code: "p4.providers.auth-failed",
+			});
 			assert.equal(test.state.refreshes, 0, "refreshed while sign-in owned the pending row");
 
 			write.resolve();
 			await committed.promise;
 			const revision = await stored(thing, (_, revision) => revision);
 			assert.notEqual(storedProvider(s.w, thing)?.revision, revision);
-			await assert.rejects(store.authorize({ provider: thing }, context), { code: "providers.authFailed" });
+			await assert.rejects(store.authorize({ provider: thing }, context), {
+				code: "p4.providers.auth-failed",
+			});
 			assert.equal(
 				test.state.refreshes,
 				0,
@@ -290,12 +294,45 @@ describe("refreshing", () => {
 		}
 		await assert.rejects(
 			store.authorize({ provider: thing }, context),
-			{ code: "providers.authFailed" },
+			{ code: "p4.providers.auth-failed" },
 			"authorization accepted an untracked Secrets revision",
 		);
 		assert.equal(test.state.refreshes, 0, "refreshed a credential not represented by the leased row");
 		assert.equal(storedProvider(s.w, thing)?.holder, "", "the refused refresh stranded its lease");
 		assert.equal((await rowOf(thing))?.status, "signedIn");
+	});
+
+	it("drops a refresh's preparation when Secrets refuses its write as changed: a write came in between", async () => {
+		await store.create({ provider: thing, providerType: TEST_OAUTH, credential: EXPIRED }, context);
+		const before = storedProvider(s.w, thing);
+		assert.ok(typeof before?.token === "string" && typeof before.revision === "string");
+		const pause = { started: Promise.withResolvers<string>(), release: Promise.withResolvers<void>() };
+		test.state.pause = pause;
+		const refresh = store.authorize({ provider: thing }, context);
+		const value = Buffer.from(JSON.stringify({ ...EXPIRED, refresh: "faux-between" }));
+		let between: string;
+		try {
+			assert.equal(await pause.started.promise, EXPIRED.refresh);
+			between = await (await s.host.get(Secrets, {}, context)).replace(
+				{ thing, token: before.token, value, expectedRevision: before.revision },
+				context,
+			);
+		} finally {
+			value.fill(0);
+			pause.release.resolve();
+		}
+		await assert.rejects(refresh, { code: "p4.providers.auth-failed" });
+		// The secrets plugin's `changed` is told apart: a stale write leaves the metadata as it was, never settled at
+		// the revision another writer made.
+		assert.equal(storedProvider(s.w, thing)?.revision, before.revision);
+		assert.equal(storedPendingCredentialCount(s.w, thing), 0);
+		assert.equal(
+			await stored(
+				thing,
+				(value, revision) => revision === between && new TextDecoder().decode(value).includes("faux-between"),
+			),
+			true,
+		);
 	});
 
 	it("refuses at once for two minutes after a failed refresh, logging no provider text; then one request tries again", async () => {

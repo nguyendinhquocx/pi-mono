@@ -36,17 +36,18 @@ import { type Party, partyKey, type Source, sessionOf, sourceKey } from "../cont
 import type { KeyedSource } from "../list-rows.ts";
 import { NOT_ASKED } from "../locate.ts";
 import { locatedOf } from "../located.ts";
+import { thingsPlugin } from "../plugin.ts";
 import { NO_PARENT } from "../tables.ts";
 import type { World as Engine } from "../world.ts";
 import { Board, FIXED_FACET, Fixture, TestRoom } from "./kinds.ts";
 import { type World, world, worldWithEngine } from "./world.ts";
 import { probe } from "./world-probe.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 const managed = {
 	thing: ids.thing("t"),
-	kind: ids.kind("notes.notes"),
+	kind: ids.kind("p4.notes.notes"),
 	implements: "",
 	name: "T",
 	view: null,
@@ -58,7 +59,12 @@ const managed = {
 	fixed: false,
 	onlyHere: true,
 };
-const step = { workspace: ids.workspace("w"), kind: ids.kind("things.plain"), name: "W", present: true };
+const step = {
+	workspace: ids.workspace("w"),
+	kind: ids.kind("p4.things.plain"),
+	name: "W",
+	present: true,
+};
 const party = {
 	partyKey: partyKey({ kind: "person", person: ids.person("leo") }),
 	party: { kind: "person", person: ids.person("leo") },
@@ -102,7 +108,7 @@ describe("Locate, served by the World", () => {
 	afterEach(() => w.close(context));
 
 	const plain = (parent: WorkspaceId, name: string) =>
-		store.makeWorkspace({ kind: ids.kind("things.plain"), workspace: parent, name, input: {}, by: BY }, context);
+		store.makeWorkspace({ kind: ids.kind("p4.things.plain"), workspace: parent, name, input: {}, by: BY }, context);
 	const board = (workspace: WorkspaceId, name: string) =>
 		store.make({ kind: Board.name, workspace, name, input: {}, by: BY }, context);
 
@@ -315,13 +321,13 @@ describe("Locate, served by the World", () => {
 	// showing them by key, as a rename does).
 	it("follows an owner flag live: made, gone, made again, the person gone; others denied", async (t: TestContext) => {
 		const { world: probed, tables, put, write } = await probe(t);
-		const by = { kind: "plugin", plugin: ids.plugin("test") } as const;
+		const by = { kind: "plugin", plugin: ids.plugin("test.maker") } as const;
 		const row = (id: string, owner: number) => ({
 			person: ids.person(id),
 			name: id,
 			owner,
 			madeBy: by,
-			madeByKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test") }),
+			madeByKey: sourceKey({ kind: "plugin", plugin: ids.plugin("test.maker") }),
 		});
 		const asker = (person: PersonId): Asker => ({ kind: "person", person });
 		await write((tx) => {
@@ -481,11 +487,11 @@ describe("Locate, served by the World", () => {
 		const { org, team, ann, kids, leo } = await throughKids();
 		await locating(ann.principal, { workspace: team, person: leo.id }, async (ref, ctx) => {
 			assert.equal(ref.located.value.kind, "ready");
-			const lists = w.count("things.world.lists");
+			const lists = w.count(thingsPlugin.id("world-lists"));
 			await store.removeFromGroup({ group: kids, person: leo.id, source: { kind: "manual" } }, context);
 			await until(ref.state, (state) => state.kind === "failed", within("denied once he left Kids", ctx));
 			// Patched by Leo's key; no list (none of Leo's own, no picker) asked again.
-			assert.equal(w.count("things.world.lists") - lists, 0);
+			assert.equal(w.count(thingsPlugin.id("world-lists")) - lists, 0);
 		});
 		await store.addToGroup({ group: kids, person: leo.id, source: { kind: "manual" } }, context);
 		await locating(ann.principal, { workspace: team, person: leo.id }, async (ref, ctx) => {
@@ -606,7 +612,7 @@ describe("Locate, served by the World", () => {
 			store.makeWorkspaceGroup({ workspace: ids.workspace(at), name, source: BY }, context),
 		);
 		const lab = await s.makeWorkspace(
-			{ kind: ids.kind("things.plain"), workspace: root, name: "Lab", input: {}, by: BY },
+			{ kind: ids.kind("p4.things.plain"), workspace: root, name: "Lab", input: {}, by: BY },
 			context,
 		);
 		const agent: Party = { kind: "agent", session: sessionOf(lab) };
@@ -654,7 +660,7 @@ describe("Locate, served by the World", () => {
 		let leaf = root;
 		for (const name of ["Org", "Team", "Subteam", "Project"])
 			leaf = await s.makeWorkspace(
-				{ workspace: leaf, kind: ids.kind("things.plain"), name, input: {}, by: BY },
+				{ workspace: leaf, kind: ids.kind("p4.things.plain"), name, input: {}, by: BY },
 				context,
 			);
 		const reader = (await s.machineOwner({}, context)).person;
@@ -682,9 +688,9 @@ describe("Locate, served by the World", () => {
 		t.after(() => held?.detach());
 		const kept = new Set(groups.slice(0, 5).map((group) => `group/${group}`));
 		const reads = t.mock.method(engine.c.members, "get");
-		const patches = counted.count("things.world.patches");
+		const patches = counted.count(thingsPlugin.id("world-patches"));
 		await s.removeFromGroup({ group: groups[5]!, person: pat, source: BY }, context);
-		assert.equal(counted.count("things.world.patches") - patches, 1);
+		assert.equal(counted.count(thingsPlugin.id("world-patches")) - patches, 1);
 		const placements = reads.mock.calls
 			.map((call) => call.arguments[0])
 			.filter((at) => kept.has(at.partyKey))
@@ -699,11 +705,11 @@ describe("Locate, served by the World", () => {
 		const sessions: SessionId[] = [];
 		for (let i = 0; i < 30; i++) sessions.push(sessionOf(await plain(team, `s${i}`)));
 		const thing = await board(sessions[7]!, "deep");
-		const before = w.count("things.world.computes");
+		const before = w.count(thingsPlugin.id("world-computes"));
 		const answer = await located(ann.principal, { workspace: sessions[7]!, thing });
 		assert.deepEqual(pathOf(answer), [`(${pi}:Pi)`, `${team}:Team`, `${sessions[7]}:s7`]);
 		// Pi's, Team's and the session's own results, each once (then kept while followed): none of its siblings'.
-		assert.equal(w.count("things.world.computes") - before, 3);
+		assert.equal(w.count(thingsPlugin.id("world-computes")) - before, 3);
 	});
 });
 

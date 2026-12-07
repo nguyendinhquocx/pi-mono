@@ -14,7 +14,7 @@ import {
 	obj,
 	opt,
 	PluginName,
-	remote,
+	PluginPath,
 	Server,
 	type Static,
 	str,
@@ -22,9 +22,10 @@ import {
 	union,
 } from "@earendil-works/p4/v1";
 import type { RegisteredKind } from "./contract.server.ts";
-import { TickFor } from "./contract.ts";
+import { pluginOfName, TickFor } from "./contract.ts";
 import { implementedName, type OwnerHistories } from "./interface.ts";
 import { tickFor } from "./kind.ts";
+import { thingsPlugin } from "./plugin.ts";
 import type { WorkspaceKindInfo } from "./workspace.ts";
 
 /** A message as data (Chord's `MessageSchema`, which `/v1` does not export). */
@@ -45,7 +46,7 @@ const BindingValue = obj({ version: num(), fingerprint: str(), implements: opt(I
 /** A kind's data as workers and pages read it: what the Who may table, the add dialog and harness parts need. */
 export const KindView = obj({
 	name: KindName,
-	/** The plugin that registered it (its package name). */
+	/** The plugin that declared it (its name's part before the short name, `pluginOfName`). */
 	plugin: PluginName,
 	/** Its contract's version. */
 	version: num(),
@@ -69,7 +70,7 @@ export type KindView = Static<typeof KindView>;
 /** A workspace kind's data as workers and pages read it: what the add dialog needs. */
 export const WorkspaceKindView = obj({
 	name: KindName,
-	/** The plugin that registered it (its package name). */
+	/** The plugin that declared it (its name's part before the short name, `pluginOfName`). */
 	plugin: PluginName,
 	leaf: bool(),
 	agent: bool(),
@@ -86,29 +87,32 @@ export type WorkspaceKindView = Static<typeof WorkspaceKindView>;
 /**
  * Every registered kind's and workspace kind's data, by name, for workers and pages: plain data, for anyone connected.
  */
-export const ThingKindsView = remote("things.kinds", {
+export const ThingKindsView = thingsPlugin.remote("kinds", {
 	version: 1,
 	params: {},
 	hostAddress: () => Server(),
 	state: {
 		kinds: map(KindView),
 		workspaceKinds: map(WorkspaceKindView),
-		/** Each installed interface's owner: its plugin and the identity of every version of its history. */
-		interfaces: map(obj({ plugin: PluginName, versions: arr(IdentityValue) })),
+		/**
+		 * Each installed interface's owner: Chord's name of the plugin that registered it (what its heading's
+		 * contribution is told apart by) and the identity of every version of its history.
+		 */
+		interfaces: map(obj({ plugin: PluginPath, versions: arr(IdentityValue) })),
 	},
 });
 
 /**
- * `info`, registered by `plugin`, as workers and pages read it, with the interfaces' owners `owners` installed now:
- * plain data, made once per registry change.
+ * `info` as workers and pages read it, with the interfaces' owners `owners` installed now: plain data, made once per
+ * registry change.
  */
-export function kindView(info: RegisteredKind, plugin: PluginName, owners: OwnerHistories): KindView {
+export function kindView(info: RegisteredKind, owners: OwnerHistories): KindView {
 	const { name, contract, defaultTicks, makers, workspaces, stacking } = info;
 	// The registered kind's own lists (labels' params, gives, default ticks) handed on, not copied: values handed to
 	// Chord are never changed (its rule); the schema's static type is mutable only because its builders write it.
 	return {
 		name,
-		plugin,
+		plugin: pluginOfName(name),
 		version: contract.version,
 		ticks: ticksOf(contract).map((tick) => ({
 			name: tick.name,
@@ -132,12 +136,12 @@ export function kindView(info: RegisteredKind, plugin: PluginName, owners: Owner
 	} as KindView;
 }
 
-/** Workspace kind `info`, registered by `plugin`, as workers and pages read it: plain data. */
-export function workspaceKindView(info: WorkspaceKindInfo, plugin: PluginName): WorkspaceKindView {
+/** Workspace kind `info` as workers and pages read it: plain data. */
+export function workspaceKindView(info: WorkspaceKindInfo): WorkspaceKindView {
 	// The declared default ticks handed on, not copied (see `kindView`).
 	return {
 		name: info.name,
-		plugin,
+		plugin: pluginOfName(info.name),
 		leaf: info.leaf,
 		agent: info.agent === true,
 		makers: info.makers,

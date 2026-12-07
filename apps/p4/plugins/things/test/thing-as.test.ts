@@ -1,15 +1,15 @@
 // Holding a thing through an interface on the server (`thing-as.ts`, target §7): `thingAs(self, I)` holds the real
 // object of the thing's kind (from the caller's answer), at the newest version the server binds that implemented exactly
 // the requested interface identity, typed as the interface; an older consumer binds an older served version and reads
-// through its mappings; a refused version is skipped; a kind not installed (`uninstalled`), one implementing no such
-// version (`interface_version`) and one implementing another copy of it (`interface_mismatch`) are told apart, the last
+// through its mappings; a refused version is skipped; a kind not installed (`UNINSTALLED`), one implementing no such
+// version (`INTERFACE_VERSION`) and one implementing another copy of it (`INTERFACE_MISMATCH`) are told apart, the last
 // two reported once per holder and kind registration; the selection works on identities, never version numbers (a
 // rollback, the same wire shape with other audiences); the owner's history is what kinds are compared with: a kind its
 // owner contradicts implements nothing in the kinds' view, the answers and the interface's Make offers alike, and it
 // is reported, as is a kind implementing only an older version; an owner older than a kind contradicts nothing. The
 // page's binding (`pageBinding`, what `useThingAs` selects with): the newest version both the server binds and the
-// page knows, with the page's handle; `not_on_this_host` without the kind's page facet or for a version only another
-// build has, `uninstalled` and `interface_version` from the server's side first; a changed advertisement selects again
+// page knows, with the page's handle; `NOT_ON_THIS_HOST` without the kind's page facet or for a version only another
+// build has, `UNINSTALLED` and `INTERFACE_VERSION` from the server's side first; a changed advertisement selects again
 // (no match refuses, a match keeps the handle); separate builds whose fifth versions differ bind their shared fourth.
 // The page reports a refusal naming a party to update once per kind registration and interface, and what it told goes
 // with the registration (garbage).
@@ -29,6 +29,7 @@ import {
 	oneOf,
 	type P4Principal,
 	PluginError,
+	plugin,
 	str,
 	type TableItem,
 	withTicks,
@@ -38,10 +39,10 @@ import { collected, eventually } from "../../../test/until.ts";
 import { type Advertised, type PageBinding, pageBinding, type Selection, selectBinding } from "../binding.ts";
 import { type RegisteredKind, type ServedBinding, ThingsStore } from "../contract.server.ts";
 import { callerKeyOf, type Source } from "../contract.ts";
-import { defineInterface, evolveInterface, type ThingInterface } from "../interface.ts";
+import { evolveInterface, type ThingInterface } from "../interface.ts";
 import { kindAccepts, servedOf } from "../interface-accepts.ts";
 import type { InterfaceRef } from "../interface-ref.ts";
-import { defineThing, type KindInfo } from "../kind.ts";
+import type { KindInfo } from "../kind.ts";
 import { kindView, ThingKindsView } from "../kinds-view.ts";
 import { NO_PARENT } from "../tables.ts";
 import { type InterfaceHolder, thingAs } from "../thing-as.ts";
@@ -52,11 +53,13 @@ import { thingServer } from "../thing-server.ts";
 import { Workspace } from "../workspace.ts";
 import { type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 const label = (key: string) => ({ namespace: "test", key, params: [] });
 
 /** The interface: a status (Use), `ping` (Work, for agents), and Watch (for people, giving nothing, not by default). */
-const Probe1 = defineInterface("test.probe", {
+const Probe1 = testNames.interface("probe", {
 	version: 1,
 	state: { status: oneOf("ready", "unavailable") },
 	methods: { ping: method(undefined, str()) },
@@ -73,7 +76,7 @@ const Probe2 = evolveInterface(Probe1, (e) => e.state("status", oneOf("ok", "dow
 });
 
 /** A kind implementing it, with a tick of its own (Edit including Use), on version 2 of the interface since its own 2. */
-const BoxV1 = defineThing("test.box", {
+const BoxV1 = testNames.thing("box", {
 	implements: Probe1,
 	version: 1,
 	makers: "anyone",
@@ -159,7 +162,7 @@ describe("a thing held as an interface", () => {
 	});
 
 	it("holds an older consumer's own version of a kind whose history starts at 2: it reads the mapped value (Astra)", async (t) => {
-		const K2 = defineThing("test.box", { version: 2, implements: Probe1, makers: "anyone", ticks: {} });
+		const K2 = testNames.thing("box", { version: 2, implements: Probe1, makers: "anyone", ticks: {} });
 		const K3 = K2.evolve((e) => e, { implements: Probe2 });
 		const box = defineFacet((host) =>
 			thingServer(host, K3, { implement: () => ({ status: constant("ok" as const), ping: async () => "" }) }),
@@ -184,7 +187,7 @@ describe("a thing held as an interface", () => {
 		const Cut = BoxV1.evolve((e) => e, { implements: Refusing });
 		const box = defineFacet((host) => thingServer(host, Cut, { implement: () => ({ ping: async () => "" }) }));
 		const { hold } = await boxes(t, Probe1, box, false);
-		assert.equal(await refusal(() => hold(() => null)), "interface_version");
+		assert.equal(await refusal(() => hold(() => null)), "p4.things.interface-version");
 		const view = await w!.host.get(ThingKindsView, {}, context);
 		assert.deepEqual(
 			view.kinds.value[Cut.name]?.served.map(({ version }) => version),
@@ -224,7 +227,7 @@ describe("a thing held as an interface", () => {
 			context,
 			defineFacet(() => {}),
 		);
-		assert.equal(await refusal(() => hold(() => null)), "uninstalled");
+		assert.equal(await refusal(() => hold(() => null)), "p4.things.uninstalled");
 		const Probe3 = evolveInterface(Probe2, (e) => e.addState("label", str()));
 		// A consumer of a version no kind version implemented.
 		const later = consumer(Probe3);
@@ -239,8 +242,8 @@ describe("a thing held as an interface", () => {
 		);
 		const asLater = () =>
 			w!.host.root((ctx) => later.holder.as!({ workspace: pi, thing: ids.thing(thing, Probe3) }, ctx), context);
-		assert.equal(await refusal(asLater), "interface_version");
-		assert.equal(await refusal(asLater), "interface_version");
+		assert.equal(await refusal(asLater), "p4.things.interface-version");
+		assert.equal(await refusal(asLater), "p4.things.interface-version");
 		assert.equal(
 			reported.mock.calls.filter((call) => String(call.arguments[0]).includes("holding a thing as test.probe v3"))
 				.length,
@@ -258,7 +261,7 @@ describe("a thing held as an interface", () => {
 
 	it("refuses a consumer's copy of the version its owner declares otherwise, and a kind's copy the owner contradicts", async (t) => {
 		// The same name and version with another audience for a tick: another identity.
-		const Copy = defineInterface("test.probe", {
+		const Copy = testNames.interface("probe", {
 			version: 1,
 			state: { status: oneOf("ready", "unavailable") },
 			methods: { ping: method(undefined, str()) },
@@ -271,7 +274,7 @@ describe("a thing held as an interface", () => {
 		assert.equal(Copy.identity.version, Probe1.identity.version);
 		assert.notEqual(Copy.identity.fingerprint, Probe1.identity.fingerprint);
 		const { hold } = await boxes(t, Copy);
-		assert.equal(await refusal(() => hold(() => null)), "interface_mismatch");
+		assert.equal(await refusal(() => hold(() => null)), "p4.things.interface-mismatch");
 	});
 });
 
@@ -279,12 +282,12 @@ describe("against the owner's history", () => {
 	/** The owner's plugin as `face`'s owner. */
 	const ownerOf = (face: ThingInterface) => defineFacet((host) => thingInterface(host, face));
 	/** An owner whose version 1 is another copy. */
-	const OtherOwner = defineInterface("test.probe", { version: 1, ticks: { see: { label: label("see") } } });
+	const OtherOwner = testNames.interface("probe", { version: 1, ticks: { see: { label: label("see") } } });
 
-	it("refuses a consumer of a version neither owner nor kind has with `interface_version`, not `interface_mismatch`", async (t) => {
+	it("refuses a consumer of a version neither owner nor kind has with `INTERFACE_VERSION`, not `INTERFACE_MISMATCH`", async (t) => {
 		const { hold } = await boxes(t, Probe2, boxPlugin(BoxV1));
 		await w!.reload("test-probe", context, ownerOf(Probe1));
-		assert.equal(await refusal(() => hold(() => null)), "interface_version");
+		assert.equal(await refusal(() => hold(() => null)), "p4.things.interface-version");
 	});
 
 	it("gives a contradicted kind the same `implements` in the kinds' view and in answers (Astra)", async (t) => {
@@ -353,7 +356,7 @@ describe("selection by identities (pure)", () => {
 	});
 
 	it("binds a kind whose history starts above version 1 by its handle, its kind-only step too (Opus, Astra)", () => {
-		const Base = defineThing("test.box", { implements: Probe1, version: 4, ticks: {} });
+		const Base = testNames.thing("box", { implements: Probe1, version: 4, ticks: {} });
 		for (const Kind of [Base, Base.evolve((e) => e.addState("label", str()))]) {
 			const chosen = selectBinding(
 				Probe1.identity,
@@ -370,28 +373,39 @@ describe("selection by identities (pure)", () => {
 		assert.equal(rolledBack.kind, "bound");
 		// The newer interface version is served by nothing there: refused, not cast.
 		const newer = selectBinding(Probe2.identity, ids.kind("test.box"), item([v1]), undefined);
-		assert.equal(newer.kind === "refused" ? newer.error.code : "bound", "interface_version");
+		assert.equal(newer.kind === "refused" ? newer.error.code : "bound", "p4.things.interface-version");
 	});
 
 	it("skips a version a refusal cuts off: it isn't served, so selection falls back or refuses", () => {
 		const cut = selectBinding(Probe1.identity, ids.kind("test.box"), item([v2]), undefined);
-		assert.equal(cut.kind === "refused" ? cut.error.code : "bound", "interface_version");
+		assert.equal(cut.kind === "refused" ? cut.error.code : "bound", "p4.things.interface-version");
 	});
 
-	it("refuses the same version with another fingerprint (another copy): `interface_mismatch`", () => {
+	it("refuses the same version with another fingerprint (another copy): `INTERFACE_MISMATCH`", () => {
 		const other = { ...Probe1.identity, fingerprint: "other" };
 		const refusedCopy = selectBinding(other, ids.kind("test.box"), item([v1, v2]), undefined);
-		assert.equal(refusedCopy.kind === "refused" ? refusedCopy.error.code : "bound", "interface_mismatch");
+		assert.equal(refusedCopy.kind === "refused" ? refusedCopy.error.code : "bound", "p4.things.interface-mismatch");
 	});
 
-	it("refuses a binding its installed owner declares otherwise, naming the owner", () => {
+	it("refuses a binding its installed owner declares otherwise, naming the owner as it declares itself", () => {
 		const owner = {
-			plugin: "test-probe",
+			plugin: "suite/probe",
 			value: { name: "test.probe", versions: [{ ...Probe1.identity, fingerprint: "x" }] },
 		};
 		const contradicted = selectBinding(Probe1.identity, ids.kind("test.box"), item([v1]), owner);
-		assert.equal(contradicted.kind === "refused" ? contradicted.error.code : "bound", "interface_mismatch");
-		assert.match(contradicted.kind === "refused" ? contradicted.error.message : "", /owner's \(test-probe\)/);
+		assert.equal(contradicted.kind === "refused" ? contradicted.error.code : "bound", "p4.things.interface-mismatch");
+		assert.match(contradicted.kind === "refused" ? contradicted.error.message : "", /owner's \(test\)/);
+	});
+
+	it("names the kind's plugin as it declares itself, never the folder Chord knows it by", () => {
+		const kind = plugin("acme.polls").kindName("poll");
+		const face = plugin("acme.core").kindName("pollable");
+		const registered = {
+			plugin: "suite/polls",
+			value: { ...BoxV2.info, served: [{ ...v1, implements: { name: face, version: 1, fingerprint: "v1" } }] },
+		};
+		const chosen = selectBinding({ name: face, version: 2, fingerprint: "v2" }, kind, registered, undefined);
+		assert.match(chosen.kind === "refused" ? chosen.error.message : "", /update the acme\.polls plugin/);
 	});
 
 	it("binds a version its installed owner doesn't know yet (an owner older than the kind)", () => {
@@ -407,16 +421,19 @@ describe("the page's binding (pure)", () => {
 		kinds: new Map(
 			kinds.map((info) => [
 				info.name,
-				kindView({ ...info, served: servedOf(kindAccepts(info).bindable) }, ids.plugin("test-box"), new Map()),
+				kindView({ ...info, served: servedOf(kindAccepts(info).bindable) }, new Map()),
 			]),
 		),
-		interfaces: { "test.probe": { plugin: ids.plugin("test-probe"), versions: [Probe1.identity, Probe2.identity] } },
+		interfaces: {
+			"test.probe": { plugin: ids.pluginPath("test-probe"), versions: [Probe1.identity, Probe2.identity] },
+		},
 	});
 	const code = (chosen: Selection<PageBinding>) => (chosen.kind === "refused" ? chosen.error.code : "bound");
 	const handle = (chosen: Selection<PageBinding>) => (chosen.kind === "bound" ? chosen.binding.contract : undefined);
 	/** A build of `test.box` to its version 4, alike in every build (v2 implements `Probe2`). */
 	const fourth = () =>
-		defineThing("test.box", { implements: Probe1, version: 1, makers: "anyone", ticks: {} })
+		testNames
+			.thing("box", { implements: Probe1, version: 1, makers: "anyone", ticks: {} })
 			.evolve((e) => e, { implements: Probe2 })
 			.evolve((e) => e.addState("label", str()))
 			.evolve((e) => e.addState("size", str()));
@@ -431,15 +448,15 @@ describe("the page's binding (pure)", () => {
 		assert.equal(handle(older), BoxV2.info.versions[0]!.contract);
 	});
 
-	it("refuses `not_on_this_host` without the kind's page facet, and for a version only another build has", () => {
+	it("refuses `NOT_ON_THIS_HOST` without the kind's page facet, and for a version only another build has", () => {
 		const both = advertised(BoxV2.info);
 		const unloaded = pageBinding(Probe2.identity, ids.kind("test.box"), undefined, both);
-		assert.equal(code(unloaded), "not_on_this_host");
+		assert.equal(code(unloaded), "p4.things.not-on-this-host");
 		assert.match(unloaded.kind === "refused" ? unloaded.error.message : "", /page facet isn't loaded/);
 		// This page's v2 is another build: the server binds its own v2, which this page doesn't know.
 		const Other = BoxV1.evolve((e) => e.addState("note", str()), { implements: Probe2 });
 		const another = pageBinding(Probe2.identity, ids.kind("test.box"), Other.info.versions, both);
-		assert.equal(code(another), "not_on_this_host");
+		assert.equal(code(another), "p4.things.not-on-this-host");
 		assert.match(another.kind === "refused" ? another.error.message : "", /another build/);
 		// Their shared v1 still binds.
 		assert.equal(
@@ -448,13 +465,13 @@ describe("the page's binding (pure)", () => {
 		);
 	});
 
-	it("tells `uninstalled` and `interface_version` apart: the server's refusals come first", () => {
+	it("tells `UNINSTALLED` and `INTERFACE_VERSION` apart: the server's refusals come first", () => {
 		const none = pageBinding(Probe2.identity, ids.kind("test.box"), BoxV2.info.versions, advertised());
-		assert.equal(code(none), "uninstalled");
+		assert.equal(code(none), "p4.things.uninstalled");
 		// The server at v1 binds no v2 consumer: the party to update is named, though this page knows v2.
 		const behind = pageBinding(Probe2.identity, ids.kind("test.box"), BoxV2.info.versions, advertised(BoxV1.info));
-		assert.equal(code(behind), "interface_version");
-		assert.match(behind.kind === "refused" ? behind.error.message : "", /update the test-box plugin/);
+		assert.equal(code(behind), "p4.things.interface-version");
+		assert.match(behind.kind === "refused" ? behind.error.message : "", /update the test plugin/);
 	});
 
 	it("selects again on a changed advertisement: no match refuses, a match keeps the same handle", () => {
@@ -464,10 +481,10 @@ describe("the page's binding (pure)", () => {
 		// The server rolled back to v1 without an unbind: the binding is withdrawn.
 		assert.equal(
 			code(pageBinding(Probe2.identity, ids.kind("test.box"), chain, advertised(BoxV1.info))),
-			"interface_version",
+			"p4.things.interface-version",
 		);
 		// Another kind's data changed: the same handle, so the page's hold (keyed by contract and params) stays.
-		const Lamp = defineThing("test.lamp", { version: 1, makers: "anyone", ticks: {} });
+		const Lamp = testNames.thing("lamp", { version: 1, makers: "anyone", ticks: {} });
 		const later = pageBinding(Probe2.identity, ids.kind("test.box"), chain, advertised(BoxV2.info, Lamp.info));
 		assert.equal(handle(later), handle(first));
 	});
@@ -500,7 +517,7 @@ describe("the page's reports of a refusal", () => {
 	// Opus's round-1 nit: a GC test per cache.
 	it("tells one naming a party to update once per registration and interface, kept no longer than the registration", async (t) => {
 		const reported = t.mock.method(console, "error", () => {});
-		const behind = new PluginError("interface_version", "things: behind", {});
+		const behind = new PluginError("p4.things.interface-version", "things: behind", {});
 		let page: ThingPage | undefined = {
 			kind: ids.kind("test.box"),
 			info: BoxV2.info,
@@ -515,7 +532,7 @@ describe("the page's reports of a refusal", () => {
 		reportOnce(
 			{ kind: ids.kind("test.box"), info: BoxV2.info, contract: BoxV2.contract, follows: new Map(), views: [] },
 			Probe2,
-			new PluginError("uninstalled", "gone", {}),
+			new PluginError("p4.things.uninstalled", "gone", {}),
 		);
 		assert.equal(reported.mock.callCount(), 2);
 		// A new registration of the kind (a reload) is told again.
@@ -541,7 +558,10 @@ describe("the owner's history against the kinds", () => {
 		]);
 		await eventually(
 			() => reported.mock.calls.map((call) => String(call.arguments[0])).join("\n"),
-			(text) => text.includes("test.box (test-box) implements test.probe v1; v2 consumers can't use it"),
+			(text) =>
+				text.includes(
+					"test.box (test-box) implements test.probe v1; v2 consumers can't use it: update the test plugin",
+				),
 		);
 		const view = await w.host.get(ThingKindsView, {}, context);
 		assert.equal(view.kinds.value["test.box"]?.implements, "test.probe");
@@ -552,7 +572,7 @@ describe("the owner's history against the kinds", () => {
 		);
 		view.release();
 		// An owner whose version 1 is another copy: the kind isn't listed as implementing it, and is reported.
-		const Other = defineInterface("test.probe", { version: 1, ticks: { see: { label: label("see") } } });
+		const Other = testNames.interface("probe", { version: 1, ticks: { see: { label: label("see") } } });
 		await w.reload(
 			"test-probe",
 			context,
@@ -588,7 +608,7 @@ describe("withTicks on a thing held as an interface", () => {
 
 	it("refuses an old tick name still granted whose members at that version moved to another tick (Astra; Chord's rule for older holders' grants)", async (t) => {
 		// v1's Use gave `ping`; v2 moves `ping` to Watch. A v1 consumer granted only Use has no `ping`.
-		const Moving1 = defineInterface("test.probe", {
+		const Moving1 = testNames.interface("probe", {
 			version: 1,
 			methods: { ping: method(undefined, str()) },
 			ticks: {
@@ -600,7 +620,7 @@ describe("withTicks on a thing held as an interface", () => {
 		const Moving2 = evolveInterface(Moving1, (e) =>
 			e.changeTick("use", { gives: [] }).changeTick("watch", { gives: ["ping"] }),
 		);
-		const K1 = defineThing("test.box", { version: 1, implements: Moving1, ticks: {}, makers: "people" });
+		const K1 = testNames.thing("box", { version: 1, implements: Moving1, ticks: {}, makers: "people" });
 		const K2 = K1.evolve((e) => e, { implements: Moving2 });
 		const box = defineFacet((host) => thingServer(host, K2, { implement: () => ({ ping: async () => "pong" }) }));
 		const { pi, hold, store } = await boxes(t, Moving1, box, false);

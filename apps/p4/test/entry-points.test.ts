@@ -1,15 +1,15 @@
-// What each of p4's entry points exports at run time, pinned (docs/target-api.md §2): `/v1` re-exports
-// Chord's whole plugin surface, `/v1/server` Chord's HTTP surface and `/v1/web` Chord's React bindings, each beside
-// p4's own names listed here exactly. An item that adds a name to an entry point (the things layer's `defineThing`, a
-// built-in plugin's kind) adds it to this list in the same change, so every promise the API makes is a deliberate one.
-// Types leave no trace at run time. The things layer (ERNDL-1244) adds its shared names and kinds, its server objects
-// and helpers, its page hooks and `thingHarness`; ERNDL-1346 its interfaces' (`defineInterface`, `thingInterface`,
-// `thingAs`, the interface-wide parts, headings and views); ERNDL-1391 moves `checkValue` to `/v1` (`/v1/server` keeps
-// it) and adds the icons Max roam uses to `/v1/web`; ERNDL-1276 the read mark `ReadAt` to `/v1` and the status mark
-// (`markOf`, `SessionMark`) and `messageOf` (a refusal's message, told apart by its key) to `/v1/web`; ERNDL-1509
-// `pickApp` (which app draws a target, the page host's own rule) to `/v1/web`. `api.test.ts` pins the module graphs
-// (`/v1` holds no Node module, a worker never reaches `/v1/server`); the bases' file lists (`bases.test.ts`, with the
-// base change detection) pin each base's files.
+// What each of p4's entry points exports at run time, pinned (docs/target-api.md §2): `/v1` re-exports Chord's plugin
+// surface less its definers of names (`plugin()` makes every name), `/v1/server` Chord's HTTP surface and `/v1/web`
+// Chord's React bindings, each beside p4's own names listed here exactly. An item that adds a name to an entry point
+// (`plugin`, a built-in plugin's kind) adds it to this list in the same change, so every promise the API makes is a
+// deliberate one. Types leave no trace at run time. The things layer (ERNDL-1244) adds its shared names and kinds, its
+// server objects and helpers, its page hooks and `thingHarness`; ERNDL-1346 its interfaces' (`defineInterface`,
+// `thingInterface`, `thingAs`, the interface-wide parts, headings and views); ERNDL-1391 moves `checkValue` to `/v1`
+// (`/v1/server` keeps it) and adds the icons Max roam uses to `/v1/web`; ERNDL-1276 the read mark `ReadAt` to `/v1` and
+// the status mark (`markOf`, `SessionMark`) and `messageOf` (a refusal's message, told apart by its key) to `/v1/web`;
+// ERNDL-1509 `pickApp` (which app draws a target, the page host's own rule) to `/v1/web`. `api.test.ts` pins the module
+// graphs (`/v1` holds no Node module, a worker never reaches `/v1/server`); the bases' file lists (`bases.test.ts`,
+// with the base change detection) pin each base's files.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
@@ -35,8 +35,20 @@ function missing(module: object, surface: object): string[] {
 }
 
 describe("the entry points", () => {
-	it("`/v1`: Chord's whole plugin surface, and p4's own names", () => {
-		assert.deepEqual(missing(v1, chord), []);
+	it("`/v1`: Chord's plugin surface less its definers of names, and p4's own names", () => {
+		// A plugin names what it declares through `plugin()` (target §2, "Names"); the base declares its `p4.` names with
+		// Chord's definers directly.
+		assert.deepEqual(missing(v1, chord), [
+			"defineColumns",
+			"defineDocument",
+			"defineJob",
+			"defineMessages",
+			"defineRegistry",
+			"defineTable",
+			"hostKind",
+			"local",
+			"remote",
+		]);
 		// Chord's names target §2 promises by name (re-exported, not p4's own): times in the reader's language.
 		assert.equal(typeof v1.formatTime, "function");
 		assert.deepEqual(own(v1, chord), [
@@ -142,6 +154,7 @@ describe("the entry points", () => {
 			"Plain",
 			"PluginMarks",
 			"PluginName",
+			"PluginPath",
 			"PluginRow",
 			"ProblemRow",
 			"ProviderRows",
@@ -198,13 +211,7 @@ describe("the entry points", () => {
 			"contribute",
 			"conversationId",
 			"conversationKey",
-			"defineEntry",
-			"defineInterface",
-			"defineMark",
-			"defineSelection",
 			"defineSummary",
-			"defineThing",
-			"defineWorkspace",
 			"epochNow",
 			"epochOf",
 			"epochPlus",
@@ -217,6 +224,7 @@ describe("the entry points", () => {
 			"marked",
 			"mayMake",
 			"partyKey",
+			"plugin",
 			"pluginState",
 			"reportError",
 			"saidParts",
@@ -260,6 +268,7 @@ describe("the entry points", () => {
 			"SignInFlow",
 			"SignInProviders",
 			"SignIns",
+			"SignedOutPageScripts",
 			"ThingSecrets",
 			"Things",
 			"WorkerRunnerWraps",
@@ -426,7 +435,6 @@ describe("the entry points", () => {
 				"compareNames",
 				"componentOf",
 				"createPortal",
-				"defineComponent",
 				"entryRenderer",
 				"followLink",
 				"groupOf",
@@ -452,6 +460,7 @@ describe("the entry points", () => {
 				"personView",
 				"pickApp",
 				"pickHomeApp",
+				"plugin",
 				"pluginTitle",
 				"redirect",
 				"sameTree",
@@ -543,7 +552,7 @@ describe("the entry points", () => {
 		assert.equal(names.filter((name) => name.endsWith("Icon")).length, 68);
 	});
 
-	it("`/v1/testing`: the plugin tier, the test server, a root's worker scripts, the browser driver, people and typed ids", () => {
+	it("`/v1/testing`: plugin tier, test server, worker scripts, harness, browser driver, people, ids", () => {
 		assert.deepEqual(own(testing), [
 			"BROWSER_SKIP",
 			"Browser",
@@ -555,6 +564,7 @@ describe("the entry points", () => {
 			"openPage",
 			"owner",
 			"person",
+			"testHarness",
 			"testModelProvider",
 			"testPlugin",
 			"testServer",

@@ -10,6 +10,7 @@ import { afterEach, beforeEach, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
+	plugin,
 	type Reference,
 	until,
 	type WorkspaceId,
@@ -18,14 +19,15 @@ import { ids } from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
 import { Gives, KindHooks, ThingsStore } from "../contract.server.ts";
 import { callerKeyOf, type Source } from "../contract.ts";
-import { defineThing } from "../kind.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingServer } from "../thing-server.ts";
 import { TreeWrites } from "../tree.ts";
 import { Board, LEAF, TestLeaf } from "./kinds.ts";
 import { THINGS, type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 /** A tick label (no catalog needed here). */
 const label = (key: string) => ({ namespace: "test", key, params: [] });
@@ -45,7 +47,7 @@ beforeEach(async () => {
 afterEach(() => w.close(context));
 
 /** A workspace of workspace kind `kind` under `parent`. */
-const space = (parent: WorkspaceId, name: string, kind = "things.plain") =>
+const space = (parent: WorkspaceId, name: string, kind = "p4.things.plain") =>
 	store.makeWorkspace({ kind: ids.kind(kind), workspace: parent, name, input: {}, by: BY }, context);
 
 describe("a workspace's removal", () => {
@@ -70,7 +72,7 @@ describe("a workspace's removal", () => {
 			(left) => left.length === 1 && left[0] === pi,
 		);
 		await eventually(
-			() => w.runs("things.remove"),
+			() => w.runs("p4.things.remove"),
 			(count) => count === 0,
 		);
 		assert.ok(!w.rows("things").some((row) => row.thing === thing));
@@ -93,14 +95,14 @@ describe("a workspace's removal", () => {
 			(gone) => gone.includes(s1),
 		);
 		await eventually(
-			() => w.runs("things.gone"),
+			() => w.runs("p4.things.gone"),
 			(count) => count === 0,
 		);
 	});
 
 	it("tells a kind uninstalled meanwhile nothing later: a workspace gone without it is not its", async () => {
 		const gone: string[] = [];
-		const Later = defineThing("test.later", { version: 1, ticks: { use: { label: label("use") } } });
+		const Later = testNames.thing("later", { version: 1, ticks: { use: { label: label("use") } } });
 		const later = defineFacet((host) =>
 			thingServer(host, Later, {
 				implement: () => ({}),
@@ -122,7 +124,7 @@ describe("a workspace's removal", () => {
 		const team = await space(pi, "Team");
 		await store.removeWorkspace({ workspace: team }, context);
 		await eventually(
-			() => w.runs("things.gone"),
+			() => w.runs("p4.things.gone"),
 			(count) => count === 0,
 		);
 		await w.reload("test-later", context, later);
@@ -133,9 +135,9 @@ describe("a workspace's removal", () => {
 		const entered = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		const told: string[] = [];
-		const kind = (name: string) => defineThing(name, { version: 1, ticks: { use: { label: label("use") } } });
-		const First = kind("test.first");
-		const Second = kind("test.second");
+		const kind = (short: string) => testNames.thing(short, { version: 1, ticks: { use: { label: label("use") } } });
+		const First = kind("first");
+		const Second = kind("second");
 		const second = (code: string) =>
 			defineFacet((host) =>
 				thingServer(host, Second, { implement: () => ({}), workspaceGone: async () => void told.push(code) }),
@@ -169,7 +171,7 @@ describe("a workspace's removal", () => {
 			await until(hooks, (now) => now.get(Second.name)?.value !== old, context);
 			release.resolve();
 			await eventually(
-				() => w.runs("things.gone"),
+				() => w.runs("p4.things.gone"),
 				(count) => count === 0,
 			);
 			assert.deepEqual(told, ["new"]);

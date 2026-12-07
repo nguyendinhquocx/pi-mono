@@ -57,6 +57,14 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a tab key round-trips",
 	},
 	{
+		rule: "ERNDL-1542: a tab key's view id is read back against ViewId's schema",
+		file: `${A}/admin-route.ts`,
+		find: "if (checkValue(ViewId, text) !== undefined) return undefined;",
+		replace: "void checkValue;",
+		tests: [`${A}/test/admin-route.test.ts`],
+		fails: "a view id its schema refuses is no face",
+	},
+	{
 		rule: "ERNDL-1274: Rename, Archive and Delete of a workspace by its parent's ticks",
 		file: `${A}/admin-actions.tsx`,
 		find: 'const parentRename = parent && withTicks(parent, "rename");',
@@ -73,12 +81,12 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a thing linked twice offers Remove from here",
 	},
 	{
-		rule: "ERNDL-1274: the Plugins tab holds control.plugins for an owner only",
+		rule: "ERNDL-1274: the Plugins tab holds p4.control.plugins for an owner only",
 		file: `${A}/plugins-tab.tsx`,
 		find: "useHeld(ControlPlugins, owner ? {} : undefined,",
 		replace: "useHeld(ControlPlugins, {},",
 		tests: [`${A}/test/plugins-tab.test.ts`],
-		fails: "a non-owner never holds control.plugins",
+		fails: "a non-owner never holds p4.control.plugins",
 	},
 	{
 		rule: "ERNDL-1274: the Plugins node is the owner's only",
@@ -134,7 +142,17 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "const changed = resolved !== undefined && !sameFace(resolved, written);",
 		replace: "const changed = resolved !== undefined && written === undefined;",
 		tests: [`${A}/test/tab-faces.test.ts`],
-		fails: '~v.notes.notes?app=admin.app"',
+		fails: '~v.p4.notes.notes?app=p4.admin.app"',
+	},
+	{
+		rule: "ERNDL-1539 round 1: Super Admin's grid key is no other plugin's name",
+		file: `${A}/admin-grid.ts`,
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
+		find: 'return `${GRID}:${workspace ?? "home"}`;',
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in its place, a template literal there.
+		replace: 'return `${GRID}.${workspace ?? "home"}`;',
+		tests: [`${A}/test/admin-grid.test.ts`],
+		fails: "no other plugin's name makes Super Admin's grid record",
 	},
 	{
 		rule: "ERNDL-1274 recheck: a key met again reads its record again",
@@ -166,7 +184,7 @@ const MUTATIONS: readonly Mutation[] = [
 		find: 'const NO_FACE = { kind: "none" } as const;',
 		replace: 'const NO_FACE = { kind: "view", view: "" } as const;',
 		tests: [`${A}/test/open-in-app.test.ts`],
-		fails: "[data-admin-open-app='test-app.app']",
+		fails: "[data-admin-open-app='p4-test-app.app']",
 	},
 	{
 		rule: "ERNDL-1509: Open in app is a push, Back returning to the tab",
@@ -196,7 +214,7 @@ const MUTATIONS: readonly Mutation[] = [
 		rule: "ERNDL-1509 review: no Open in app where no app draws the target",
 		file: `${A}/admin-tabs.tsx`,
 		find: "const pick = pickApp(NO_FACE, linked, apps);",
-		replace: 'const pick = pickApp({ kind: "app", app: "test-app.app" }, linked, apps);',
+		replace: 'const pick = pickApp({ kind: "app", app: "p4-test-app.app" }, linked, apps);',
 		tests: [`${A}/test/open-in-app.test.ts`],
 		fails: "a plain workspace's tab offers no app",
 	},

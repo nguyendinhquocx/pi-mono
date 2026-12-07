@@ -11,7 +11,6 @@
 import {
 	and,
 	type Context,
-	defineTable,
 	EpochMs,
 	epochNow,
 	epochPlus,
@@ -43,6 +42,7 @@ import {
 import { SignOuts } from "../things/contract.server.ts";
 import { SignIns } from "./contract.server.ts";
 import { signInOf } from "./contract.ts";
+import { signInPlugin } from "./plugin.ts";
 
 /** How long a sign-in lives unused: 400 days. */
 const SIGN_IN_IDLE_MS = 400 * 24 * 60 * 60_000;
@@ -61,7 +61,7 @@ export const URL_TOKEN_PARAM = "p4-token";
  * last used, and the person it signs in, by which `rows.ofPersonByLastUse` finds it (last used, latest first, then
  * id).
  */
-export const SignInsTable = defineTable("sign-in.sign-ins", {
+export const SignInsTable = signInPlugin.table("sign-ins", {
 	version: 1,
 	columns: {
 		signIn: SignInId,
@@ -300,7 +300,7 @@ export function serveSignIns(host: FacetHost<P4Principal>): void {
  * `Object.getOwnPropertyDescriptors`) keeps it too: the mark tells this plugin's principals from another
  * authenticator's, it is no test of the object's identity.
  */
-const ISSUED: unique symbol = Symbol.for("@earendil-works/p4-sign-in.issued");
+const ISSUED: unique symbol = Symbol.for(signInPlugin.id("issued"));
 
 /** A principal this plugin's authenticator signed a request in as: `ISSUED`'s mark on it. */
 type Issued = P4Principal & { readonly [ISSUED]?: true };

@@ -10,11 +10,11 @@
 // run's list keeps every row it paged through until the run ends (a Chord list keeps what `more` loaded): bounded by
 // the live sessions, about 0.5 KiB a row.
 //
-// A session is caught up once its worker reports `synced` for the current target (`backup.caught-up`, one row per
-// session: a new target means a new catch-up). Nothing is kept in memory only: a run cut off (the server's restart)
-// goes on with the sessions not caught up, and waking one twice costs a worker start, its upload finding nothing new.
-// It runs when the server starts, when the target changes and when backup is turned on, and again every 30 minutes
-// while sessions are left:
+// A session is caught up once its worker reports `synced` for the current target
+// (`p4.backup.caught-up`, one row per session: a new target means a new catch-up). Nothing is kept in
+// memory only: a run cut off (the server's restart) goes on with the sessions not caught up, and waking one twice costs
+// a worker start, its upload finding nothing new. It runs when the server starts, when the target changes and when
+// backup is turned on, and again every 30 minutes while sessions are left:
 // - `retrying` (the target unreachable) ends the run: every other session would wait out its bound too;
 // - a session that fails (`stopped`, its worker not starting or not settling within 2 minutes) is reported and tried
 //   again after 30 minutes, then 1 hour, 2, 4, ..., at most once a day. After 7 days of failing it is given up: its
@@ -30,8 +30,6 @@ import {
 	type Context,
 	type Ctx,
 	contribute,
-	defineSelection,
-	defineTable,
 	type EpochMs,
 	epochNow,
 	epochPlus,
@@ -40,7 +38,6 @@ import {
 	type Host,
 	inArray,
 	int,
-	local,
 	method,
 	NO_TIME,
 	num,
@@ -65,20 +62,21 @@ import {
 } from "@earendil-works/p4/v1";
 import { ServerRuntime, SessionStart, serveSelections, Things } from "@earendil-works/p4/v1/server";
 import { BackupStatus, BackupTargetId, StateKind } from "./contract.ts";
+import { backupPlugin } from "./plugin.ts";
 import { BackupStore } from "./store.ts";
 
 /**
  * Every live session, in id order (no sort keys: the key's order, stable for paging): what the catch-up walks, held as
  * the server under Pi.
  */
-const LiveSessions = defineSelection("backup.live-sessions", {
+const LiveSessions = backupPlugin.selection("live-sessions", {
 	kinds: [SessionWorkspace],
 	depth: "everything",
 	sort: [],
 });
 
 /** The catch-up's own data and its wait for a session's report, for the server's door and its loop. */
-export const CatchUp = local("backup.catch-up", {
+export const CatchUp = backupPlugin.local("catch-up", {
 	version: 2,
 	params: {},
 	members: {
@@ -113,7 +111,7 @@ export const CatchUp = local("backup.catch-up", {
  * failed, since when (`firstFailedAt`), when it may be tried again (`retryAt`) and whether it was given up. One row per
  * session: a row of another target counts as none.
  */
-const CaughtUp = defineTable("backup.caught-up", {
+const CaughtUp = backupPlugin.table("caught-up", {
 	version: 1,
 	columns: {
 		session: SessionId,
@@ -266,7 +264,7 @@ export function serveCatchUp(host: FacetHost<P4Principal>): void {
 		};
 	});
 
-	contribute(host, "backup.catch-up-run", (self) => {
+	contribute(host, backupPlugin.id("catch-up-run"), (self) => {
 		const store = self.get(BackupStore, {});
 		const catchUp = self.get(CatchUp, {});
 		const runtime = self.registry(ServerRuntime);
@@ -394,7 +392,7 @@ export async function holdWorker(
 }
 
 /** The catch-up's own screen: the paging window of its list of `LiveSessions`. */
-const CATCH_UP_SCREEN = "backup.catch-up";
+const CATCH_UP_SCREEN = backupPlugin.id("catch-up");
 
 /**
  * Walks `LiveSessions` as the server, a page at a time: holds its list for the walk, hands `page` the sessions after

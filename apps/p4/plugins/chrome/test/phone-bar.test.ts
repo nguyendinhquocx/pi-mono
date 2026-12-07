@@ -21,9 +21,18 @@ import { at, chromePage, ownerPage, press } from "./chrome-page.ts";
  * A global app of the user root's (`other.home`), a plugin of one file: one more app for home, installed by an apply,
  * which puts a marker into the top bar's slot (so the phone's View sheet has "This tab").
  */
-const OTHER_HOME = `import { defineFacet, defineMessages, Translations } from "@earendil-works/p4/v1";
-import { appView, TopBarSlot } from "@earendil-works/p4/v1/web";
-const messages = defineMessages("other", { en: { title: "Other" } });
+const OTHER_HOME = `import {
+	defineFacet,
+	plugin,
+	Translations,
+} from "@earendil-works/p4/v1";
+import {
+	appView,
+	TopBarSlot,
+} from "@earendil-works/p4/v1/web";
+
+const otherPlugin = plugin("other");
+const messages = otherPlugin.messages({ en: { title: "Other" } });
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
 	appView(self, { app: "other.home", title: messages.message("title"), Icon: () => null, View: Other });
@@ -70,7 +79,7 @@ describe("the phone's bar", { skip: BROWSER_SKIP }, () => {
 		await chromePage(
 			"anna",
 			async (page, { pi, A, C }, writes) => {
-				await page.open(`/w/${pi}/${A}/${C}?app=test-app.app`);
+				await page.open(`/w/${pi}/${A}/${C}?app=p4-test-app.app`);
 				await page.browser.wait(`document.querySelector("[data-place]")?.textContent === "Child"`);
 				await page.browser.wait(`document.querySelector("[data-view-button]") !== null`);
 				await page.browser.wait(`document.querySelector("[data-connection]") === null`);
@@ -94,7 +103,7 @@ describe("the phone's bar", { skip: BROWSER_SKIP }, () => {
 					`document.querySelector("[data-sheet-frame]") === null && history.state?.p4sheet === undefined`,
 				);
 				const pat = await writes.person("Pat");
-				await page.open(`/w/${pi}/${A}/p/${pat}?view=things.person`);
+				await page.open(`/w/${pi}/${A}/p/${pat}?view=p4.things.person`);
 				await page.browser.wait(`document.querySelector("[data-things-person='${pat}']") !== null`);
 				assert.equal(await page.browser.evaluate(`document.querySelector("[data-view-button]") === null`), true);
 			},
@@ -109,7 +118,7 @@ describe("the phone's bar", { skip: BROWSER_SKIP }, () => {
 			async (page, { pi, A }, writes) => {
 				const name = "Work".repeat(46);
 				await writes.rename(A, name);
-				await page.open(`/w/${pi}/${A}?view=test-app.wide`);
+				await page.open(`/w/${pi}/${A}?view=p4-test-app.wide`);
 				await page.browser.wait(`document.querySelector("[data-place]")?.textContent === ${JSON.stringify(name)}`);
 				const sizes = await page.browser.evaluate<{
 					placeEnd: number;
@@ -131,8 +140,8 @@ describe("the phone's bar", { skip: BROWSER_SKIP }, () => {
 
 	// Astra, rw-1254h round 1, must 1: the empty View sheet stayed open over the new home after an uninstall.
 	for (const [survivor, plugin, shows] of [
-		["no slot", "test/plugins/test-home", "/?app=test-home.launcher"],
-		["a slot", "test/plugins/test-app", "/?app=test-app.global"],
+		["no slot", "test/plugins/test-home", "/?app=p4-test-home.launcher"],
+		["a slot", "test/plugins/test-app", "/?app=p4-test-app.global"],
 	] as const) {
 		for (const colorScheme of ["light", "dark"] as const) {
 			it(`closes an open View sheet when its view changes in place, no entry stranded (survivor with ${survivor}, ${colorScheme})`, async () => {
@@ -172,8 +181,8 @@ describe("the phone's bar", { skip: BROWSER_SKIP }, () => {
 	// With a slot on the surviving view the bar still offers View there: the sheet still opening never shows on the new
 	// view either.
 	for (const [survivor, plugin, shows, marker] of [
-		["no slot", "test/plugins/test-home", "/?app=test-home.launcher", "[data-launcher]"],
-		["a slot", "test/plugins/test-app", "/?app=test-app.global", "[data-app='test-app.global']"],
+		["no slot", "test/plugins/test-home", "/?app=p4-test-home.launcher", "[data-launcher]"],
+		["a slot", "test/plugins/test-app", "/?app=p4-test-app.global", "[data-app='p4-test-app.global']"],
 	] as const) {
 		for (const colorScheme of ["light", "dark"] as const) {
 			it(`closes a View sheet still opening when its view changes in place (survivor with ${survivor}, ${colorScheme})`, async () => {
@@ -247,7 +256,7 @@ describe("the phone's bar", { skip: BROWSER_SKIP }, () => {
 			await press(page, "[data-place]");
 			await browser.wait(`document.querySelector("[data-places-sheet]") !== null`);
 			await uninstall();
-			await at(page, "/?app=test-home.launcher");
+			await at(page, "/?app=p4-test-home.launcher");
 			await browser.wait(`document.querySelector("[data-launcher]") !== null`);
 			// A close would be a traversal: every one the page started has settled.
 			await browser.evaluate(TRAVERSALS_SETTLED);

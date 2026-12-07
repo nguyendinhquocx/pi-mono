@@ -6,8 +6,6 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	type Brand,
-	defineInterface,
-	defineThing,
 	type IdOf,
 	type IdOfEither,
 	idOf,
@@ -16,6 +14,7 @@ import {
 	method,
 	obj,
 	type PluginName,
+	plugin,
 	type SessionId,
 	type Source,
 	type Static,
@@ -28,9 +27,11 @@ import { useThing } from "@earendil-works/p4/v1/web";
 import { type AgentMade, type HarnessSession, makeAsAgent } from "@earendil-works/p4/v1/worker";
 import type { EntryId } from "@earendil-works/pi-durable";
 
-const Gauge = defineInterface("test.gauge", { version: 1, methods: { read: method(undefined, str()) }, ticks: {} });
-const Meter = defineThing("test.meter", { version: 1, implements: Gauge, makers: "anyone", ticks: {} });
-const Note = defineThing("test.note", { version: 1, makers: "anyone", ticks: {} });
+const testNames = plugin("test");
+
+const Gauge = testNames.interface("gauge", { version: 1, methods: { read: method(undefined, str()) }, ticks: {} });
+const Meter = testNames.thing("meter", { version: 1, implements: Gauge, makers: "anyone", ticks: {} });
+const Note = testNames.thing("note", { version: 1, makers: "anyone", ticks: {} });
 
 /** Takes a thing of `Gauge` (any kind implementing it). */
 const readGauge = (thing: IdOf<typeof Gauge>) => thing;
@@ -112,8 +113,8 @@ describe("typed ids", () => {
 			// The make's id and its held thing's are the same new thing of `Meter`.
 			const meters: IdOf<typeof Meter>[] = [made.thing, made.held.thing];
 			// Two plugins' brands are told apart by their names (`<plugin>.<noun>`), so one's id is not the other's.
-			type BackupDevice = Brand<string, "backup.device">;
-			type OauthDevice = Brand<string, "providers.device">;
+			type BackupDevice = Brand<string, "p4.backup.device">;
+			type OauthDevice = Brand<string, "p4.providers.device">;
 			const device = "d" as OauthDevice;
 			// @ts-expect-error a providers device id where backup's belongs
 			const backup: BackupDevice = device;

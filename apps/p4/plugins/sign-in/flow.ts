@@ -1,27 +1,20 @@
 // What a provider calls once someone proved who they are (`SignInFlow`, ERNDL-1272): an identity (provider, subject)
-// maps to one person through `sign-in.identities` (one person may have many identities); a new subject makes a person
-// (`makes: "person"`) or is refused (`"none"`); with `groups`, the provider's group set of that person is replaced
-// (only here: "changes only through the provider" by construction); then a sign-in is issued, and revoked again if a
-// removal took the person meanwhile (a removal ends the sign-ins it sees after its commit, the flow checks after
-// issuing, so none outlives both).
+// maps to one person through `p4.sign-in.identities` (one person may have many identities); a new
+// subject makes a person (`makes: "person"`) or is refused (`"none"`); with `groups`, the provider's group set of that
+// person is replaced (only here: "changes only through the provider" by construction); then a sign-in is issued, and
+// revoked again if a removal took the person meanwhile (a removal ends the sign-ins it sees after its commit, the flow
+// checks after issuing, so none outlives both).
 
-import {
-	type Ctx,
-	defineTable,
-	type FacetHost,
-	type P4Principal,
-	PersonId,
-	type SignInId,
-	str,
-} from "@earendil-works/p4/v1";
+import { type Ctx, type FacetHost, type P4Principal, PersonId, type SignInId, str } from "@earendil-works/p4/v1";
 import { ThingsStore } from "../things/contract.server.ts";
 import { SignInFlow, SignIns } from "./contract.server.ts";
+import { signInPlugin } from "./plugin.ts";
 
 /**
  * One row per identity: the provider, the subject it proved, the person it is. One whose person a removal took counts
  * as unknown at its next completion (its row replaced).
  */
-export const Identities = defineTable("sign-in.identities", {
+export const Identities = signInPlugin.table("identities", {
 	version: 1,
 	columns: { provider: str(), subject: str(), person: PersonId },
 	key: ["provider", "subject"],

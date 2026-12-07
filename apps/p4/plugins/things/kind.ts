@@ -21,13 +21,15 @@ import {
 	type MessageData,
 	memberNames,
 	obj,
-	remote,
+	type Remote,
 	type Schema,
 	Server,
 	type Static,
 	type StringSchema,
 	str,
 	type ThingId,
+	type ThingRemoteContract,
+	type ThingRemoteInput,
 	type TickName,
 	tickMapping,
 	ticksOf,
@@ -36,7 +38,6 @@ import { THING_PARAMS, ThingAdmission, type TickFor } from "./contract.ts";
 import {
 	type ChordTicks,
 	checkDefaults,
-	checkName,
 	checkTicks,
 	chordTicks,
 	type DefaultTicks,
@@ -266,7 +267,9 @@ type ChangesAfter<H, V, Seen extends boolean = false> = H extends readonly [infe
 /** The changes interface contract `IC` made since interface `F`'s version: what a kind's implements step changes. */
 type InterfaceChanges<F, IC extends Contract> = ChangesAfter<NonNullable<IC["~shape"]>["history"], VersionOf<F>>;
 
-/** The edits of a kind (contract `C`, interface `F`) stepping to interface contract `IC`: what its own edit starts from. */
+/**
+ * The edits of a kind (contract `C`, interface `F`) stepping to interface contract `IC`: what its own edit starts from.
+ */
 type StepEdits<C extends Contract, F, IC extends Contract> = {
 	readonly "~members": {
 		readonly state: Omit<MembersOf<C>["state"], keyof Inherited<F>["state"]> & Omit<MembersOf<IC>["state"], "name">;
@@ -329,9 +332,9 @@ export type ThingKind<C extends Contract = Contract, I = unknown, F = unknown, W
 	/** Its view ids, in order (type only: `info.views` at runtime), which type its `thingPage` and `ThingPart`. */
 	readonly "~views"?: W;
 	/**
-	 * The kind's next version: its contract `evolve(contract, edit)` (member and tick edits; `name` kept, its interface's
-	 * part untouched), its things data carried over and overridden by `data` (typed by the next version's ticks; a new
-	 * `input` is the next kind's input type), checked as a declaration is.
+	 * The kind's next version: its contract `evolve(contract, edit)` (member and tick edits; `name` kept, its
+	 * interface's part untouched), its things data carried over and overridden by `data` (typed by the next version's
+	 * ticks; a new `input` is the next kind's input type), checked as a declaration is.
 	 */
 	evolve<E extends Edits, const In extends Schema = never>(
 		edit: (editor: EditorOf<C>) => E & KeepsName<C, E> & KeepsInterface<F, E> & KeepsAdmission<E>,
@@ -384,8 +387,8 @@ export type IdOfEither<K extends { readonly contract: Contract; readonly "~inter
 /**
  * The brand of interface `F`'s things, a brand of its own beside the kind's so it holds whatever the kind's name is (a
  * kind named by a pattern, `providers.${string}`, would otherwise absorb the interface's name); none for a kind
- * implementing none (`F` is `never` then, which would otherwise infer the constraint `Contract` and its name `string`, a
- * brand every thing id passes).
+ * implementing none (`F` is `never` then, which would otherwise infer the constraint `Contract` and its name `string`,
+ * a brand every thing id passes).
  */
 type InterfaceBrandOf<F> = [F] extends [never]
 	? unknown
@@ -425,7 +428,7 @@ type RemoteInput<
 	M extends Methods,
 	E extends Events,
 	T extends ChordTicks,
-> = Parameters<typeof remote<N, typeof THING_PARAMS, V, WithName<S>, M, E, T, typeof ThingAdmission>>[1];
+> = ThingRemoteInput<N, V, WithName<S>, M, E, T>;
 
 /** The contract `defineThing` makes. */
 export type ThingContract<
@@ -435,7 +438,7 @@ export type ThingContract<
 	M extends Methods,
 	E extends Events,
 	T extends ChordTicks,
-> = ReturnType<typeof remote<N, typeof THING_PARAMS, V, WithName<S>, M, E, T, typeof ThingAdmission>>;
+> = ThingRemoteContract<N, V, WithName<S>, M, E, T>;
 
 /**
  * What a declaration's ticks are checked against: `remote`'s input for the declared members alone, so `name` (added to
@@ -448,7 +451,7 @@ type DeclaredInput<
 	M extends Methods,
 	E extends Events,
 	T extends ChordTicks,
-> = Parameters<typeof remote<N, typeof THING_PARAMS, V, S, M, E, T, typeof ThingAdmission>>[1];
+> = ThingRemoteInput<N, V, S, M, E, T>;
 
 /**
  * A kind's declaration, with its ticks `T` (the default ticks name them) and the interface `F` it implements: its own
@@ -514,12 +517,13 @@ export type MergedContract<
 >;
 
 /**
- * Declares kind `name` (`<plugin>.<kind>`): the interface it implements (none by default: then never), its members
- * (`state`, `methods`, `events`; `name` is on every reference and may not be declared), its `ticks` (each a label,
- * whom it is for, and what it gives: members and other ticks, the interface's too), its default ticks (of its own
- * ticks: the interface's come with it), who makes its things (`plugin` by default), in how many workspaces one may be
- * linked (`many`), how several combine (`all`), the make step's input (`obj({})`) and the plugin's one thing. An
- * interface's members and ticks are merged into the kind's contract.
+ * Declares kind `name` (`<plugin>.<kind>`, made by `plugin(...).thing` with Chord's `remote`, which `/v1` doesn't
+ * export): the interface it implements (none by default: then never), its members (`state`, `methods`, `events`; `name`
+ * is on every reference and may not be declared), its `ticks` (each a label, whom it is for, and what it gives: members
+ * and other ticks, the interface's too), its default ticks (of its own ticks: the interface's come with it), who makes
+ * its things (`plugin` by default), in how many workspaces one may be linked (`many`), how several combine (`all`), the
+ * make step's input (`obj({})`) and the plugin's one thing. An interface's members and ticks are merged into the kind's
+ * contract.
  */
 export function defineThing<
 	const N extends string,
@@ -534,8 +538,8 @@ export function defineThing<
 >(
 	name: N,
 	declaration: Declaration<N, V, S, M, E, T, I, F, W>,
+	remote: Remote,
 ): ThingKind<MergedContract<N, V, S, M, E, T, F>, Static<I>, F, W> {
-	checkName(name, "a kind's name");
 	// Declaration policy JavaScript callers can skip (the types refuse it): `name` is the things layer's, on every
 	// reference.
 	if (Object.hasOwn(declaration.state ?? {}, "name"))
@@ -562,7 +566,7 @@ export function defineThing<
 		ticks: chordTicks(ticks),
 	} as never) as MergedContract<N, V, S, M, E, T, F>;
 	return kindOf(contract, {
-		// A kind's name is made here (and by `defineWorkspace`, `defineInterface`).
+		// A kind's name is made here, for `plugin(...).thing` (and by `defineWorkspace`, `defineInterface`, `kindName`).
 		name: name as string as KindName,
 		contract,
 		for: forOf(ticks, {}),

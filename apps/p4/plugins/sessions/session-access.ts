@@ -1,14 +1,16 @@
 // `SessionAccess` served (target §9, "Reaching the worker"): a caller's answer on a session's agent thing, the contract
 // the base declares and its route to session workers holds per caller before it starts or reaches a worker. A session
-// S is found once for all its callers (`SessionOf`: S a `sessions.session`, and its agent thing A by the store's keyed
-// read), and each caller's answer is `Gives { S, caller }`'s on A (linked in S, of the agent kind), with every tick its
-// ticks give (the things layer's answers carry their closure). It reads only the World and the stores: it never wakes
-// a worker. An archived or removed session gives nobody anything, so it answers `null` for everyone.
+// S is found once for all its callers (`SessionOf`: S a `p4.sessions.session`, and its agent thing A by
+// the store's keyed read), and each caller's answer is `Gives { S, caller }`'s on A (linked in S, of the agent kind),
+// with every tick its ticks give (the things layer's answers carry their closure). It reads only the World and the
+// stores: it never wakes a worker. An archived or removed session gives nobody anything, so it answers `null` for
+// everyone.
 
-import { type CallerKey, type FacetHost, forbidden, local, type P4Principal, SessionId } from "@earendil-works/p4/v1";
+import { type CallerKey, type FacetHost, forbidden, type P4Principal, SessionId } from "@earendil-works/p4/v1";
 import { callerKey, SessionAccess } from "@earendil-works/p4/v1/server";
 import { Gives, ThingsStore } from "../things/contract.server.ts";
 import { AgentKind, AgentThingId, SessionWorkspace } from "./contract.ts";
+import { sessionsPlugin } from "./plugin.ts";
 import { AgentStore } from "./store.ts";
 
 /**
@@ -16,7 +18,7 @@ import { AgentStore } from "./store.ts";
  * (`NO_AGENT_THING`: none: no workspace of the session kind, or no agent thing yet). One per session, shared by its
  * callers' answers.
  */
-export const SessionOf = local("sessions.session-of", {
+export const SessionOf = sessionsPlugin.local("session-of", {
 	version: 1,
 	params: { session: SessionId },
 	members: { agentThing: AgentThingId },
@@ -66,8 +68,8 @@ export function serveSessionAccess(host: FacetHost<P4Principal>): void {
 
 /**
  * The asking rule (target §9): a person asks only about themselves, worker S only about callers in S, the server
- * about anyone. `caller` (the params' `callerKey`) is trusted admission code's (the route's, a worker object's admission), never input; this is
- * the trust boundary for a principal asking about someone else.
+ * about anyone. `caller` (the params' `callerKey`) is trusted admission code's (the route's, a worker object's
+ * admission), never input; this is the trust boundary for a principal asking about someone else.
  */
 function mayAsk(principal: P4Principal, session: SessionId, caller: CallerKey): void {
 	switch (principal.kind) {

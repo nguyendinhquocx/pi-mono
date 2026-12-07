@@ -11,7 +11,7 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { BROWSER_SKIP, DESKTOP, ids, openPage, owner } from "@earendil-works/p4/v1/testing";
-import { type GridStorage, GridStore } from "../grid-store.ts";
+import { type GridStorage, GridStore, gridRecord } from "../grid-store.ts";
 
 /** A `Storage` holding at most `capacity` characters (names and values), full past it, as browsers are. */
 class FakeStorage implements GridStorage {
@@ -52,14 +52,26 @@ function storeOn(storage: GridStorage | undefined): GridStore {
 }
 
 describe("the grid store", () => {
+	// Astra, ERNDL-1539 round 1, should 5: after the plugin's name a `.` let a dotted package's id name a record.
+	it("names a record by the layout plugin's name, `:`, the person and the host's key", () => {
+		assert.equal(
+			gridRecord(ids.person("anna"), "w.x:y"),
+			"p4.layout.grid:anna:w.x:y",
+			"a record's name: the plugin's name, then `:`",
+		);
+	});
+
 	it("keeps one record per grid with its last use, two grids apart", () => {
 		const storage = new FakeStorage(10_000);
 		const store = storeOn(storage);
 		store.write(ids.person("anna"), "home", { tree: 1 });
 		store.write(ids.person("anna"), "w.coding", { tree: 2 });
-		assert.deepEqual(JSON.parse(storage.getItem("p4.grid.anna.home")!), { lastUse: 1, grid: { tree: 1 } });
+		assert.deepEqual(JSON.parse(storage.getItem("p4.layout.grid:anna:home")!), {
+			lastUse: 1,
+			grid: { tree: 1 },
+		});
 		assert.deepEqual(store.read(ids.person("anna"), "w.coding"), { tree: 2 });
-		assert.equal(JSON.parse(storage.getItem("p4.grid.anna.w.coding")!).lastUse, 3);
+		assert.equal(JSON.parse(storage.getItem("p4.layout.grid:anna:w.coding")!).lastUse, 3);
 	});
 
 	it("peeks a record as a render reads it, recording no use", () => {
@@ -67,19 +79,23 @@ describe("the grid store", () => {
 		const store = storeOn(storage);
 		store.write(ids.person("anna"), "home", { tree: 1 });
 		assert.deepEqual(store.peek(ids.person("anna"), "home"), { tree: 1 });
-		assert.equal(JSON.parse(storage.getItem("p4.grid.anna.home")!).lastUse, 1);
+		assert.equal(JSON.parse(storage.getItem("p4.layout.grid:anna:home")!).lastUse, 1);
 		assert.equal(store.peek(ids.person("anna"), "none"), undefined);
 	});
 
 	it("evicts this person's least recently used records first, until the write fits", () => {
-		const storage = new FakeStorage(200);
+		const storage = new FakeStorage(222);
 		const store = storeOn(storage);
 		store.write(ids.person("anna"), "a", "x".repeat(20));
 		store.write(ids.person("anna"), "b", "x".repeat(20));
 		store.write(ids.person("leo"), "c", "x".repeat(10));
 		store.read(ids.person("anna"), "a");
 		store.write(ids.person("anna"), "d", "x".repeat(30));
-		assert.deepEqual([...storage.items.keys()].sort(), ["p4.grid.anna.a", "p4.grid.anna.d", "p4.grid.leo.c"]);
+		assert.deepEqual([...storage.items.keys()].sort(), [
+			"p4.layout.grid:anna:a",
+			"p4.layout.grid:anna:d",
+			"p4.layout.grid:leo:c",
+		]);
 	});
 
 	it("writes the evicted back and keeps the grid in page state when it never fits", () => {
@@ -87,7 +103,7 @@ describe("the grid store", () => {
 		const store = storeOn(storage);
 		store.write(ids.person("anna"), "a", "x".repeat(20));
 		store.write(ids.person("anna"), "big", "x".repeat(500));
-		assert.deepEqual([...storage.items.keys()], ["p4.grid.anna.a"]);
+		assert.deepEqual([...storage.items.keys()], ["p4.layout.grid:anna:a"]);
 		assert.deepEqual(store.read(ids.person("anna"), "big"), "x".repeat(500));
 	});
 
@@ -101,8 +117,8 @@ describe("the grid store", () => {
 
 	it("reads a mangled record as none", () => {
 		const storage = new FakeStorage(1000);
-		storage.setItem("p4.grid.anna.home", "{not json");
-		storage.setItem("p4.grid.anna.other", JSON.stringify({ grid: 1 }));
+		storage.setItem("p4.layout.grid:anna:home", "{not json");
+		storage.setItem("p4.layout.grid:anna:other", JSON.stringify({ grid: 1 }));
 		const store = storeOn(storage);
 		assert.equal(store.read(ids.person("anna"), "home"), undefined);
 		assert.equal(store.read(ids.person("anna"), "other"), undefined);
@@ -114,9 +130,19 @@ describe("the grid store", () => {
  * a user-root plugin the case applies).
  */
 const GRID_PROBE = `import { useState } from "react";
-import { defineFacet, defineMessages, Translations } from "@earendil-works/p4/v1";
-import { appView, FolderIcon, useStoredGrid } from "@earendil-works/p4/v1/web";
-const messages = defineMessages("grid-probe", { en: { grid: "Grid" } });
+import {
+	defineFacet,
+	plugin,
+	Translations,
+} from "@earendil-works/p4/v1";
+import {
+	appView,
+	FolderIcon,
+	useStoredGrid,
+} from "@earendil-works/p4/v1/web";
+
+const gridProbePlugin = plugin("grid-probe");
+const messages = gridProbePlugin.messages({ en: { grid: "Grid" } });
 function View() {
 	const [key, setKey] = useState("A");
 	const [grid, write] = useStoredGrid(key, { parse: (value) => value, initial: "empty" });
@@ -128,7 +154,7 @@ function View() {
 }
 export default defineFacet((_host, self) => {
 	self.contribute(Translations, messages.translations);
-	appView(self, { app: "grid-probe.app", title: messages.message("grid"), Icon: FolderIcon, View });
+	appView(self, { app: gridProbePlugin.app("app"), title: messages.message("grid"), Icon: FolderIcon, View });
 });
 `;
 
@@ -150,7 +176,7 @@ describe("useStoredGrid in a page", { skip: BROWSER_SKIP }, () => {
 			await page.open("/?app=grid-probe.app");
 			const shows = (selector: string) =>
 				page.browser.wait(`document.querySelector(${JSON.stringify(selector)}) !== null`);
-			const record = `p4.grid.${page.as.person}.A`;
+			const record = `p4.layout.grid:${page.as.person}:A`;
 			await shows("[data-at='A']");
 			await page.browser.click("[data-write-grid]");
 			await page.browser.wait(`JSON.parse(localStorage.getItem(${JSON.stringify(record)}))?.grid === "first"`);

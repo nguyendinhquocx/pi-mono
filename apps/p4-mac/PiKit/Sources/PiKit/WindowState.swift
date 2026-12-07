@@ -59,9 +59,7 @@
 // Known limits: `signedOut` carries no number, so one of the document before that came after the next document's commit
 // (the two arrive on different channels) would sign that document out too; it does not happen as long as both
 // documents' messages and the commit come from one web content process, in order, the old document's handled first
-// (measured; with a number, `signedOut { sequence }` taken as `ready` is, if a host measures otherwise). And until p4's
-// base reloads a page whose sign-in the server refuses (a proposal, ERNDL-1474, "As built"), such a page shows itself
-// signed out in the same document, without the signed-out script: the window stays `shown` on it.
+// (measured; with a number, `signedOut { sequence }` taken as `ready` is, if a host measures otherwise).
 import Foundation
 
 /// The window as its table runs: the state, and the two fields recovery reads (ERNDL-1185).
@@ -100,8 +98,12 @@ struct WindowMachine: Equatable {
 
 	private mutating func transition(_ event: WindowState.Event) -> [WindowState.Effect] {
 		switch event {
-		case .runStarted(let route):
-			return signIn(route)
+		case .runStarted:
+			// A sign-in step's effect went with the run before: the sign-in starts over, its route and recovery kept.
+			// Anywhere else the window is as it was (owner, 2026-12-05: the window picks up where it is).
+			guard state.isSigningIn else { return [] }
+			state = .connecting
+			return [.giveAgain, .ask]
 		case .signInStarted(let route):
 			// One sign-in at a time: a sign-in under way goes on.
 			guard !state.isSigningIn else { return [] }
@@ -199,7 +201,7 @@ struct WindowMachine: Equatable {
 		}
 	}
 
-	/// The person's Reload or Sign in, or the window's start again: a sign-in with the kept sign-in first.
+	/// The person's Reload or Sign in: a sign-in with the kept sign-in first.
 	private mutating func signIn(_ route: String?) -> [WindowState.Effect] {
 		learn(route)
 		recovered = false
@@ -675,9 +677,9 @@ enum WindowState: Equatable {
 		case slow
 		/// The person's Show anyway.
 		case showAnyway
-		/// macOS's own: SwiftUI started the window's task again, giving up the one before with its effects under way;
-		/// `route`, the page's (if any).
-		case runStarted(route: String?)
+		/// macOS's own: SwiftUI started the window's task (also when the window opens), giving up the one before with
+		/// its effects under way.
+		case runStarted
 	}
 
 	/// What the window model does for a transition. `ask`, `wait`, `check` and `redeem` take time and bring their

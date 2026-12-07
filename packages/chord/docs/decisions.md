@@ -1542,7 +1542,8 @@ validation and copies the v2 kernel added around Delta.
   split-off session, a replica restored after divergence). Open for the sync layer: a session that never syncs keeps
   every outbox record (trimmed only after Radius acknowledges it), so its outbox grows without bound.
 - **State and job names are restricted too (2026-10-27, slice 6a fix round, under the owner's delegation):**
-  `defineState` and `defineJob` names follow the pattern of object type and table names, `[a-z0-9@/._~-]+`, lowercase,
+  `defineState` and `defineJob` names follow the pattern of object type and table names, `[a-z0-9@/._~-]+` (`~`
+  dropped since: "Names lose `~`", below), lowercase,
   checked at declaration: they become the documents engine's `kind` and keys of job records, where NUL or lone
   surrogates would be truncated or replaced by SQLite.
 - **Slice 6a build reviews (2026-10-27, under the owner's delegation to the reviewers' majority):** two rounds of four
@@ -3213,7 +3214,8 @@ validation and copies the v2 kernel added around Delta.
   `where` and `set`) are specified in the 6a spec; no separate DSL review (owner: the spec review is enough).
 - **Restricted names instead of assigned table names (owner, 2026-10-27; slice 6a spec review blocker 5):** names
   that become SQL names are restricted at declaration (and checked on import) instead of being mapped. Host kinds,
-  object types (every contract, not only stores) and table names use npm package-name characters `[a-z0-9@/._~-]`,
+  object types (every contract, not only stores) and table names use npm package-name characters `[a-z0-9@/._~-]`
+  (`~` dropped since: "Names lose `~`", below),
   lowercase only (SQLite compares identifiers case-insensitively), so plugin-prefixed type names (`@pi/file-history.store`)
   stay valid; the separator is `:`, which they cannot contain, so the rendering `"session:@pi/file-history.store:edits"`
   is injective (`a/b` + `c` and `a` + `b/c` differ) and readable in `sqlite3`. Index names `[a-z0-9_]+`, rendered
@@ -4916,3 +4918,77 @@ Everything else from earlier lists is decided (see the entries above and `packag
   denied first); emptying the grant on a denial (given members would vanish while the values stay, and `withTicks`
   would answer nothing for a thing the code still renders); keeping the `ReferenceSource`s at the end (they pin the
   host); making `Replica.end` keep its value (the references read the replicas before they end).
+
+## Names lose `~` (ERNDL-1539, 2026-12-06; the owner: "chord's name characters shouldn't allow ~")
+
+- **A restricted name is `[a-z0-9@/._-]`, lowercase** (host kinds, object types, tables, documents, jobs, registries,
+  messages namespaces, store owners): `~` is no name character any more. An app can then use `~` as a delimiter beside
+  names and ids made of them (p4's tab keys, `…~v.<view>`), and the plugin files a published app writes, which spell a
+  name's `/` as `~`, can't collide with another name's file. No name a declaration used held `~`; an archive naming
+  one is refused on import, as any name off the pattern is.
+- **Rejected:** every host choosing a delimiter no name holds by escaping (each host's own escaping, and a published
+  file's `~` stays ambiguous).
+
+## A plugin is a folder of a repository (ERNDL-1542, 2026-12-06; the owner: the host-kind import check is "overzealous and brittle"; relative imports across repositories of a root: "that's fine")
+
+Refines "`chord.plugins` is a package's manifest of plugins" (its convention without the field) and "The plugin
+model, points 3, 4, 5 and 8" (point 3's build check by file kind); "Single-file plugins" and "Contracts come from
+where the plugin's code came from" hold.
+
+- **A root holds repositories.** A root whose own `package.json` has `chord.plugins` is one repository (an app's
+  built-in plugins); else every folder at its top is one, and a top folder `@scope` holds repositories as
+  `node_modules` holds scoped packages. A repository with `chord.plugins` (paths, globs, `!`) is the folders it lists,
+  each with its facet files at its top (a listed folder without one is a problem); without the list it is one plugin,
+  its facet files at its top or, when its top has none, in `src/`; neither is a problem ("no plugin found: list your
+  plugins in chord.plugins"). No `package.json` per plugin folder; a package's `name` plays no role. Gone: subfolders
+  with a `package.json` as plugins by convention, and plugins of contracts only (a contract is a plain file now,
+  copied by whoever imports it).
+- **A plugin is named by its folder's path inside its root** (`notes`, `acme-suite/polls`, `@acme/polls`): segments of
+  `[A-Za-z0-9._-]` (not `.` or `..`), a first one perhaps `@scope`; a folder named otherwise is a problem ("rename the
+  folder"). It is Chord's key everywhere (builds, marks, reload reports, `load`'s names, installs); the first root wins
+  a path, a later root's plugin of the same path is a problem. It is the host's own: an app names what plugins declare
+  its own way (Chord's declared names never derive from it). A published plugin file writes each `/` as `~`.
+- **Dependencies come from the nearest `package.json` at or above the plugin's facet files inside its repository**
+  (the repository's, or the plugin's own in npm workspaces), installed once per **install top**: the nearest directory
+  above it in the repository whose `package.json` lists it in `workspaces`, else its own. Plugins sharing a top are
+  installed together; a changed `package.json` marks every plugin using it.
+- **Builds resolve every file of the root alike.** A relative import may reach any file of the root (the plugin's own,
+  another plugin's, a repository's `shared/`, another repository's): a copy, recorded, so an edit rebuilds every
+  importer; a repository linked into the root from elsewhere counts as the root's (its files are copies like any
+  other); a path out of the root is refused. A bare import from any source file resolves the Node way and must be in
+  the `dependencies` of that file's own nearest `package.json` inside its repository, its files lying in a
+  `node_modules` at or above that `package.json` up to its install top. The app's API rules (versions, per-kind API
+  modules, Chord refused), host packages, `chord.external` and Node builtins are unchanged.
+- **The host-kind import check is removed:** no rule on `.server.ts`/`.web.ts` file names or another kind's facet file
+  reached from a facet, no chain error, no restriction on what a copied file imports. A kind's own API module
+  (`@acme/app/v3/web`) still comes only to that kind's facets, and a browser build still refuses Node builtins.
+- **Installs:** `installPlugin` refuses a root that is one repository (its own `package.json` lists its plugins): a
+  repository put in it would be a folder its list doesn't name, so it would be no plugin (a root that is one repository
+  holds the plugins its own list names, no others). A root whose own `package.json` can't be read lists nothing and is
+  reported. Install marks compare what is installed (the package's bytes with its install top's), not events alone.
+- **Rejected:** a `package.json` per plugin naming it (a plugin's name lived in two places, and a repository of several
+  plugins needed one per plugin); a root option or prefix to tell repositories apart (the root's own `package.json`
+  says it); keeping the host-kind check (file-name conventions a library need not follow, `pdf.worker.mjs`, and a
+  check per import chain for what the API modules already separate).
+
+## A facet is bound to its plugin's directory (ERNDL-1548, 2026-12-07; the owner: "1548 fix it now, seems easy to fix no?")
+
+A plugin's facet script is evaluated with `pluginFile` bound to the plugin's directory, so the same script from
+another directory is another facet. Two roots each hold `reader` with identical source calling
+`pluginFile("notes.txt")`; the first root's wins; it is deleted and an apply runs: the next root's copy is built (the
+same digest) and the host kept the loaded facet, whose `pluginFile` still named the removed directory, and a worker
+saying it runs that digest got nothing shipped.
+
+- **A loaded facet is kept at a reload only for the same digest from the same plugin directory** (`plugin.dir`): the
+  runtime's entries carry the directory beside the digest (a client's registered scripts bind none), and anything else
+  is evaluated again, a changed plugin (its objects restart).
+- **What a worker runs names both** (`runs(host)`, `Runs`: `{ digest, dir }` per plugin), and the rollout's decision
+  compares both (`sameStart` before `ready`, `runsAll` after), so the switched script ships to every worker.
+- **The content digest stays the script's own:** no checkout path goes into it (it is compared across hosts and
+  checkouts; the directory is a property of where a host evaluated it, not of the script).
+- **Only the directory, not every evaluation input:** evaluation also resolves `chord.external` packages from the
+  plugin's package directory, which for one plugin at one directory changes only when a `package.json` appears or goes
+  between the plugin and its repository top, with the script's digest unchanged; not covered, a case no plugin hits.
+- **Stack labels are left as they are:** the stack registry keys a script by `/chord-plugins/<name>/<file>?<digest>`,
+  keeping the first directory registered while any facet of that key lives, so a facet evaluated again for the new
+  directory maps its frames with the old one's folder name, the same name unless a link renamed it.

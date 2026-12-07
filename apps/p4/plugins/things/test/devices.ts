@@ -8,15 +8,14 @@ import {
 	BACKGROUND_CONTEXT,
 	constant,
 	defineFacet,
-	defineTable,
 	eq,
 	type Facet,
-	local,
 	method,
 	obj,
 	oneOf,
 	type P4Principal,
 	type PluginFacet,
+	plugin,
 	queries,
 	query,
 	str,
@@ -24,16 +23,19 @@ import {
 	until,
 } from "@earendil-works/p4/v1";
 import { KindHooks } from "../contract.server.ts";
-import { defineInterface } from "../interface.ts";
-import { defineThing } from "../kind.ts";
 import { thingInterface } from "../thing-interface.ts";
 import { thingServer } from "../thing-server.ts";
 import type { World } from "./world.ts";
 
+const testNames = plugin("test");
+
+/** The remote device's own plugin name, apart from the local one's: the kind view names each by its declarer. */
+const remoteNames = plugin("test-remote");
+
 const label = (key: string) => ({ namespace: "test", key, params: [] });
 
 /** The device interface: a plain status, Use giving `doUse`, Work for agents. */
-export const Device = defineInterface("test.device", {
+export const Device = testNames.interface("device", {
 	version: 1,
 	state: { status: oneOf("ready", "unavailable") },
 	methods: { doUse: method(undefined, str()) },
@@ -45,7 +47,7 @@ export const Device = defineInterface("test.device", {
 });
 
 /** The local device: made only by its plugin (its one thing). */
-export const Local = defineThing("test.local", {
+export const Local = testNames.thing("local", {
 	implements: Device,
 	version: 1,
 	ticks: {},
@@ -56,7 +58,7 @@ export const Local = defineThing("test.local", {
 export const Address = obj({ host: str({ min: 1 }) });
 
 /** A remote device: its address under its own Edit tick, made by people with an address. */
-export const Remote = defineThing("test.remote", {
+export const Remote = remoteNames.thing("remote", {
 	implements: Device,
 	version: 1,
 	views: ["test.remote"],
@@ -89,14 +91,14 @@ export const DEVICES: PluginFacet<P4Principal> = {
 };
 
 /** The remote devices' addresses, by thing: the remote plugin's own table. */
-const Addresses = defineTable("test.remote.addresses", {
+const Addresses = testNames.table("remote-addresses", {
 	version: 1,
 	columns: { thing: ThingId, host: str() },
 	key: ["thing"],
 });
 
 /** The remote plugin's store: its addresses by thing, and their writes. */
-export const RemoteStore = local("test.remote.store", {
+export const RemoteStore = testNames.local("remote-store", {
 	version: 1,
 	params: {},
 	members: {

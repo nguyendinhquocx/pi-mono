@@ -10,13 +10,7 @@
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it, mock } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	defineThing,
-	type TableItem,
-	untilAborted,
-	withCancel,
-} from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, plugin, type TableItem, untilAborted, withCancel } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
 import {
 	createModels,
@@ -43,6 +37,8 @@ import { collected } from "../../../test/until.ts";
 import { AgentParts, type InterfaceParts, type Parts, type Plugins } from "../agent-parts.ts";
 import { effectsOf } from "../effects.ts";
 import type { Own } from "../installs.ts";
+
+const testNames = plugin("test");
 
 const SESSION: HarnessSession = {
 	session: ids.session("s1"),
@@ -83,13 +79,20 @@ const CHOSEN = Symbol("the settings");
 /** No interface-wide parts. */
 const NO_INTERFACES: InterfaceParts = new Map();
 
-/** The parts table with `parts` by kind name, each from plugin `test`. */
+/**
+ * The parts table with `parts` by kind name (`test.a`, or a bare `a`: the harness reads no kind's info), each from
+ * plugin `test`.
+ */
 const partsOf = (parts: Record<string, KindPart>): Parts =>
 	new Map(
 		Object.entries(parts).map(([kind, part]) => [
 			kind,
 			{
-				value: { kind: ids.kind(kind), info: defineThing(kind, { version: 1, ticks: {} }).info, part },
+				value: {
+					kind: ids.kind(kind),
+					info: testNames.thing(kind.replace(/^test\./, ""), { version: 1, ticks: {} }).info,
+					part,
+				},
 				plugin: "test",
 			},
 		]),

@@ -11,15 +11,13 @@ import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
 	defineSummary,
-	defineThing,
-	defineWorkspace,
 	int,
 	isChordError,
 	type KindName,
-	local,
 	method,
 	obj,
 	opt,
+	plugin,
 	type Reference,
 	type SummaryDeclaration,
 	str,
@@ -34,6 +32,7 @@ import { ids } from "@earendil-works/p4/v1/testing";
 import { eventually } from "../../../test/until.ts";
 import { ThingKinds, ThingsStore, WorkspaceKinds } from "../contract.server.ts";
 import type { Source } from "../contract.ts";
+import { thingsPlugin } from "../plugin.ts";
 import { RowFacts } from "../row-facts.ts";
 import type { ViewSpec } from "../selection-spec.ts";
 import { Summaries } from "../summaries.ts";
@@ -42,7 +41,9 @@ import type { World as TheWorld } from "../world.ts";
 import { Board } from "./kinds.ts";
 import { type World, worldWithEngine } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 const label = (key: string) => ({ namespace: "test", key, params: [] });
 
 /** A note's summary at first: when it was last answered, its title. */
@@ -63,7 +64,7 @@ const NotedV2 = defineSummary({
 	},
 });
 
-const Noted = defineThing("test.noted", {
+const Noted = testNames.thing("noted", {
 	version: 1,
 	makers: "anyone",
 	ticks: { read: { label: label("read") } },
@@ -72,7 +73,7 @@ const Noted = defineThing("test.noted", {
 });
 
 /** A session's shape with a summary of its own. */
-const Chat = defineWorkspace("test.chat", {
+const Chat = testNames.workspace("chat", {
 	leaf: true,
 	makers: "anyone",
 	input: obj({}),
@@ -337,7 +338,7 @@ describe("reading in the shape in use", () => {
 			migrate: throwing((old) => (old as { turns: number }).turns === 13),
 		});
 		const reported = t.mock.method(console, "error", () => {});
-		const ChatV2 = defineWorkspace(Chat.name, { ...Chat.info, summary: ChatNext });
+		const ChatV2 = testNames.workspace("chat", { ...Chat.info, summary: ChatNext });
 		await w.reload(
 			PLUGIN,
 			context,
@@ -405,7 +406,7 @@ describe("a fact write and the summary in use", () => {
 	it("one ahead of the store's registry handler after its kind dropped its summary is refused, nothing written", async (t) => {
 		const thing = await noted();
 		t.mock.method(Summaries.prototype, "notify", () => []);
-		const Bare = defineThing(Noted.name, {
+		const Bare = testNames.thing("noted", {
 			version: 1,
 			makers: "anyone",
 			ticks: { read: { label: label("read") } },
@@ -513,7 +514,7 @@ describe("a fact write while the store's registry handler is busy", () => {
 });
 
 /** The kind of a plugin whose one thing's `making` waits: its registration keeps the store's handler busy. */
-const Waiting = defineThing("test.one-waiting", {
+const Waiting = testNames.thing("one-waiting", {
 	version: 1,
 	ticks: { read: { label: label("read") } },
 	input: obj({}),
@@ -581,7 +582,7 @@ describe("facts and the World", () => {
 		const t2 = await fresh.host.get(Things, {}, context);
 		const root = (await s.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
 		const team = await s.makeWorkspace(
-			{ kind: ids.kind("things.plain"), workspace: root, name: "Team", input: {}, by: BY },
+			{ kind: ids.kind("p4.things.plain"), workspace: root, name: "Team", input: {}, by: BY },
 			context,
 		);
 		const chat = await s.makeWorkspace({ kind: Chat.name, workspace: team, name: "c", input: {}, by: BY }, context);
@@ -593,9 +594,11 @@ describe("facts and the World", () => {
 		];
 		const group = await s.makeWorkspaceGroup({ workspace: team, name: "g", source: BY }, context);
 		const groupView = await engine.attachGroup(group, { kind: "person", person: owner }, quiet);
-		const [asks, computes, groupAsks] = ["things.world.asks", "things.world.computes", "things.world.group_asks"].map(
-			(n) => fresh.count(n),
-		);
+		const [asks, computes, groupAsks] = [
+			thingsPlugin.id("world-asks"),
+			thingsPlugin.id("world-computes"),
+			thingsPlugin.id("world-group-asks"),
+		].map((n) => fresh.count(n));
 		const iterate = Map.prototype[Symbol.iterator];
 		let visited = 0;
 		Map.prototype[Symbol.iterator] = function (this: Map<unknown, unknown>) {
@@ -613,7 +616,9 @@ describe("facts and the World", () => {
 			Map.prototype[Symbol.iterator] = iterate;
 		}
 		assert.deepEqual(
-			["things.world.asks", "things.world.computes", "things.world.group_asks"].map((n) => fresh.count(n)),
+			[thingsPlugin.id("world-asks"), thingsPlugin.id("world-computes"), thingsPlugin.id("world-group-asks")].map(
+				(n) => fresh.count(n),
+			),
 			[asks, computes, groupAsks],
 		);
 		assert.ok(visited < 16, `${visited} Map entries visited`);
@@ -655,4 +660,4 @@ describe("facts and the World", () => {
 });
 
 /** The reconciling kind's object (`a kind publishes its rows' facts again at its start`). */
-const Reconcile = local("test.noted-reconcile", { version: 1, params: {}, members: { ready: method() } });
+const Reconcile = testNames.local("noted-reconcile", { version: 1, params: {}, members: { ready: method() } });

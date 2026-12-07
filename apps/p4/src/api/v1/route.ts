@@ -100,10 +100,11 @@ export function routeOf(at: string): Route {
 	const url = new URL(at, "http://page");
 	const segments = segmentsOf(url.pathname);
 	if (segments === undefined) return UNKNOWN;
-	// The address's view and app ids are made here, as its ids are below.
-	const app = (url.searchParams.get("app") ?? undefined) as ViewId | undefined;
-	const view = (url.searchParams.get("view") ?? undefined) as ViewId | undefined;
-	if (app !== undefined && view !== undefined) return UNKNOWN;
+	// Whether the address names a choice is read off the query as it is; only the id is minted from a valid value.
+	const asked = { app: url.searchParams.get("app"), view: url.searchParams.get("view") };
+	if (asked.app !== null && asked.view !== null) return UNKNOWN;
+	const app = choiceOf(asked.app);
+	const view = choiceOf(asked.view);
 	const [first, ...after] = segments;
 	if (first === "me") return segments.length === 1 ? ME : UNKNOWN;
 	if (first === undefined) return { kind: "home", app, piece: [] };
@@ -126,7 +127,7 @@ export function routeOf(at: string): Route {
 	if (settings && (target.kind === "person" || target.kind === "group")) return UNKNOWN;
 	if (settings) rest = rest.slice(1);
 	if (rest.length > 0 && rest[0] !== PIECE) return UNKNOWN;
-	const named = app !== undefined || view !== undefined;
+	const named = asked.app !== null || asked.view !== null;
 	const face: Face = settings
 		? SETTINGS
 		: app !== undefined
@@ -251,6 +252,15 @@ function segmentsOf(pathname: string): string[] | undefined {
 	}
 }
 
+/**
+ * A query's `?app=` or `?view=` value as an id, made here: `undefined` when absent or no id's characters (`VIEW_ID`),
+ * so a malformed one names nothing, as a missing app or view does, and the formatter, which writes ids as they are,
+ * writes the address back unchanged.
+ */
+function choiceOf(value: string | null): ViewId | undefined {
+	return value !== null && VIEW_ID.test(value) ? (value as ViewId) : undefined;
+}
+
 /** The target `<path>/<inner>/<id>` names, `workspace` the path's last. */
 function innerTarget(workspace: WorkspaceId, inner: "t" | "p" | "g", id: string): Target {
 	switch (inner) {
@@ -281,19 +291,23 @@ function targetSegments(target: Target): string[] {
 /** `path` with the query `face` names: `?app=`, `?view=`, or none (nothing named, or the Settings face). */
 function withChoice(path: string, face: Face): string {
 	switch (face.kind) {
+		// A view's or an app's id holds only characters a query value carries as they are (`VIEW_ID_PATTERN`).
 		case "app":
-			return `${path}?app=${encodeURIComponent(face.app)}`;
+			return `${path}?app=${face.app}`;
 		case "view":
-			return `${path}?view=${encodeURIComponent(face.view)}`;
+			return `${path}?view=${face.view}`;
 		case "settings":
 		case "none":
 			return path;
 	}
 }
 
-/** `segments` as a path, each encoded. */
+/**
+ * `segments` as a path, each encoded but for `:`, which a segment carries as it is (a composed key, readable): no name
+ * or id holds another character to keep.
+ */
 function pathOf(segments: readonly string[]): string {
-	return `/${segments.map(encodeURIComponent).join("/")}`;
+	return `/${segments.map((segment) => encodeURIComponent(segment).replaceAll("%3A", ":")).join("/")}`;
 }
 
 /** The field of `history.state` holding the entry's key. */

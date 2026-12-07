@@ -1,9 +1,9 @@
-// Super Admin, the global app `admin.app` (target §21, "Super Admin"): the whole tree on the left, what is opened on
-// the right in a pane grid, for any reader, at home or on any path. It gets `AppProps` (`root: null`; the path rows
-// from Pi to the focus, inert ancestors included; the focus; its piece, `adminRoute`). Opened on a path, the tree opens
-// the path's nodes and the focus's tab opens, its face written into the address in place. On a phone (below 48rem) it
-// shows one tree level per address (`w.<ws>~tree`) or the focused tab under the grid's chips, with a way back to the
-// tree.
+// Super Admin, the global app `p4.admin.app` (target §21, "Super Admin"): the whole tree on the left,
+// what is opened on the right in a pane grid, for any reader, at home or on any path. It gets `AppProps` (`root: null`;
+// the path rows from Pi to the focus, inert ancestors included; the focus; its piece, `adminRoute`). Opened on a path,
+// the tree opens the path's nodes and the focus's tab opens, its face written into the address in place. On a phone
+// (below 48rem) it shows one tree level per address (`w.<ws>~tree`) or the focused tab under the grid's chips, with a
+// way back to the tree.
 
 import { IconButton } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT, type WorkspaceId } from "@earendil-works/p4/v1";
@@ -23,6 +23,7 @@ import {
 import { useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
 import styles from "./admin.module.css";
 import { type AdminHost, AdminMarks, AdminProvider } from "./admin-context.ts";
+import { adminGridKey } from "./admin-grid.ts";
 import { type AdminPiece, paneOf } from "./admin-route.ts";
 import { type AdminTabs, TabAdmissions, TabsArea, useAdminTabs } from "./admin-tabs.tsx";
 import { AdminTree, TreeLevel } from "./admin-tree.tsx";
@@ -35,7 +36,7 @@ export function SuperAdmin({ path, focus, route }: AppProps<AdminPiece>) {
 	const owner = me === undefined ? undefined : me.kind === "person" && me.owner;
 	const errorText = useErrorText();
 	// The grid is the person's per device and per path Super Admin is opened on (home its own).
-	const tabs = useAdminTabs(`admin.${path.at(-1)?.workspace ?? "home"}`, route);
+	const tabs = useAdminTabs(adminGridKey(path.at(-1)?.workspace), route);
 	const [marks] = useState(() => new AdminMarks());
 	const [pinned, setPinned] = useState<WorkspaceId | undefined>(undefined);
 	// The workspace Move to was opened for: its dialog is the app's, outliving the node that leaves its level.

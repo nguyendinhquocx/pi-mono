@@ -3,18 +3,15 @@
 Every change to stored data bumps its version, with a migration and a test that opens the old store; nothing stored is
 edited in place. Chord refuses a store whose recorded version has another definition: the
 owning object fails `broken`, its data unread. For the things store that stops the Pi, as dropping a column from
-`things.secrets` at version 1 did.
-
-Until [ERNDL-1539](https://linear.app/earendil/issue/ERNDL-1539) lands, renames are made in place and deploys start
-from fresh data (Mario, 2026-12-05).
+`things.secrets` (its name then) at version 1 did.
 
 ## What is stored, and what versions it
 
 | Stored | Its version | A change is |
 | --- | --- | --- |
-| a table (`defineTable`) | `version`; columns, key and indexes are in its fingerprint | `evolveTable(previous, (t) => …)` |
+| a table (`<plugin>Plugin.table`) | `version`; columns, key and indexes are in its fingerprint | `evolveTable(previous, (t) => …)` |
 | a `json(...)` column | its own `version` | `t.json(name, json(schema, { version, migrate }))` in `evolveTable` |
-| a document (`defineDocument`) | `version`; its schema is in the fingerprint | a higher `version` with `migrate(old, from)` |
+| a document (`<plugin>Plugin.document`) | `version`; its schema is in the fingerprint | a higher `version` with `migrate(old, from)` |
 | a kind's tick rows, pending makes' input | the kind's `version` | `Prev.evolve(…)`, `accepts` for older holders |
 | a contract (`local`, `remote`) | the wire's `version` | `evolve`: nothing stored migrates with it |
 
@@ -24,20 +21,24 @@ An older store migrates when its object activates, one version at a time (a rest
 A brand changes nothing stored: `str<ThingId>()` is `str()` in the fingerprint, so typing a column's ids
 (names.md "Ids, keys and fields") bumps no version, and it is checked wherever the column is named (a key in
 `tx.get`, `update`, `delete` or a cache lookup, a condition such as `eq` or `inArray`): a swapped or plain id there
-doesn't compile. Renaming a column changes the fingerprint: an `evolveTable` step, unless made in place (above).
+doesn't compile. Renaming a column changes the fingerprint: an `evolveTable` step.
 
-**Planned:** [ERNDL-1539 Names: every declared name is `<package>.<name>`, checked at
-registration](https://linear.app/earendil/issue/ERNDL-1539) moves every built-in name to `<package>.<name>` in one
-step, and with it the names stored data holds: things-store rows naming a kind, tick rows' `@make:<kind>`, marks,
-Selection and preference names, Chord tables and documents. Those change in place, an exception to this doc's rules:
-no version, no migration and no test opening the old store for names; the deploy that lands it starts from fresh data
-([target-api.md](target-api.md) §2 "Names", §23).
+A name is stored data too: a table's or a document's name is its SQL table's, a kind's name is in its things' rows and
+its Make ticks, a mark's and a Selection's in theirs, and a plugin's declared name in the rows it made or manages
+(`madeBy`, `managedBy`). Renaming one (a new short name, or another `plugin("<name>")`) is a new table, document or
+kind: its data does not follow. Chord's name of a plugin (its folder's path) is never stored: moving a plugin's folder
+moves no data. The exceptions were two renames of every built-in name in place, each deploy starting from fresh data
+(no migrations for names): [ERNDL-1539 Names: every declared name is `<package>.<name>`, checked at
+registration](https://linear.app/earendil/issue/ERNDL-1539) (`notes.notes` to `@earendil-works/p4-notes.notes`) and
+[ERNDL-1542 Plain plugin names and Chord's plugin layout (several plugins per repo, shared
+package.json)](https://linear.app/earendil/issue/ERNDL-1542) (to `p4.notes.notes`; [target-api.md](target-api.md) §2
+"Names", §23). Since then every stored change bumps its version again.
 
 ## A table: `evolveTable`
 
 ```ts
 // things/tables.ts: the column goes in version 2; version 1 stays, it is the history's base
-const SecretsV1 = defineTable("things.secrets", {
+const SecretsV1 = thingsPlugin.table("secrets", {
 	version: 1,
 	columns: { tokenHash: str(), thing: ThingId, vault: ThingId, vaultKind: str(), reference: str() },
 	key: ["tokenHash"],
@@ -66,7 +67,7 @@ The edits, in the order the editor's types enforce (`packages/chord/src/store/ta
 ## A `json` column or a document
 
 ```ts
-const OrdersV1 = defineTable("notes.orders", {
+const OrdersV1 = notesPlugin.table("orders", {
 	version: 1,
 	columns: { notebook: str(), order: json(oneOf("newest", "oldest"), { version: 1 }) },
 	key: ["notebook"],
@@ -76,7 +77,7 @@ export const Orders = evolveTable(OrdersV1, (t) =>
 	t.json("order", json(obj({ newestFirst: bool() }), { version: 2, migrate: (old) => ({ newestFirst: old === "newest" }) })),
 );
 
-export const Prefs = defineDocument("notes.prefs", {
+export const Prefs = notesPlugin.document("prefs", {
 	schema: obj({ newestFirst: bool() }),
 	version: 2,
 	initial: () => ({ newestFirst: true }),
@@ -126,12 +127,12 @@ migrates no note, and a table changed beside it still needs `evolveTable`.
 
 Write rows with the old definition, close the store, open it with the new code, and read them back. Here notes'
 version 2 adds `pinned` (`evolveTable(RowsV1, (t) => t.add("pinned", bool({ default: false })))`); this one
-type-checks and passes (on main, the things store's `things.invites` version 2 has one:
+type-checks and passes (on main, the things store's `p4.things.invites` version 2 has one:
 `plugins/things/test/people.test.ts`, "an old store's invite links"):
 
 ```ts
 // test/store.test.ts: version 1 writes through an object of the store's own name, so the table is the same one
-const OldStore = local("notes.store", {
+const OldStore = notesPlugin.local("store", {
 	version: 1,
 	params: {},
 	members: { put: method(obj({ notebook: NotebookId, note: NoteId, text: str() })) },
@@ -184,7 +185,7 @@ binds through `accepts`.
 
 ```ts
 // A column removed in place: stores written by version 1 refuse to open ("version 1 is recorded with another definition")
-export const Secrets = defineTable("things.secrets", { version: 1, columns: { tokenHash: str(), thing: str(), vault: str(), reference: str() }, … });
+export const Secrets = thingsPlugin.table("secrets", { version: 1, columns: { tokenHash: str(), thing: str(), vault: str(), reference: str() }, … });
 // right: version 1 kept, the drop is version 2
 export const Secrets = evolveTable(SecretsV1, (t) => t.drop("vaultKind"));
 
@@ -194,7 +195,7 @@ order: json(obj({ newestFirst: bool() }), { version: 1 })
 t.json("order", json(obj({ newestFirst: bool() }), { version: 2, migrate: (old) => ({ newestFirst: old === "newest" }) }))
 
 // Version 2 declared from scratch: a store at 1 is "older than the history's base"
-const Rows = defineTable("notes.rows", { version: 2, … });
+const Rows = notesPlugin.table("rows", { version: 2, … });
 // right
 const Rows = evolveTable(RowsV1, (t) => t.add("pinned", bool({ default: false })));
 

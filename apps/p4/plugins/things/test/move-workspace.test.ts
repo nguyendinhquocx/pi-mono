@@ -19,6 +19,7 @@ import {
 	obj,
 	type P4Principal,
 	type PluginFacet,
+	plugin,
 	type Reference,
 	type ThingId,
 	type ThingOrWorkspaceId,
@@ -33,23 +34,28 @@ import { Gives, ThingsStore } from "../contract.server.ts";
 import { AGENTS_CALLER, callerKeyOf, type Source } from "../contract.ts";
 import { NO_PARENT } from "../tables.ts";
 import { workspaceServer } from "../thing-server.ts";
-import { defineWorkspace } from "../workspace.ts";
 import { Board, Defaults, FIXED_FACET, resetFixed, TestArea, TestCrew, TestLeaf, TestRoom } from "./kinds.ts";
 import { type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 let w: World;
 let store: Reference<typeof ThingsStore>;
 let pi: WorkspaceId;
 
-/** What the test contribution was asked last, and the choices it keeps: a session's (or a thing's) id → the thing named. */
+/**
+ * What the test contribution was asked last, and the choices it keeps: a session's (or a thing's) id → the thing named.
+ */
 const ASKED: { things: readonly ThingId[]; under: SubtreeSessions | undefined } = { things: [], under: undefined };
 const CHOICES = new Map<ThingOrWorkspaceId, ThingId>();
 /** Whether the test contribution's read fails; a gate its read waits at, telling when it started. */
 let failContribution = false;
 let waiting: { started: () => void; wait: Promise<void> } | undefined;
-/** When set, the test contribution reads by key, waiting at the gate before each: the subtree's sessions or its boards. */
+/**
+ * When set, the test contribution reads by key, waiting at the gate before each: the subtree's sessions or its boards.
+ */
 let byKey: "sessions" | "boards" | undefined;
 
 /** Waits at the test contribution's gate, if one is set. */
@@ -103,7 +109,7 @@ beforeEach(async () => {
 
 afterEach(() => w.close(context));
 
-const make = (parent: WorkspaceId, name: string, kind = "things.plain") =>
+const make = (parent: WorkspaceId, name: string, kind = "p4.things.plain") =>
 	store.makeWorkspace({ kind: ids.kind(kind), workspace: parent, name, input: {}, by: BY }, context);
 
 /** Every line on disk, live or archived, by id: its parent and path text. */
@@ -260,7 +266,7 @@ describe("moving a workspace", () => {
 			(left) => ![cut, deep, ...leaves].some((id) => left.includes(id)),
 		);
 		await eventually(
-			() => w.runs("things.remove"),
+			() => w.runs("p4.things.remove"),
 			(count) => count === 0,
 		);
 		assert.equal(lines().get(w1)!.parent, b);
@@ -298,7 +304,8 @@ describe("moving a workspace", () => {
 			store.moveWorkspace({ parent: a, workspace: w1, to: b }, context),
 		]);
 		assert.equal(lines().get(made)!.pathText, `${lines().get(w1)!.pathText}${made}/`);
-		// A use of a group B manages, put in below it, racing its move back to A: removed by the move, or refused after it.
+		// A use of a group B manages, put in below it, racing its move back to A: removed by the move, or refused after
+		// it.
 		const group = await store.makeWorkspaceGroup({ workspace: b, name: "B's", source: BY }, context);
 		const party = { kind: "group", group } as const;
 		await Promise.allSettled([
@@ -514,9 +521,10 @@ describe("the pre-move report", () => {
 		assert.equal(await runs(large), await runs(small));
 	});
 
-	// Opus, ERNDL-1343 round 1: a workspace of a kind no plugin registers can't move (`notMovedHere`), never a TypeError.
+	// Opus, ERNDL-1343 round 1: a workspace of a kind no plugin registers can't move (`notMovedHere`), never a
+	// TypeError.
 	it("refuses a workspace of a kind no plugin registers now", async () => {
-		const Gone = defineWorkspace("test.gone-kind", { leaf: false, makers: "anyone", input: obj({}) });
+		const Gone = testNames.workspace("gone-kind", { leaf: false, makers: "anyone", input: obj({}) });
 		const gone = defineFacet((host) => workspaceServer(host, Gone, {}));
 		await w.close(context);
 		w = await world(context, [REFERENCES, FIXED_FACET, { name: "test-gone-kind", facet: gone }]);
@@ -588,7 +596,9 @@ describe("the pre-move report", () => {
 			other = await make(project, "2");
 		const archive = (parent: WorkspaceId, workspace: WorkspaceId, archived: boolean) =>
 			store.setArchived({ parent, workspace, archived }, context);
-		/** Asserts the lines `idList` are the archived ones on disk (flag and stamp) and the report from `parent` says so. */
+		/**
+		 * Asserts the lines `idList` are the archived ones on disk (flag and stamp) and the report from `parent` says so.
+		 */
 		const check = async (parent: WorkspaceId, idList: readonly string[]) => {
 			const rows = w.rows("workspaces");
 			const archived = rows.filter((row) => row.archived === 1).map((row) => String(row.workspace));
@@ -706,7 +716,7 @@ describe("a move racing a removal of its destination (Astra, ERNDL-1343 round 1)
 				: Promise.allSettled([cut(), go()]).then(([c, m]) => [m, c]));
 			assert.equal(c.status, "fulfilled");
 			await eventually(
-				() => w.runs("things.remove"),
+				() => w.runs("p4.things.remove"),
 				(n) => n === 0,
 			);
 			const end = lines();

@@ -25,6 +25,7 @@ import {
 	type PartyKey,
 	PersonId,
 	PluginName,
+	type PluginPath,
 	type Schema,
 	SessionId,
 	type SourceKey,
@@ -36,9 +37,13 @@ import {
 	unknown,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { thingsPlugin } from "./plugin.ts";
+
+/** The things plugin's name: the source of what it writes itself (Pi, the owner's person). */
+export const THINGS_PLUGIN: PluginName = thingsPlugin.name;
 
 /** The `Workspace` contract's name: the kind a workspace's own tick rows are of (a workspace is no thing). */
-export const WORKSPACE_KIND = "things.workspace" as KindName;
+export const WORKSPACE_KIND: KindName = thingsPlugin.kindName("workspace");
 
 /** No kind: what names none where a kind name is asked (no interface implemented, a filter of every kind). */
 export const NO_KIND = "" as KindName;
@@ -52,15 +57,22 @@ export const TickFor = oneOf("agents", "people", "all");
 /** Whom a tick can be given (see `TickFor`). */
 export type TickFor = Static<typeof TickFor>;
 
-/** The things plugin's package name: the source of what it writes itself (Pi, the owner's person). */
-export const THINGS_PLUGIN = "@earendil-works/p4-things" as PluginName;
+/**
+ * Chord's name of the plugin that contributed registry row `item`: its folder's path in its root (Chord's registry rows
+ * name it as text), what tells one contributor of a registry from another.
+ */
+export function pluginPathOf(item: { readonly plugin: string }): PluginPath {
+	return item.plugin as PluginPath;
+}
 
 /**
- * The plugin that contributed registry row `item`: Chord's registry rows name it as text (a package name), so this is
- * where the things layer reads one as a `PluginName`.
+ * The plugin that declared `name` (a kind's, a workspace kind's or an interface's): everything before its last dot,
+ * as `plugin(...)` made it (a short name holds no dot). What stored rows name a plugin by (a source, a manager): the
+ * declared name, never Chord's name of the plugin's folder.
  */
-export function pluginOf(item: { readonly plugin: string }): PluginName {
-	return item.plugin as PluginName;
+export function pluginOfName(name: KindName): PluginName {
+	// A declared name's plugin part, as `plugin(...)` made the name from it.
+	return name.slice(0, name.lastIndexOf(".")) as PluginName;
 }
 
 /**
@@ -202,7 +214,10 @@ export const NO_PERSON = "" as PersonId;
 export const EVERYONE = "everyone" as PartyKey;
 export const AGENTS = "agents" as PartyKey;
 
-/** The Agents party's caller key: what the World answers for every session's agents (`givesTo(self, ws, AGENTS_CALLER)`). */
+/**
+ * The Agents party's caller key: what the World answers for every session's agents (`givesTo(self, ws,
+ * AGENTS_CALLER)`).
+ */
 export const AGENTS_CALLER = "agents" as CallerKey;
 
 /**

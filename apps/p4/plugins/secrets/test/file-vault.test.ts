@@ -10,6 +10,7 @@ import { BACKGROUND_CONTEXT as context, PluginError } from "@earendil-works/p4/v
 import { ids } from "@earendil-works/p4/v1/testing";
 import { FileVaultCustodian, fileVaultKeyPath, provisionFileVaultKey } from "../file-vault.ts";
 import { messages } from "../messages.ts";
+import { secretsPlugin } from "../plugin.ts";
 import { SECRET_KEY_BYTES } from "../vault-backends.ts";
 
 const VAULT = ids.thing("test-vault");
@@ -27,15 +28,15 @@ async function setup(t: TestContext) {
 }
 
 const ERROR_MESSAGES = {
-	key_missing: messages.message("keyMissing"),
-	access_denied: messages.message("accessDenied"),
-	vault_failed: messages.message("vaultFailed"),
+	"key-missing": messages.message("keyMissing"),
+	"access-denied": messages.message("accessDenied"),
+	"vault-failed": messages.message("vaultFailed"),
 } as const;
 
 async function refused(promise: Promise<unknown>, code: keyof typeof ERROR_MESSAGES) {
 	await assert.rejects(promise, (error: unknown) => {
 		assert.ok(error instanceof PluginError);
-		assert.equal(error.code, `secrets.${code}`);
+		assert.equal(error.code, secretsPlugin.id(code));
 		assert.deepEqual(error.details, { message: ERROR_MESSAGES[code] });
 		return true;
 	});
@@ -45,7 +46,7 @@ describe("the file vault key store", () => {
 	it("provisions one private key and returns fresh buffers for its exact reference", async (t) => {
 		const { dataDir, path, custodian } = await setup(t);
 		// Reading never provisions a missing key; only the vault's make may create one.
-		await refused(custodian.activeKey(VAULT, context), "key_missing");
+		await refused(custodian.activeKey(VAULT, context), "key-missing");
 		await assert.rejects(lstat(path), { code: "ENOENT" });
 
 		// Provisioning explicitly publishes the vault's first and only file-backed key.
@@ -80,7 +81,7 @@ describe("the file vault key store", () => {
 			// Ciphertext names one exact key; a missing reference never falls back to the active key.
 			retained = await custodian.keyByReference(VAULT, first.keyReference, context);
 			assert.ok(timingSafeEqual(retained, expected), "retained key changed");
-			await refused(custodian.keyByReference(VAULT, "another-key", context), "key_missing");
+			await refused(custodian.keyByReference(VAULT, "another-key", context), "key-missing");
 
 			// Provisioning is make-time setup, not rotation; retrying it must preserve the established key.
 			await provisionFileVaultKey(dataDir, VAULT);
@@ -108,25 +109,25 @@ describe("the file vault key store", () => {
 
 		// A key file readable by other OS users is unsafe even when its contents are otherwise valid.
 		await chmod(path, 0o644);
-		await refused(custodian.activeKey(VAULT, context), "access_denied");
+		await refused(custodian.activeKey(VAULT, context), "access-denied");
 		await chmod(path, 0o600);
 		// A genuinely absent key file is reported as missing rather than unsafe.
 		await rename(path, savedKeyFile);
-		await refused(custodian.activeKey(VAULT, context), "key_missing");
+		await refused(custodian.activeKey(VAULT, context), "key-missing");
 		// The custodian never follows a symlink to a key file.
 		await symlink(savedKeyFile, path);
-		await refused(custodian.activeKey(VAULT, context), "access_denied");
+		await refused(custodian.activeKey(VAULT, context), "access-denied");
 		await unlink(path);
 
 		const bytes = await readFile(savedKeyFile);
 		try {
 			// The key file must have its exact fixed length; truncated data is never partially accepted.
 			await writeFile(path, bytes.subarray(0, bytes.length - 1), { flag: "wx", mode: 0o600 });
-			await refused(custodian.activeKey(VAULT, context), "access_denied");
+			await refused(custodian.activeKey(VAULT, context), "access-denied");
 			// The versioned format header must also match even when the key file's length and permissions are valid.
 			bytes[0] = (bytes[0]! + 1) & 255;
 			await writeFile(path, bytes);
-			await refused(custodian.activeKey(VAULT, context), "access_denied");
+			await refused(custodian.activeKey(VAULT, context), "access-denied");
 		} finally {
 			// This buffer includes key material from the valid saved key file.
 			bytes.fill(0);
@@ -137,13 +138,13 @@ describe("the file vault key store", () => {
 
 		// A private key file is still unsafe when its containing directory is exposed.
 		await chmod(directory, 0o755);
-		await refused(custodian.activeKey(VAULT, context), "access_denied");
+		await refused(custodian.activeKey(VAULT, context), "access-denied");
 		await chmod(directory, 0o700);
 		// Replacing the vault directory with a symlink is refused just like replacing the key file itself.
 		const savedDirectory = `${directory}.saved`;
 		await rename(directory, savedDirectory);
 		await symlink(savedDirectory, directory);
-		await refused(custodian.activeKey(VAULT, context), "access_denied");
+		await refused(custodian.activeKey(VAULT, context), "access-denied");
 		await unlink(directory);
 		await rename(savedDirectory, directory);
 
@@ -159,7 +160,7 @@ describe("the file vault key store", () => {
 		await assert.rejects(provisionFileVaultKey(unavailable, VAULT), (error: unknown) => {
 			// Callers receive only the stable generic code and message, never the native path or error text.
 			assert.ok(error instanceof PluginError);
-			assert.equal(error.code, "secrets.vault_failed");
+			assert.equal(error.code, secretsPlugin.id("vault-failed"));
 			assert.deepEqual(error.details, { message: messages.message("vaultFailed") });
 			assert.ok(!JSON.stringify({ message: error.message, details: error.details }).includes(unavailable));
 			return true;

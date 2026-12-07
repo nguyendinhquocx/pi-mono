@@ -18,6 +18,7 @@ import {
 	method,
 	NotesKind,
 	obj,
+	plugin,
 	type Reference,
 	str,
 	until,
@@ -28,23 +29,24 @@ import { eventually } from "../../../test/until.ts";
 import { KindHooks, People, ThingKinds, Things, ThingsStore } from "../contract.server.ts";
 import { callerKeyOf, type Source } from "../contract.ts";
 import type { WorkspaceMaking } from "../hooks.ts";
-import { defineThing } from "../kind.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingServer, workspaceServer } from "../thing-server.ts";
 import { makeThing, makeWorkspace } from "../things-object.ts";
-import { defineWorkspace, Plain } from "../workspace.ts";
+import { Plain } from "../workspace.ts";
 import { DEVICES, Device, REMOTE, Remote } from "./devices.ts";
-import { BOARD_PLUGIN, Board, FAIL, HOOKS, TestLeaf } from "./kinds.ts";
+import { BOARD_PATH, Board, FAIL, HOOKS, TestLeaf } from "./kinds.ts";
 import { type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 const label = (key: string) => ({ namespace: "test", key, params: [] });
 
 /**
  * A kind whose Read gives a state member and whose Drop (a drop box: writing without reading, a tick of its own) a
  * method, recording who it was built for and what `implement` got.
  */
-const Diary = defineThing("test.diary", {
+const Diary = testNames.thing("diary", {
 	version: 1,
 	makers: "anyone",
 	state: { pages: str() },
@@ -100,7 +102,7 @@ afterEach(() => w.close(context));
 describe("a kind's registration", () => {
 	it("registers the kind's data and hooks by its plugin; a second plugin serving the kind fails to load", async () => {
 		const kinds = (await w.host.registry(ThingKinds, context)).value;
-		assert.deepEqual([kinds.get(Diary.name)?.plugin, kinds.get(Board.name)?.plugin], ["test-diary", BOARD_PLUGIN]);
+		assert.deepEqual([kinds.get(Diary.name)?.plugin, kinds.get(Board.name)?.plugin], ["test-diary", BOARD_PATH]);
 		assert.equal((await w.host.registry(KindHooks, context)).value.get(Diary.name)?.value.kind, Diary.name);
 		// A kind's object is served by one plugin: a second plugin serving it fails to load, loudly.
 		await assert.rejects(
@@ -170,7 +172,7 @@ describe("the make path", () => {
 		);
 		// Its `deleted` runs after the refusal, in its job.
 		await eventually(
-			() => w.runs("things.retire"),
+			() => w.runs("p4.things.retire"),
 			(count) => count === 0,
 		);
 		FAIL.making = false;
@@ -185,7 +187,7 @@ describe("the make path", () => {
 			(hooks) => hooks.join() === [`making ${thing}`, `deleted ${thing}`].join(),
 		);
 		await eventually(
-			() => w.runs("things.retire"),
+			() => w.runs("p4.things.retire"),
 			(count) => count === 0,
 		);
 	});
@@ -201,8 +203,8 @@ describe("the make path", () => {
 		assert.deepEqual(HOOKS, [`making ${thing} first`]);
 		const made = await makeWorkspace(things, Plain, { workspace: pi, name: "Team", input: {}, by: BY }, context);
 		const [line] = (await store.workspaces.one.page({ workspace: made.workspace }, 1, context)).items;
-		assert.deepEqual([line?.kind, line?.parent, line?.path], ["things.plain", pi, [pi, made.workspace]]);
-		// A workspace is no thing: it has its line, no row of `things.things`.
+		assert.deepEqual([line?.kind, line?.parent, line?.path], ["p4.things.plain", pi, [pi, made.workspace]]);
+		// A workspace is no thing: it has its line, no row of `p4.things.things`.
 		assert.deepEqual((await store.things.one.page({ thing: ids.thing(made.workspace) }, 1, context)).items, []);
 		const leaf = await makeWorkspace(
 			things,
@@ -235,7 +237,7 @@ describe("the make path", () => {
 			// @ts-expect-error an input field the kind lacks
 			makeThing(things, NotesKind, { workspace: pi, name: "Shopping", by, input: { title: "x" } }, context);
 			makeThing(things, NotesKind, { workspace: pi, name: "Shopping", by, input: { text: "milk" } }, context);
-			const Project = defineWorkspace("test.project", {
+			const Project = testNames.workspace("project", {
 				leaf: false,
 				makers: "people",
 				input: obj({ title: str() }),
@@ -288,7 +290,7 @@ describe("the make path", () => {
 describe("a workspace kind's `making`", () => {
 	it("gets the new workspace as `workspace` and its parent as `parent` (target §8)", async (t) => {
 		const made: WorkspaceMaking<unknown>[] = [];
-		const Proj = defineWorkspace("test.proj", {
+		const Proj = testNames.workspace("proj", {
 			leaf: false,
 			makers: "people",
 			input: obj({}),

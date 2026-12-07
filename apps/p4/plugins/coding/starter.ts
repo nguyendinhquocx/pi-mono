@@ -10,14 +10,11 @@
 import {
 	type Ctx,
 	contribute,
-	defineTable,
 	eq,
 	type FacetHost,
-	local,
 	method,
 	obj,
 	type P4Principal,
-	type PluginName,
 	queries,
 	query,
 	type Source,
@@ -25,23 +22,24 @@ import {
 } from "@earendil-works/p4/v1";
 import { makeWorkspace, Things } from "@earendil-works/p4/v1/server";
 import { Coding } from "./contract.ts";
+import { codingPlugin } from "./plugin.ts";
 
 /** The coding plugin, as the maker of a fresh Pi's Coding. */
-// Its own package name: the name the base discovers it by.
-const PLUGIN: Source = { kind: "plugin", plugin: "@earendil-works/p4-coding" as PluginName };
+// Its declared plugin name: what a source stores.
+const PLUGIN: Source = { kind: "plugin", plugin: codingPlugin.name };
 
 /** The starter Coding's name: stored data, so one language (people rename it). */
 const NAME = "Coding";
 
 /** The record that Pi's starter Coding was decided (made, or not needed): one row per Pi. */
-const Rows = defineTable("coding.starter", {
+const Rows = codingPlugin.table("starter", {
 	version: 1,
 	columns: { pi: WorkspaceId },
 	key: ["pi"],
 });
 
 /** The starter's record: Pi's row, and its write. Server code of this plugin only: it checks no caller. */
-export const StarterStore = local("coding.starter-store", {
+export const StarterStore = codingPlugin.local("starter-store", {
 	version: 1,
 	params: {},
 	members: {
@@ -69,7 +67,7 @@ export function serveStarter(host: FacetHost<P4Principal>): void {
 				}, ctx),
 		};
 	});
-	contribute(host, "coding.starter", (self) => {
+	contribute(host, codingPlugin.id("starter"), (self) => {
 		// Once at the start; a pass that throws runs again after the backoff.
 		self.onLive((ctx) => starterPass(ctx));
 		return {};

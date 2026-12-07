@@ -4,6 +4,7 @@
 import { arr, bool, defineFacet, forbidden, int, invalid, obj, str, withTicks } from "@earendil-works/p4/v1";
 import { defineSignal, defineTool, type HeldThing, hook, ToolTask, thingHarness } from "@earendil-works/p4/v1/worker";
 import { TallyId, TallyKind } from "./contract.ts";
+import { tallyPlugin } from "./plugin.ts";
 
 /** A tally the agent holds. */
 type Tally = HeldThing<typeof TallyKind>;
@@ -67,8 +68,15 @@ function tallyAdd(things: readonly Tally[]) {
 	});
 }
 
-/** A person's answer to a big count: whatever shows the question signals the parked call's task with it. */
-export const BigCount = defineSignal({ name: "tally.big-count", version: 1, schema: obj({ allow: bool() }) });
+/**
+ * A person's answer to a big count: whatever shows the question signals the parked call's task with it. Signal names
+ * are every extension's, so the plugin's id.
+ */
+export const BigCount = defineSignal({
+	name: tallyPlugin.id("big-count"),
+	version: 1,
+	schema: obj({ allow: bool() }),
+});
 
 /** The gate, made once: a `tally_add` of more than 100 waits for a yes, asked again on every wake. */
 const BIG_COUNTS = [

@@ -29,6 +29,7 @@ import {
 	type SyncFileSystem,
 } from "@earendil-works/p4/v1/server";
 import type { BackupTargetId } from "./contract.ts";
+import { backupPlugin } from "./plugin.ts";
 import { bookmarksOf } from "./uploader.ts";
 
 /**
@@ -191,17 +192,19 @@ async function pull(
 }
 
 /**
- * The backup target's id in the restored server store: the one row of the backup plugin's `backup.target` (its plain
- * column `target`); `undefined` when the target was cleared after the last upload, or when the store has no such table
- * (one this Pi's backup did not make: its server store goes up only once a target was chosen, which writes the table).
- * Read in SQL by Chord's naming of a plugin's tables (`<object type>:<table>`), on the closed file, before any host
- * opens it.
+ * The backup target's id in the restored server store: the one row of the backup plugin's
+ * `p4.backup.target` (its plain column `target`); `undefined` when the target was cleared after the
+ * last upload, or when the store has no such table (one this Pi's backup did not make: its server store goes up only
+ * once a target was chosen, which writes the table). Read in SQL by Chord's naming of a plugin's tables (`<object
+ * type>:<table>`), on the closed file, before any host opens it.
  */
 function targetIdIn(serverStore: string): BackupTargetId | undefined {
 	const database = new DatabaseSync(serverStore, { readOnly: true });
 	try {
 		// The table's one row, whichever version wrote it (its key column is `id` at version 1, `slot` since).
-		const row = database.prepare(`SELECT target FROM "backup.store:backup.target" LIMIT 1`).get();
+		const row = database
+			.prepare(`SELECT target FROM "${backupPlugin.id("store")}:${backupPlugin.id("target")}" LIMIT 1`)
+			.get();
 		// A cell this plugin wrote as a target's id (a trust boundary all the same: a file read back), read back as one.
 		return typeof row?.target === "string" ? (row.target as BackupTargetId) : undefined;
 	} catch (error) {

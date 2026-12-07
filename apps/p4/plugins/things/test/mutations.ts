@@ -84,7 +84,7 @@ const APPS: readonly Mutation[] = [
 		find: 'if (asked !== undefined) return { kind: "app", app: asked, root: rootOf(asked, path) };',
 		replace: "",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'admin.app@-'",
+		fails: "expected: 'p4.admin.app@-'",
 	},
 	{
 		rule: "ERNDL-1409 pickApp: `?view=` means no app",
@@ -100,7 +100,7 @@ const APPS: readonly Mutation[] = [
 		find: 'if (anchored !== undefined) return { kind: "app", app: anchored, root: row.workspace };',
 		replace: "",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'coding.app@coding'",
+		fails: "expected: 'p4.coding.app@coding'",
 	},
 	{
 		rule: "ERNDL-1409 pickApp: the nearest anchored app is the deepest row",
@@ -116,7 +116,7 @@ const APPS: readonly Mutation[] = [
 		find: "if (anchored !== undefined) return",
 		replace: "if (anchored !== undefined && row.present) return",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'coding.app@coding'",
+		fails: "expected: 'p4.coding.app@coding'",
 	},
 	{
 		rule: "ERNDL-1409 pickApp: an anchored `?app=` takes the nearest row of its root kind as its root",
@@ -148,7 +148,7 @@ const APPS: readonly Mutation[] = [
 		find: "const app = byId(installDefault) ?? apps.firstGlobal;",
 		replace: "const app = byId(installDefault);",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'admin.app@-'",
+		fails: "expected: 'p4.admin.app@-'",
 	},
 	{
 		rule: "ERNDL-1409 home: the picked app is written into the address in place (in a browser)",
@@ -156,7 +156,7 @@ const APPS: readonly Mutation[] = [
 		find: 'if (route.app !== app.app.app) return { kind: "replace", path: homePath(route.piece, app.app.app) };',
 		replace: "",
 		tests: [`${T}/test/page-view.test.ts`],
-		fails: "/?app=test-app.global",
+		fails: "/?app=p4-test-app.global",
 	},
 	{
 		rule: "ERNDL-1409 home: the piece is kept when the app is written in (in a browser)",
@@ -164,7 +164,7 @@ const APPS: readonly Mutation[] = [
 		find: "path: homePath(route.piece, app.app.app)",
 		replace: "path: homePath([], app.app.app)",
 		tests: [`${T}/test/page-view.test.ts`],
-		fails: "/-/x?app=test-app.global",
+		fails: "/-/x?app=p4-test-app.global",
 	},
 	{
 		rule: "ERNDL-1409 the page host: a target's picked app is written in, the piece kept (in a browser)",
@@ -172,7 +172,7 @@ const APPS: readonly Mutation[] = [
 		find: 'targetPath(route.path, target, { kind: "app", app: app.app.app }, piece)',
 		replace: 'targetPath(route.path, target, { kind: "app", app: app.app.app })',
 		tests: [`${T}/test/page-view.test.ts`],
-		fails: "/-/t2?app=test-app.app",
+		fails: "/-/t2?app=p4-test-app.app",
 	},
 	{
 		rule: "ERNDL-1409 the page host: the app's start has no focus (in a browser)",
@@ -462,15 +462,15 @@ const APPS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1409 equal descendants sources share one World view",
 		file: `${T}/world.ts`,
-		find: `this.views.attachBuilt(\`things.descendants/\${kinds.join("/")}\`,`,
-		replace: `this.views.attachBuilt(\`things.descendants/\${kinds.join("/")}/\${Math.random()}\`,`,
+		find: `this.views.attachBuilt(\`\${DESCENDANTS_VIEW}:\${kinds.join(",")}\`,`,
+		replace: `this.views.attachBuilt(\`\${DESCENDANTS_VIEW}:\${kinds.join(",")}:\${Math.random()}\`,`,
 		tests: [`${T}/test/descendants-list.test.ts`],
 	},
 	{
 		rule: "ERNDL-1409 a descendants view per set of kinds",
 		file: `${T}/world.ts`,
-		find: `this.views.attachBuilt(\`things.descendants/\${kinds.join("/")}\`,`,
-		replace: 'this.views.attachBuilt("things.descendants",',
+		find: `this.views.attachBuilt(\`\${DESCENDANTS_VIEW}:\${kinds.join(",")}\`,`,
+		replace: "this.views.attachBuilt(DESCENDANTS_VIEW,",
 		tests: [`${T}/test/descendants-list.test.ts`],
 	},
 ];
@@ -690,8 +690,9 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: a page without a token deletes nothing from storage",
 		file: "src/web/page.tsx",
-		find: "\t\tsessionStorage.removeItem(PAGE_SIGN_IN_STORAGE);\n\t\tsignOut();",
-		replace: "\t\tsessionStorage.removeItem(PAGE_SIGN_IN_STORAGE);\n\t\tlocalStorage.clear();\n\t\tsignOut();",
+		find: "\t\tsessionStorage.removeItem(PAGE_SIGN_IN_STORAGE);\n\t\tshow(<SignedOut />);",
+		replace:
+			"\t\tsessionStorage.removeItem(PAGE_SIGN_IN_STORAGE);\n\t\tlocalStorage.clear();\n\t\tshow(<SignedOut />);",
 		tests: [HOOKS.signedOut],
 		fails: "storage left as it was",
 	},
@@ -706,33 +707,24 @@ const MOVED_IN: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1271 moved-in: a page refused stops reconnecting",
 		file: "src/web/page.tsx",
-		find: "signOut(token);\n\treturn false;",
-		replace: "signOut(token);\n\treturn true;",
+		find: "refused(token);\n\treturn false;",
+		replace: "refused(token);\n\treturn true;",
 		tests: [HOOKS.signedOut],
 		fails: "no reconnect once refused",
 	},
 	{
-		rule: "ERNDL-1271 moved-in: the page draws in its one React root",
-		file: "src/web/page.tsx",
-		find: "\troot.render(<CSPProvider disableStyleElements>{page}</CSPProvider>);",
-		replace:
-			'\tcreateRoot(document.getElementById("root")!).render(<CSPProvider disableStyleElements>{page}</CSPProvider>);',
-		tests: [HOOKS.signedOut],
-		fails: "one root: the page, then its signed-out view",
-	},
-	{
-		rule: "ERNDL-1271 moved-in: a refused token still kept is forgotten (in a browser)",
-		file: "src/web/page.tsx",
-		find: "\t\tlocalStorage.removeItem(SIGN_IN_STORAGE);",
+		rule: "ERNDL-1271 moved-in: a refused token still kept is forgotten",
+		file: "src/app.ts",
+		find: "if (localStorage.getItem(SIGN_IN_STORAGE) === token) localStorage.removeItem(SIGN_IN_STORAGE);",
 		replace: "",
 		tests: [HOOKS.signedOut],
 		fails: "the refused token forgotten",
 	},
 	{
-		rule: "ERNDL-1271 moved-in: a refused token is forgotten only while it is still the one kept (in a browser)",
-		file: "src/web/page.tsx",
-		find: "if (refused !== undefined && localStorage.getItem(SIGN_IN_STORAGE) === refused) {",
-		replace: "if (refused !== undefined) {",
+		rule: "ERNDL-1271 moved-in: a refused token is forgotten only while it is still the one kept",
+		file: "src/app.ts",
+		find: "if (localStorage.getItem(SIGN_IN_STORAGE) === token) localStorage.removeItem(SIGN_IN_STORAGE);",
+		replace: "localStorage.removeItem(SIGN_IN_STORAGE);",
 		tests: [HOOKS.signedOut],
 		fails: "the other tab's token stays",
 	},
@@ -1531,6 +1523,67 @@ const OWNERS: readonly Mutation[] = [
 ];
 
 /** The mutations, one per rule or fix the design names. */
+/** ERNDL-1539 round 1: names holding `/` and `.`, the World's own view names, the rule of a registration's names. */
+const NAMES_1539: readonly Mutation[] = [
+	{
+		rule: "ERNDL-1542 r1: a binding refusal names the kind's plugin as it declares itself",
+		file: `${T}/binding.ts`,
+		find: "return noBinding(wants, kind, pluginOfName(kind), served);",
+		replace: "return noBinding(wants, kind, item.plugin, served);",
+		tests: [`${T}/test/thing-as.test.ts`],
+		fails: "update the acme\\.polls plugin",
+	},
+	{
+		rule: "ERNDL-1542 r1: a binding refusal names the interface's owner as it declares itself",
+		file: `${T}/binding.ts`,
+		find: "const declarer = pluginOfName(wants.name);",
+		replace: "const declarer = owner.plugin;",
+		tests: [`${T}/test/thing-as.test.ts`],
+		fails: "owner's \\(test\\)",
+	},
+	{
+		rule: "ERNDL-1542: a declared name's plugin is everything before its last dot",
+		file: `${T}/contract.ts`,
+		find: 'return name.slice(0, name.lastIndexOf(".")) as PluginName;',
+		replace: 'return name.slice(0, name.indexOf(".")) as PluginName;',
+		tests: [`${T}/test/contract.test.ts`],
+		fails: "p4.notes declares p4.notes.notes",
+	},
+	{
+		rule: "ERNDL-1542: a kind's default ticks are stored as its declaring plugin's",
+		file: `${T}/ticks.ts`,
+		find: 'const source: Source = { kind: "plugin", plugin: pluginOfName(item.value.name) };',
+		replace: 'const source: Source = { kind: "plugin", plugin: item.plugin as string as PluginName };',
+		tests: [`${T}/test/tree.test.ts`],
+		fails: "the default ticks are the declaring plugin's",
+	},
+	{
+		rule: "ERNDL-1539 r1: the descendants list splits the kind names the page joined with `,`",
+		file: `${T}/list-objects.ts`,
+		find: '(kinds.split(",") as KindName[])',
+		replace: '(kinds.split("/") as KindName[])',
+		tests: [`${T}/test/descendants-list.test.ts`],
+		fails: "a scoped kind's workspace is listed",
+	},
+	{
+		rule: "ERNDL-1539 r1: Workspace.children's view is named as the things plugin's",
+		file: `${T}/world.ts`,
+		find: 'const CHILDREN_VIEW = thingsPlugin.id("children");',
+		replace: 'const CHILDREN_VIEW = "things.children";',
+		tests: [`${T}/test/world.test.ts`],
+		fails: "Workspace.children and the Selection are two views",
+	},
+
+	{
+		rule: "ERNDL-1539 r1: a mark name past the wire's bound is refused at declaration",
+		file: `${T}/marks.ts`,
+		find: "if (name.length > MARK_NAME_MAX) throw",
+		replace: "if (name.length > 100000) throw",
+		tests: ["test/plugin.test.ts"],
+		fails: "a long mark name is refused",
+	},
+];
+
 const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the World's views: a group viewer is counted as a party of its group alone",
@@ -2372,13 +2425,6 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "byUrlToken.get(request) : idOf(requestToken(request));",
 		replace: "byUrlToken.get(request) : undefined;",
 		tests: ["plugins/sign-in/test/sign-ins.test.ts"],
-	},
-	{
-		rule: "a page forgets a refused token only while it is still the one kept",
-		file: "src/web/page.tsx",
-		find: "if (refused !== undefined && localStorage.getItem(SIGN_IN_STORAGE) === refused) {",
-		replace: "if (refused !== undefined) {",
-		tests: ["test/page-storage.test.ts"],
 	},
 	{
 		rule: "a group's presence is looked for where its lines and the caller's meet: the deeper of each pair",
@@ -3398,7 +3444,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/world.ts`,
 		find: 'const CHILDREN: ViewShape = { rows: { kind: "lines" }, depth: "here", sort: [] };',
 		replace:
-			'const CHILDREN: ViewShape = { rows: { kind: "kinds", kinds: ["things.plain"] }, depth: "here", sort: [] };',
+			'const CHILDREN: ViewShape = { rows: { kind: "kinds", kinds: ["p4.things.plain"] }, depth: "here", sort: [] };',
 		tests: [WORKSPACE_OBJECT],
 	},
 	{
@@ -3617,7 +3663,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1246 r3: a make starts its `making` job only with a `making` hook",
 		file: `${T}/make.ts`,
-		find: 'if (making === undefined) return undefined;\n\t// Both sorts share `things.making`; only an ordinary Thing (no `parent` argument) may acquire secrets before commit.\n\tawait store.pending.begin({ ...part.make, makes: args.parent === undefined ? "thing" : "workspace" }, ctx);',
+		find: 'if (making === undefined) return undefined;\n\t// Both sorts share `p4.things.making`; only an ordinary Thing (no `parent` argument) may acquire\n\t// secrets before commit.\n\tawait store.pending.begin({ ...part.make, makes: args.parent === undefined ? "thing" : "workspace" }, ctx);',
 		replace:
 			'await store.pending.begin({ ...part.make, makes: args.parent === undefined ? "thing" : "workspace" }, ctx);\n\tif (making === undefined) return undefined;',
 		tests: [`${T}/test/make.test.ts`],
@@ -4720,7 +4766,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a World view is held by those present in its scope",
 		file: `${T}/selection-list.ts`,
-		find: "if (answers[scope] === undefined) return DENIED;",
+		find: "if (answers[id] === undefined) return DENIED;",
 		replace: "",
 		tests: [`${T}/test/selection-list.test.ts`],
 	},
@@ -5014,7 +5060,7 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/make.test.ts`],
 	},
 	{
-		rule: "ERNDL-1249 r1: a fixed thing's `making` is written down as its own `things.making` job",
+		rule: "ERNDL-1249 r1: a fixed thing's `making` is written down as its own `p4.things.making` job",
 		file: `${T}/make.ts`,
 		find: "const answer = await prepare(store, part, { thing: made.thing, workspace, input, by }, ctx);",
 		replace:
@@ -5145,6 +5191,7 @@ const MUTATIONS: readonly Mutation[] = [
 	...OWNERS,
 	...GUESTS_ROWS,
 	...SERVER_SELECTIONS,
+	...NAMES_1539,
 ];
 
 await mutate(MUTATIONS);

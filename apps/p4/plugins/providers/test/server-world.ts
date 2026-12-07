@@ -17,12 +17,10 @@ import {
 	type Ctx,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	defineTable,
 	eq,
 	type Host,
 	json,
 	type KindName,
-	local,
 	method,
 	obj,
 	opt,
@@ -30,6 +28,7 @@ import {
 	Plain,
 	type PluginFacet,
 	type Provider,
+	plugin,
 	queries,
 	query,
 	type Reference,
@@ -62,14 +61,16 @@ import { modelProviderFlow, type SignInLabels } from "../credential-flows.ts";
 import providersFacet from "../server.ts";
 import { own } from "./own-ids.ts";
 
+const providersTestPlugin = plugin("providers-test");
+
 /** A person's principal. */
 export type Person = Extract<P4Principal, { kind: "person" }>;
 
 /** Who sets things up in the tests. */
-const BY = { kind: "plugin", plugin: ids.plugin("test") } as const;
+const BY = { kind: "plugin", plugin: ids.plugin("test.maker") } as const;
 
 /** The test's `SessionAccess` answers: who is let in on a session's agent thing, with which ticks. */
-const TestAgents = local("providers-test.agents", {
+const TestAgents = providersTestPlugin.local("agents", {
 	version: 1,
 	params: {},
 	members: {
@@ -158,8 +159,8 @@ async function startProvidersServer(
 				}),
 			),
 		},
-		{ name: "@earendil-works/p4-providers", facet: providersFacet },
-		{ name: "@earendil-works/p4-secrets", facet: secretsFacet },
+		{ name: "p4.providers", facet: providersFacet },
+		{ name: "p4.secrets", facet: secretsFacet },
 		{ name: "providers-test", facet: testFacet(providers) },
 		...more,
 	];
@@ -253,7 +254,7 @@ async function startProvidersServer(
 export function storedProvider(w: Pick<World, "path">, provider: ProviderId) {
 	using db = new DatabaseSync(w.path, { readOnly: true });
 	return db
-		.prepare(`SELECT * FROM "providers.model-providers:providers.model-providers" WHERE provider = ?`)
+		.prepare(`SELECT * FROM "p4.providers.model-providers:p4.providers.model-providers" WHERE provider = ?`)
 		.get(provider);
 }
 
@@ -262,7 +263,7 @@ export function storedPendingCredentialCount(w: Pick<World, "path">, provider: P
 	using db = new DatabaseSync(w.path, { readOnly: true });
 	const row = db
 		.prepare(
-			`SELECT COUNT(*) AS count FROM "providers.model-providers:providers.pending-credentials" WHERE provider = ?`,
+			`SELECT COUNT(*) AS count FROM "p4.providers.model-providers:p4.providers.pending-credentials" WHERE provider = ?`,
 		)
 		.get(provider) as { count: number };
 	return row.count;
@@ -275,7 +276,7 @@ function settled(value: Attempt | null, attempt: AttemptId): boolean {
 }
 
 /** One row per caller let in on a session's agent thing, with its ticks. */
-const Answers = defineTable("providers-test.answers", {
+const Answers = providersTestPlugin.table("answers", {
 	version: 1,
 	columns: { session: SessionId, callerKey: CallerKey, ticks: json(arr(str()), { version: 1 }) },
 	key: ["session", "callerKey"],

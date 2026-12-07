@@ -2,15 +2,16 @@
 // the things layer with one admission (everyone present, with zero workspace ticks); a session, a project and the
 // coding app differ only in their workspace kind (`defineWorkspace`: `leaf`, `agent`, `madeIn`, `makers`, `input`,
 // `defaultTicks`, `showsPeople`, `showsThings`, `views`), its hooks (`workspaceServer`) and its look
-// (`workspacePage`). A workspace is no thing: its own line in `things.workspaces` holds its kind, name and maker beside
-// its place in the tree. Everyone present sees `info`, `makes` and `children`; the workspace ticks give only management
-// methods (Link, Hide, Rename; Manage people's calls and `invite`; Manage ticks' `setTick`, the contract changing in
-// place at version 1 until p4's first deploy). A workspace on a path to where the caller is present, where they aren't
-// present themselves, is held inert: `info` without facts, `children` toward their presence, nothing else (target §8,
-// "Inert ancestors"). Two ticks are internal, granted by the admission, never written, listed or given by default
-// (decision 173): `present`, which gives `makes`, to everyone present (an inert holder has no `makes`), and `make`,
-// which gives `makeThing` and `makeWorkspace`, while `makes` offers anything (Make ticks are reserved names,
-// `makes.ts`). The things plugin declares its two workspace kinds itself, `things.pi`, the root, and `things.plain`.
+// (`workspacePage`). A workspace is no thing: its own line in `p4.things.workspaces` holds its kind,
+// name and maker beside its place in the tree. Everyone present sees `info`, `makes` and `children`; the workspace
+// ticks give only management methods (Link, Hide, Rename; Manage people's calls and `invite`; Manage ticks' `setTick`,
+// the contract changing in place at version 1 until p4's first deploy). A workspace on a path to where the caller is
+// present, where they aren't present themselves, is held inert: `info` without facts, `children` toward their presence,
+// nothing else (target §8, "Inert ancestors"). Two ticks are internal, granted by the admission, never written, listed
+// or given by default (decision 173): `present`, which gives `makes`, to everyone present (an inert holder has no
+// `makes`), and `make`, which gives `makeThing` and `makeWorkspace`, while `makes` offers anything (Make ticks are
+// reserved names, `makes.ts`). The things plugin declares its two workspace kinds itself,
+// `p4.things.pi`, the root, and `p4.things.plain`.
 
 import {
 	arr,
@@ -27,7 +28,6 @@ import {
 	obj,
 	oneOf,
 	opt,
-	remote,
 	type Schema,
 	Server,
 	type Static,
@@ -43,12 +43,13 @@ import {
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { ATTENTION, Party, RowSummary, THINGS_PLUGIN, WORKSPACE_KIND } from "./contract.ts";
-import { checkDefaults, checkName } from "./declaration.ts";
+import { checkDefaults } from "./declaration.ts";
 import { type KindInfo, kindOf, type Makers } from "./kind.ts";
 import { ChildRow } from "./lists.ts";
 import { isMakeTick, Makes, type MakeTick } from "./makes.ts";
 import { messages } from "./messages.ts";
 import { MovedUses, MoveReport } from "./moves.ts";
+import { thingsPlugin } from "./plugin.ts";
 import type { SummaryDeclaration } from "./summary.ts";
 
 /**
@@ -102,7 +103,9 @@ const MINUTE = 60_000;
 /** A day, in ms: an invite is valid at most 90 of them (the wire's bound: a link is not a standing door). */
 const DAY = 24 * 60 * MINUTE;
 
-/** A make's request over the wire: the kind (a thing kind, or a workspace kind), the name, its input, what to leave out. */
+/**
+ * A make's request over the wire: the kind (a thing kind, or a workspace kind), the name, its input, what to leave out.
+ */
 const MakeArgs = obj({
 	kind: KindName,
 	name: str({ min: 1, max: 200 }),
@@ -111,7 +114,7 @@ const MakeArgs = obj({
 });
 
 /** `Workspace` as version 1 declared it (see `Workspace`). */
-const WorkspaceV1 = remote("things.workspace", {
+const WorkspaceV1 = thingsPlugin.remote("workspace", {
 	version: 1,
 	// `""` is Pi, resolved on the server: a page starts a reader's tree at `useWorkspace()` without naming Pi's id (a
 	// param can't be optional: Chord's params are required scalars).
@@ -162,9 +165,10 @@ const WorkspaceV1 = remote("things.workspace", {
 		/** Removes `workspace`, right below (archived or not), with everything in it (target §8). */
 		removeWorkspace: method(obj({ workspace: WorkspaceId })),
 		/**
-		 * Moves `workspace`, a live workspace right below, with everything in it to right below `to` in one commit (target
-		 * §8): Link here and in `to`; `to` live, holding workspaces, one its kind's `madeIn` names, not it nor below it.
-		 * The uses of groups managed by a workspace it leaves, at or below it, go with the move; answers how many.
+		 * Moves `workspace`, a live workspace right below, with everything in it to right below `to` in one commit
+		 * (target §8): Link here and in `to`; `to` live, holding workspaces, one its kind's `madeIn` names, not it nor
+		 * below it. The uses of groups managed by a workspace it leaves, at or below it, go with the move; answers how
+		 * many.
 		 */
 		moveWorkspace: method(obj({ workspace: WorkspaceId, to: WorkspaceId }), MovedUses),
 		/**
@@ -358,7 +362,6 @@ export function defineWorkspace<const I extends Schema, const W extends readonly
 	name: string,
 	declaration: WorkspaceDeclaration<I, W>,
 ): WorkspaceKind<Static<I>, W> {
-	checkName(name, "a workspace kind's name");
 	checkWorkspaceKind(name, declaration);
 	// A workspace kind's name is made here.
 	const kind = name as KindName;
@@ -390,9 +393,9 @@ function checkWorkspaceKind(
 }
 
 /**
- * The `Workspace` contract as a kind of the things layer (`things.workspace`): what the World reads of a
- * workspace's own tick rows (their version, whom each tick is for). Its ticks are for all (a setup agent may hold them,
- * decision 81). No thing is of it, and nobody makes one: workspaces are made by their workspace kinds.
+ * The `Workspace` contract as a kind of the things layer (`p4.things.workspace`): what the World reads
+ * of a workspace's own tick rows (their version, whom each tick is for). Its ticks are for all (a setup agent may hold
+ * them, decision 81). No thing is of it, and nobody makes one: workspaces are made by their workspace kinds.
  */
 const WORKSPACE_INFO: KindInfo = {
 	name: WORKSPACE_KIND,
@@ -429,14 +432,14 @@ export const WorkspaceContractKind = kindOf<typeof Workspace, Record<never, neve
 export const WORKSPACE_ITEM: TableItem<KindInfo> = { value: WorkspaceContractKind.info, plugin: THINGS_PLUGIN };
 
 /** Pi, the root (target §8): made by the things store at its first start, never made otherwise. */
-export const Pi = defineWorkspace("things.pi", {
+export const Pi = thingsPlugin.workspace("pi", {
 	leaf: false,
 	makers: "plugin",
 	input: obj({}),
 });
 
 /** A plain workspace (a project, Family): holds things, people and workspaces; made by people. */
-export const Plain = defineWorkspace("things.plain", {
+export const Plain = thingsPlugin.workspace("plain", {
 	leaf: false,
 	makers: "people",
 	input: obj({}),

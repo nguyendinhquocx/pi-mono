@@ -19,11 +19,13 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
 A kind's view gets `ThingViewProps<K>` (`{ workspace, thing, ref, route }`); `thingPage` draws loading and denied:
 
 ```tsx
-// plugins/notes/web.tsx:13-21
+// plugins/notes/web.tsx:14-27
 thingPage(self, NotesKind, {
 	title: messages.message("kindTitle"),
 	Icon: DescriptionIcon,
-	views: [{ view: "notes.notes", title: messages.message("view"), area: "main", View: NotesView, follow: ["list"] }],
+	views: [
+		{ view: notesPlugin.view("notes"), title: messages.message("view"), area: "main", View: NotesView, follow: ["list"] },
+	],
 	Settings: NotesSettings,
 });
 
@@ -105,7 +107,7 @@ The rules (whole or paged, no caps, `more`): [plugins.md](plugins.md) §7. On th
 - Paged lists (`useArchived`, `useSelection`, a kind's `listOf`) answer `{ rows, moreAfter }`; More calls `more`.
 - The paged World hooks (`useArchived`, `useSelection`) keep one list per screen: `screen` defaults to the history
   entry's key, so Back finds its ends; one that outlives navigation in an app names the app's screen
-  (`useSelection(…, { workspace, screen: "coding.app" })`). A kind's own `listOf` lives on its held reference.
+  (`useSelection(…, { workspace, screen: codingPlugin.id("app") })`). A kind's own `listOf` lives on its held reference.
 - **A row's `thing` is a plain `ThingId`:** a things list holds things of any kind, and `useThing(Kind, ws, thing)`
   takes the kind's own id (`IdOf<typeof Kind>`). Narrow the row by its kind first, then hold it in a component of its
   own (a hook can't wait on the narrowing):
@@ -136,6 +138,10 @@ list, call `useComponent(Token)` once, before any early return, and pass the imp
 
 - Controls are Elanor's (`Button`, `IconButton`, `TextArea`, `Field`, `SideNavigation`, `Modal`, `Drawer`,
   `EmptyState`, `Menu`), never hand-rolled.
+- A control of several parts (`ModelPicker`: the model and its thinking level) is captioned with Elanor's
+  `Fieldset.Root` and `Fieldset.Legend`, never put in a `Field.Root`: a field lends its one control its id and label,
+  so both parts would be one "Model" (`plugins/coding/project-make.tsx:94-97`). In a form it takes the field look, in
+  a toolbar `variant="ghost"`.
 - Styles: a CSS module beside the component, Elanor's tokens only (`var(--semantic-color-text-secondary)`,
   `var(--semantic-dimension-space-gap-small)`, `--semantic-font-family-ui`/`-prose`), never a fixed colour or size.
   Safe areas with a fallback: `var(--safe-area-inset-bottom, env(safe-area-inset-bottom, 0px))`.
@@ -203,11 +209,10 @@ const sheet = useSheet();
   the path, keeps an app where that app draws the target, and inside a host (a Super Admin tab) opens it there.
 - Code holding the full path links to `targetPath(path, target, face?, piece?)` or `homePath(piece, app?)`: one push,
   no lookup; its `href` from `useLinkHref()` (see "Back and history").
-- **Ids in the address** ([ERNDL-1539 Names: every declared name is `<package>.<name>`, checked at
-  registration](https://linear.app/earendil/issue/ERNDL-1539), planned): view and app ids become full names
-  (`@earendil-works/p4-transcript.session`), as they are in a query value (`?view=`, `?app=`) and with `/` written `:`
-  inside a path segment (a piece, a tab key: `~v.@earendil-works:p4-transcript.session`), through `pathName(id)` and
-  `idOfPath(segment)` (`/v1/web`); never written by hand.
+- **Ids in the address** ([target-api.md](target-api.md) §2, "Names"): view and app ids are full names
+  (`p4.transcript.session`), as they are, in a query value (`?view=`, `?app=`) and inside a path segment (a piece, a
+  tab key: `~v.p4.transcript.session`): no name holds `/` or `~`. A segment read back is checked against its brand's
+  schema (`checkValue(ViewId, segment)`) before it is taken as one.
 - **A view never writes the address.** Its host hands it its piece (after `-`) as `route: ViewRoute<R>`, parsed by
   the `RouteShape<R>` it registers; `go` pushes, `replace` replaces. A view hosting others passes `route.inner` on.
 
@@ -257,19 +262,23 @@ navigate(`/w/${session}`); // wrong: "Not available"
 useViewHost().openTarget({ kind: "workspace", workspace: session }); // right
 ```
 
-**An id packed into a piece** (ERNDL-1539, planned): an id or a name may hold `/` and `.` (Chord's name characters;
-never `~`). An id goes in its own segment through `pathName(id)` / `idOfPath(segment)`; when it must share a
-segment, the separator is one no id holds (`~`, as Super Admin's tab keys), never a character an id may hold.
+**An id packed into a piece:** a view id or a plugin's name holds `.` (`p4.notes.notes`, `acme.polls.results`), so a
+`.` never separates ids. An id goes in its own segment as it is, read back against its brand's schema; when it must
+share a segment, the separator is `~`, which no name or id holds (as Super Admin's tab keys).
 
 ```tsx
-// wrong: a "/" in an id splits the segment, and every package name holds "."
+// wrong: every view id holds ".", so the split cuts it
 format: ({ thing, view }) => [`${thing}.${view}`],
 parse: ([segment, ...inner]) => { const [thing, view] = segment.split("."); /* … */ },
-// right: each id in its own segment, through pathName / idOfPath (/v1/web)
-format: ({ thing, view }) => [pathName(thing), pathName(view)],
-parse: ([thing, view, ...inner]) => ({ value: { thing: idOfPath(thing), view: idOfPath(view) }, inner }),
+// right: each id in its own segment, checked against each brand's schema
+format: ({ thing, view }) => [thing, view],
+parse: ([thing, view, ...inner]) => {
+	if (thing === undefined || view === undefined) return undefined;
+	if (checkValue(ThingId, thing) !== undefined || checkValue(ViewId, view) !== undefined) return undefined;
+	return { value: { thing: thing as ThingId, view: view as ViewId }, inner };
+},
 // right, one segment: joined with "~", which no id holds
-format: ({ thing, view }) => [`${pathName(thing)}~v.${pathName(view)}`],
+format: ({ thing, view }) => [`${thing}~v.${view}`],
 ```
 
 **A form chosen by measuring.**
@@ -307,8 +316,8 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
 
 | What | Where |
 | --- | --- |
-| A kind's page entry and view: `follow`, `withTicks`, memoized rows | `plugins/notes/web.tsx:11-22`, `plugins/notes/notes-view.tsx:24-153` |
-| A page hold: one hook, renders null, gated by params | `plugins/chrome/web.tsx:17-41`, `plugins/chrome/plugins-chip.tsx:24-30` |
+| A kind's page entry and view: `follow`, `withTicks`, memoized rows | `plugins/notes/web.tsx:12-29`, `plugins/notes/notes-view.tsx:24-153` |
+| A page hold: one hook, renders null, gated by params | `plugins/chrome/web.tsx:17-41`, `plugins/chrome/plugins-chip.tsx:27-33` |
 | `useHeld`, `useHeldOutcome` (the API, not `HeldStore`); a follow set as a module constant | `src/api/v1/held.ts:46-96`, `plugins/chrome/me-page.tsx:29` |
 | `useThing`, `useWorkspace` over `useThingHold`; a hook of your own copies this shape | `plugins/things/thing-page.ts:211-296` |
 | Whole and paged list hooks | `plugins/things/lists-page.ts:83-117, 175-201` |
@@ -318,13 +327,14 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
 | `usePopup` on a menu | `plugins/chrome/account-menu.tsx:25-58`, `plugins/chrome/view-menu.tsx:79-101` |
 | A link: one `useLinkHref()` per list, `followLink` | `plugins/chrome/page-sheets.tsx:254-271`, `plugins/chrome/workspace-switcher.tsx:130-146` |
 | A view's piece: `useHostedRoute`; a host mapping pieces to history | `plugins/things/hosted-route.ts:12-65`, `plugins/things/page-view.tsx:98-139` |
-| `defineComponent`, `componentOf`, `useComponent` | `src/api/v1/web.ts:337-395`, `plugins/chrome/contract.web.ts` |
+| `plugin(...).component`, `componentOf`, `useComponent` | `src/api/v1/web.ts` (`plugin`, `defineComponent`), `plugins/chrome/contract.web.ts` |
 | Ticks decide what is offered | `plugins/things/what-is-here.tsx:37-128` |
-| An action's failure in the plugin's words | `plugins/chrome/sign-out.ts:11-18`, `plugins/chrome/account-menu.tsx:65-84` |
+| An action's failure in the plugin's words | `plugins/chrome/sign-out.ts:12-19`, `plugins/chrome/account-menu.tsx:65-84` |
 | The viewport's form; a persisted layout with quota handling | `plugins/layout/pane-layout.tsx:15-24`, `plugins/layout/tree.ts`, `plugins/layout/grid-store.ts` |
-| An app's frame holding its chrome; a sheet closed on widening | `plugins/coding/app-frame.tsx:21-94`, `plugins/coding/rail-tree.tsx:47-138` |
+| An app's frame holding its chrome; a sheet closed on widening | `plugins/coding/app-frame.tsx:21-94`, `plugins/coding/rail-tree.tsx:48-139` |
 | A list sorted once per change, the mark taken once per list | `plugins/coding/rail-level.tsx:26-85` |
 | A mark written once the marks are held | `plugins/transcript/session-view.tsx:61-87` |
+| A dropdown on Elanor's parts with a check on the chosen item (not its radio `ItemIndicator`); one list as a popover on a desktop and an inline list in a sheet on a phone; the focus handed back after it. The parts are the providers plugin's own: use the `ModelPicker` token, don't copy them (a second user moves them to one exported place) | `plugins/providers/dropdown.tsx`, `plugins/providers/searchable-dropdown.tsx`, `plugins/providers/model-picker.tsx:163-316`, `plugins/providers/return-focus.ts` |
 | Browser tests: real visibility (a hit test); a sheet's exact moves | `plugins/chrome/test/breadcrumb.test.ts:74-101`, `plugins/chrome/test/history-moves.test.ts:81-118` |
 
 ## Don't copy
@@ -333,7 +343,7 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
 | --- | --- | --- |
 | Another plugin's internals imported by path | `plugins/coding/new-project.tsx:11` (`../things/dialog.ts`), `plugins/coding/mark-read.ts:10` | Facets reach other plugins only through `/v1*` |
 | A second copy of `useDialog` in the repo | `plugins/admin/admin-actions.tsx:492-503` | A helper two built-ins need belongs in one exported place |
-| A raw `href` on a Pi-route link | `plugins/chrome/plugins-chip.tsx:66`, `plugins/coding/rail-row.tsx:25-31` | Skips `useLinkHref()`: under a framing host, Copy Link goes to the bare path. Copy `plugins/chrome/workspace-switcher.tsx:130-146` |
+| A raw `href` on a Pi-route link | `plugins/chrome/plugins-chip.tsx:69`, `plugins/coding/rail-row.tsx:25-31` | Skips `useLinkHref()`: under a framing host, Copy Link goes to the bare path. Copy `plugins/chrome/workspace-switcher.tsx:130-146` |
 | A placeholder contract to keep the hook order | `plugins/things/page-view.ts:159-167` | Split the component, or pass `undefined` params with the real contract |
 | A hard-coded bar height | `plugins/admin/admin.module.css:8` | Compute from tokens, as `plugins/coding/coding.module.css:8-13` does |
 

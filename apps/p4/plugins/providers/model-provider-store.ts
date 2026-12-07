@@ -21,8 +21,6 @@ import {
 	type Context,
 	type Credential,
 	type CredentialStore,
-	defineDocument,
-	defineTable,
 	EpochMs,
 	epochNow,
 	eq,
@@ -57,6 +55,7 @@ import {
 import { DeviceId, ModelProviderStore, ModelProviderTypes, OperationId, ProviderChange } from "./contract.server.ts";
 import { ModelId, ProviderId, ProviderTypeId, type RequestAuth, SignInMethod } from "./contract.ts";
 import { messages } from "./messages.ts";
+import { providersPlugin } from "./plugin.ts";
 import { Turns } from "./turns.ts";
 
 /**
@@ -64,7 +63,7 @@ import { Turns } from "./turns.ts";
  * token and revision, when its last refresh failed (0: it did not), its model ids (`null`: all of the provider's), and
  * which server process holds it for a refresh (`""`: none).
  */
-const Rows = defineTable("providers.model-providers", {
+const Rows = providersPlugin.table("model-providers", {
 	version: 1,
 	columns: {
 		provider: ProviderId,
@@ -80,14 +79,14 @@ const Rows = defineTable("providers.model-providers", {
 });
 
 /** This Pi's device id (`device`), one row (`slot` `"pi"`), made by the first sign-in that needs it. */
-const Device = defineTable("providers.device", {
+const Device = providersPlugin.table("device", {
 	version: 1,
 	columns: { slot: str(), device: DeviceId },
 	key: ["slot"],
 });
 
 /** Safe metadata staged before a credential replacement crosses into Secrets (`provider`: the model provider's id). */
-const PendingCredentials = defineTable("providers.pending-credentials", {
+const PendingCredentials = providersPlugin.table("pending-credentials", {
 	version: 1,
 	columns: {
 		provider: ProviderId,
@@ -103,7 +102,7 @@ const PendingCredentials = defineTable("providers.pending-credentials", {
 const PI_SLOT = "pi";
 
 /** Records which server host checked pending writes before accepting new ones. */
-const CredentialRecovery = defineDocument("providers.credential-recovery", {
+const CredentialRecovery = providersPlugin.document("credential-recovery", {
 	schema: obj({ incarnation: str() }),
 	version: 1,
 	initial: () => ({ incarnation: "" }),
@@ -165,12 +164,12 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 			const providerOf = async (providerType: ProviderTypeId): Promise<Provider> => {
 				const found = types.value.get(providerType)?.value;
 				if (found === undefined) {
-					throw new PluginError("providers.unknown", `providers: no provider ${providerType} here`);
+					throw new PluginError(providersPlugin.id("unknown"), `providers: no provider ${providerType} here`);
 				}
 				try {
 					return await found.load();
 				} catch {
-					throw new PluginError("providers.providerFailed", "providers: its provider could not load");
+					throw new PluginError(providersPlugin.id("provider-failed"), "providers: its provider could not load");
 				}
 			};
 			// This server process: its id and its start; a process id alone comes back after a restart.
@@ -308,7 +307,7 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 				error: unknown,
 			): Promise<void> => {
 				try {
-					if (error instanceof PluginError && error.code === "secrets.changed") {
+					if (error instanceof PluginError && error.code === "p4.secrets.changed") {
 						await forgetMetadata(host, prepared);
 						return;
 					}
@@ -456,7 +455,10 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 				try {
 					models = modelsOf(pi, credential);
 				} catch {
-					throw new PluginError("providers.modelsFailed", "providers: its provider could not tell its models");
+					throw new PluginError(
+						providersPlugin.id("models-failed"),
+						"providers: its provider could not tell its models",
+					);
 				}
 				return { method: credential.type, models, failedAt: NO_TIME, ...RELEASED };
 			};
@@ -495,10 +497,10 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 							ctx.abortSignal?.throwIfAborted();
 							if (
 								!(error instanceof PluginError) ||
-								(error.code !== "secrets.item_missing" &&
-									error.code !== "secrets.key_missing" &&
-									error.code !== "secrets.access_denied" &&
-									error.code !== "secrets.vault_failed")
+								(error.code !== "p4.secrets.item-missing" &&
+									error.code !== "p4.secrets.key-missing" &&
+									error.code !== "p4.secrets.access-denied" &&
+									error.code !== "p4.secrets.vault-failed")
 							) {
 								throw error;
 							}
@@ -587,9 +589,13 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 									await withSecret(secrets, { thing: provider, token: row.token }, () => null, ctx);
 									busyUntil = performance.now() + WAIT_MS;
 								} else if (performance.now() >= busyUntil) {
-									throw new PluginError("providers.credentialBusy", "A credential replacement is unresolved", {
-										message: messages.message("credentialBusy"),
-									});
+									throw new PluginError(
+										providersPlugin.id("credential-busy"),
+										"A credential replacement is unresolved",
+										{
+											message: messages.message("credentialBusy"),
+										},
+									);
 								}
 								await sleep(POLL_MS, ctx);
 								continue;
@@ -606,7 +612,7 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 									{ operation, kind: "signIn", provider, expectedRevision: row.revision, change: metadata },
 									error,
 								);
-								if (error instanceof PluginError && error.code === "secrets.changed") continue;
+								if (error instanceof PluginError && error.code === "p4.secrets.changed") continue;
 								throw error;
 							}
 							return persistMetadata(host, {
@@ -646,7 +652,7 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 							// A refresh that failed (refused, or the network): refused for a while, then tried again.
 							if (refresh.failed) throw needsSignIn(provider);
 							throw new PluginError(
-								"providers.authFailed",
+								providersPlugin.id("auth-failed"),
 								`providers: model provider ${provider}: its request auth failed`,
 							);
 						}
@@ -710,7 +716,7 @@ function decodeCredential(value: Uint8Array): Credential {
 	try {
 		return JSON.parse(credentialDecoder.decode(value)) as Credential;
 	} catch {
-		throw new PluginError("providers.credentialInvalid", "providers: the stored credential is invalid");
+		throw new PluginError(providersPlugin.id("credential-invalid"), "providers: the stored credential is invalid");
 	}
 }
 
@@ -730,7 +736,7 @@ function encodeCredential(credential: Credential): Uint8Array {
 	try {
 		text = JSON.stringify(credential);
 	} catch {
-		throw new PluginError("providers.credentialInvalid", "providers: the credential is not JSON");
+		throw new PluginError(providersPlugin.id("credential-invalid"), "providers: the credential is not JSON");
 	}
 	if (Buffer.byteLength(text, "utf8") > MAX_SECRET_VALUE_BYTES) {
 		throw invalid("args", "providers: the credential is too large");
@@ -768,9 +774,13 @@ function cooling(failedAt: EpochMs): boolean {
 
 /** The error of a model provider that needs a sign-in again: a fixed text, never the provider's. */
 function needsSignIn(provider: ProviderId): PluginError {
-	return new PluginError("providers.signInAgain", `providers: model provider ${provider} needs a sign-in again`, {
-		message: messages.message("signInFirst"),
-	});
+	return new PluginError(
+		providersPlugin.id("sign-in-again"),
+		`providers: model provider ${provider} needs a sign-in again`,
+		{
+			message: messages.message("signInFirst"),
+		},
+	);
 }
 
 /** pi-ai's `ModelsError` codes: fixed texts, the only part of a thrown value that is logged. */

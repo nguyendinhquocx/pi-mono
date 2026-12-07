@@ -15,9 +15,8 @@ import {
 	bool,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	defineMark,
-	defineWorkspace,
 	obj,
+	plugin,
 	type Reference,
 	until,
 	type WorkspaceId,
@@ -33,11 +32,13 @@ import type { World as TheWorld } from "../world.ts";
 import { Board, FIXED_FACET, Fixture, resetFixed, TestLeaf, TestRoom, TestSession } from "./kinds.ts";
 import { type World, worldWithEngine } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
-const Pinned = defineMark("test.pinned", bool(), false);
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
+const Pinned = testNames.mark("pinned", bool(), false);
 const MARKS = { name: "p4-test-marks", facet: defineFacet((host) => serveMarks(host, [Pinned])) };
 /** A workspace kind that holds workspaces and has a session's agents (a coordinator's). */
-const AgentContainer = defineWorkspace("test.cohort", { leaf: false, agent: true, makers: "anyone", input: obj({}) });
+const AgentContainer = testNames.workspace("cohort", { leaf: false, agent: true, makers: "anyone", input: obj({}) });
 const COHORT = { name: "p4-test-cohort", facet: defineFacet((host) => workspaceServer(host, AgentContainer, {})) };
 
 let w: World;
@@ -54,7 +55,7 @@ beforeEach(async () => {
 afterEach(() => w.close(context));
 
 /** A workspace of kind `kind` (plain) under `parent`. */
-const workspace = (parent: WorkspaceId, name: string, kind = "things.plain") =>
+const workspace = (parent: WorkspaceId, name: string, kind = "p4.things.plain") =>
 	store.makeWorkspace({ kind: ids.kind(kind), workspace: parent, name, input: {}, by: BY }, context);
 
 /** A board made in `workspace`. */
@@ -302,7 +303,7 @@ describe("around an archive", () => {
 		await archive(team, kids);
 		await store.removeWorkspace({ workspace: team }, context);
 		await eventually(
-			() => w.runs("things.remove"),
+			() => w.runs("p4.things.remove"),
 			(n) => n === 0,
 		);
 		const gone = new Set([team, kids, inner]);
@@ -337,7 +338,7 @@ describe("around an archive", () => {
 		await store.unlink({ workspace: team, thing: notes }, context);
 		await store.removeWorkspace({ workspace: club }, context);
 		await eventually(
-			() => w.runs("things.remove"),
+			() => w.runs("p4.things.remove"),
 			(n) => n === 0,
 		);
 		assert.deepEqual(
@@ -633,7 +634,8 @@ describe("whether a workspace of a kind exists, not removed", () => {
 		assert.equal(await store.hasWorkspaceOfKind({ kind: ids.kind("test.none") }, context), false);
 	});
 
-	// Astra, coding round-1 recheck: a line below a removed workspace, its subtree cut and not swept yet, is no workspace.
+	// Astra, coding round-1 recheck: a line below a removed workspace, its subtree cut and not swept yet, is no
+	// workspace.
 	it("doesn't count one below a removed workspace before the sweep, and finds a later one that stands", async (t) => {
 		const team = await workspace(pi, "Team");
 		const gone = await workspace(team, "Gone", AgentContainer.name);

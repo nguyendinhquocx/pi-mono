@@ -7,7 +7,7 @@
 
 import type { Context, ModelChoice, Reference, Watchable } from "@earendil-works/p4/v1";
 import { BACKGROUND_CONTEXT, type SessionId, type WorkspaceId, withCancel } from "@earendil-works/p4/v1";
-import { defineComponent, useHeld, useHeldAll, useWatch } from "@earendil-works/p4/v1/web";
+import { plugin, useHeld, useHeldAll, useWatch } from "@earendil-works/p4/v1/web";
 import { useEffect, useMemo, useRef, useState } from "react";
 import {
 	type ModelInfo,
@@ -18,16 +18,37 @@ import {
 	SessionModels,
 } from "./contract.ts";
 
-/** What the picker takes: the model providers' rows (`undefined` while loading), the choice, and how to change it. */
+/** The plugin's names on the page: its component tokens. */
+const providersWeb = plugin("p4.providers");
+
+/** The model picker's triggers: Elanor's field triggers for a form, compact ghost ones for a toolbar. */
+export type ModelPickerVariant = "field" | "ghost";
+
+/**
+ * What the picker takes: the model providers' rows (`undefined` while loading), the choice, how to change it, where the
+ * focus goes once a list closes, and its triggers' look.
+ */
 export type ModelPickerProps = {
 	readonly models: readonly ProviderRows[] | undefined;
 	readonly value: ModelChoice | null;
-	/** Without it the picker is a plain chip of text. */
+	/** Without it the choice is plain text. */
 	readonly onChange?: (choice: ModelChoice) => void;
+	/**
+	 * Where the focus goes when a list closes (a pick, Escape, its trigger) instead of the trigger, the new value
+	 * announced from the trigger (a composer's text; give it only off a touch screen, where focusing a text raises the
+	 * keyboard).
+	 */
+	readonly returnFocus?: () => void;
+	/** `"field"` (the default) in a form, `"ghost"` in a toolbar (the composer's footer). */
+	readonly variant?: ModelPickerVariant;
 };
 
-/** The model picker (`model-picker.tsx`): a chip that opens a searchable list of the models, grouped by provider. */
-export const ModelPicker = defineComponent<ModelPickerProps>("providers.model-picker");
+/**
+ * The model picker (`model-picker.tsx`): a group named "Model" of the model and its thinking level, each a trigger
+ * naming itself and opening a list, the models searched and grouped by model provider. A caller captions it; it is
+ * never a field's one control.
+ */
+export const ModelPicker = providersWeb.component<ModelPickerProps>("model-picker");
 
 /** The models session `session`'s agent may use, as the picker takes them; `undefined` while loading or denied. */
 export function useSessionModels(session: SessionId | undefined): readonly ProviderRows[] | undefined {

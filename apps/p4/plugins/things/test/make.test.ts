@@ -23,6 +23,7 @@ import {
 	obj,
 	type P4Principal,
 	type PersonId,
+	plugin,
 	type Reference,
 	str,
 	type TableItem,
@@ -34,10 +35,10 @@ import { ids } from "@earendil-works/p4/v1/testing";
 import { eventually, within } from "../../../test/until.ts";
 import { Gives, type KindHook, KindHooks, ThingsStore, WorkspaceKinds } from "../contract.server.ts";
 import { callerKeyOf, type Party, type Source } from "../contract.ts";
-import { defineThing } from "../kind.ts";
 import { type MakeStore, make as makeFrom } from "../make.ts";
 import { MAKE_ANY, makeTick } from "../makes.ts";
 import { PendingMakesRun } from "../pending-makes.ts";
+import { thingsPlugin } from "../plugin.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingServer, workspaceServer } from "../thing-server.ts";
 import { TreeWrites } from "../tree.ts";
@@ -45,7 +46,7 @@ import { defineWorkspace, Plain, Workspace, type WorkspaceKindInfo } from "../wo
 import { World } from "../world.ts";
 import {
 	Badge,
-	BOARD_PLUGIN,
+	BOARD_PATH,
 	Board,
 	boardFacetOf,
 	Defaults,
@@ -67,10 +68,12 @@ import {
 } from "./kinds.ts";
 import { type World as TestWorld, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 /** A workspace kind another plugin installs (nothing else), and that plugin. */
-const Other = defineWorkspace("test.other", { leaf: true, makers: "plugin", input: obj({}) });
+const Other = testNames.workspace("other", { leaf: true, makers: "plugin", input: obj({}) });
 const OTHER_PLUGIN = ids.plugin("p4-test-other");
 
 /** The registries the probe plugin follows: the kinds' hooks and the server's workspace kinds. */
@@ -203,17 +206,17 @@ describe("a make over the wire", () => {
 		await make(team, ada.party, makeTick(Seeded));
 		const gate = Promise.withResolvers<void>();
 		MADE.gate = gate.promise;
-		const before = w.count("things.world.makes");
+		const before = w.count(thingsPlugin.id("world-makes"));
 		// Made under a context of the host's (its telemetry): the offer is counted on the context that asks it.
 		const made = w.host.root((ctx) => store.make(asked, ctx), context);
 		await eventually(
 			() => MADE.making.length,
 			(n) => n === 1,
 		);
-		const atMaking = w.count("things.world.makes") - before;
+		const atMaking = w.count(thingsPlugin.id("world-makes")) - before;
 		gate.resolve();
 		await made;
-		assert.deepEqual([atMaking, w.count("things.world.makes") - before], [1, 2]);
+		assert.deepEqual([atMaking, w.count(thingsPlugin.id("world-makes")) - before], [1, 2]);
 	});
 
 	it("is refused at the commit when Make went while `making` waited, and `deleted` clears what it prepared", async () => {
@@ -248,7 +251,10 @@ describe("a make over the wire", () => {
 });
 
 describe("one registration from the input check to the hook and the commit (Astra)", () => {
-	/** Makes a world with plugin `p4-test-changing` serving `facet`; answers it, its store, its root and the hooks registry. */
+	/**
+	 * Makes a world with plugin `p4-test-changing` serving `facet`; answers it, its store, its root and the hooks
+	 * registry.
+	 */
 	async function changing(t: TestContext, facet: ReturnType<typeof defineFacet>) {
 		const plugin = "p4-test-changing";
 		const at = await world(context, [{ name: plugin, facet }]);
@@ -260,7 +266,7 @@ describe("one registration from the input check to the hook and the commit (Astr
 	}
 
 	it("refuses, at its commit, a server make whose workspace kind was withdrawn after it was staged: no line", async (t) => {
-		const Kind = defineWorkspace("test.changing", { leaf: true, makers: "anyone", input: obj({}) });
+		const Kind = testNames.workspace("changing", { leaf: true, makers: "anyone", input: obj({}) });
 		const { at, plugin, things, root } = await changing(
 			t,
 			defineFacet((host) => workspaceServer(host, Kind, {})),
@@ -291,7 +297,7 @@ describe("one registration from the input check to the hook and the commit (Astr
 
 	it("refuses a make whose kind was reloaded while its offer was read: the new `making` never gets the old input", async (t) => {
 		const base = { leaf: true, makers: "people" } as const;
-		const Old = defineWorkspace("test.changing", { ...base, input: obj({ old: str() }) });
+		const Old = testNames.workspace("changing", { ...base, input: obj({ old: str() }) });
 		const New = defineWorkspace(Old.name, { ...base, input: obj({ current: str() }) });
 		let observed: unknown;
 		const { at, plugin, things, root, hooks } = await changing(
@@ -354,7 +360,7 @@ describe("one registration from the input check to the hook and the commit (Astr
 	});
 
 	it("starts no withdrawn `making` after the pending make was written, and runs no `deleted`", async (t) => {
-		const Kind = defineWorkspace("test.changing", { leaf: true, makers: "plugin", input: obj({}) });
+		const Kind = testNames.workspace("changing", { leaf: true, makers: "plugin", input: obj({}) });
 		let oldCalls = 0;
 		let newDeletes = 0;
 		const { at, plugin, things, root, hooks } = await changing(
@@ -390,7 +396,7 @@ describe("one registration from the input check to the hook and the commit (Astr
 		}
 		await assert.rejects(making, /changed while it was made/);
 		await eventually(
-			() => at.runs("things.retire"),
+			() => at.runs("p4.things.retire"),
 			(count) => count === 0,
 		);
 		assert.deepEqual({ oldCalls, newDeletes }, { oldCalls: 0, newDeletes: 0 });
@@ -485,7 +491,7 @@ describe("the commit's checks", () => {
 				await until(members!, (table) => table.has(Other.name), context);
 			} else {
 				const board = hooks!.value.get(Board.name)?.value;
-				await w.reload(BOARD_PLUGIN, context, boardFacetOf(Board.evolve((e) => e.renameTick("draw", "sketch"))));
+				await w.reload(BOARD_PATH, context, boardFacetOf(Board.evolve((e) => e.renameTick("draw", "sketch"))));
 				await until(hooks!, (table) => table.get(Board.name)?.value !== board, context);
 			}
 			gate.resolve();
@@ -526,7 +532,7 @@ describe("the commit's checks", () => {
 
 	it("runs no `deleted` for a refused make whose kind has no `making`: nothing was prepared", async (t) => {
 		const deleted: string[] = [];
-		const Once = defineThing("test.once", {
+		const Once = testNames.thing("once", {
 			version: 1,
 			stacking: "nearest",
 			ticks: { use: { label: { namespace: "test", key: "use", params: [] } } },
@@ -543,7 +549,7 @@ describe("the commit's checks", () => {
 		const settled = await Promise.allSettled([one(), one()]);
 		assert.deepEqual(settled.map(({ status }) => status).sort(), ["fulfilled", "rejected"]);
 		await eventually(
-			() => at.runs("things.retire"),
+			() => at.runs("p4.things.retire"),
 			(count) => count === 0,
 		);
 		assert.deepEqual(deleted, []);
@@ -626,7 +632,7 @@ describe("the jobs of a make", () => {
 		assert.deepEqual(await jobsOf(inPi(Seeded.name)), [1, 1]);
 		assert.deepEqual(await jobsOf(inPi(Board.name)), [1, 0]);
 		// A kind with a `made` only.
-		const Later = defineThing("test.later", {
+		const Later = testNames.thing("later", {
 			version: 1,
 			makers: "anyone",
 			ticks: { use: { label: { namespace: "test", key: "use", params: [] } } },
@@ -899,7 +905,7 @@ describe("things a workspace is made with", () => {
 		);
 		await store.removeWorkspace({ workspace: made }, context);
 		await eventually(
-			() => w.runs("things.remove"),
+			() => w.runs("p4.things.remove"),
 			(n) => n === 0,
 		);
 		assert.deepEqual(thingsOf(Badge.name), []);

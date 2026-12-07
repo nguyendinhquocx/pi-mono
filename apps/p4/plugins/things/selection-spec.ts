@@ -39,7 +39,7 @@ import {
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { ATTENTION, type Attention, RowMarks, RowSummary } from "./contract.ts";
-import type { Mark, MarkValue } from "./marks.ts";
+import { type Mark, MarkName, type MarkValue } from "./marks.ts";
 import type { SummaryFieldRef } from "./summary.ts";
 
 /** A number field a view compares or sorts by: a fact or a summary field. */
@@ -47,9 +47,6 @@ const NumberField = union([
 	oneOf("touchedAt", "madeAt"),
 	str({ pattern: "^summary\\.[a-zA-Z][a-zA-Z0-9]*$", max: 80 }),
 ]);
-
-/** A mark's name (`<plugin>.<mark>`). */
-const MarkName = str({ max: 200 });
 
 /** One condition of a view's `where` (see the file's head). */
 const Condition = union([
@@ -160,9 +157,6 @@ export type ViewShape = Omit<ViewSpec, "viewer" | "under">;
 /** A Selection as a plugin registers it and a page names it: its name (`<plugin>.<selection>`) and its spec. */
 export type Selection = { readonly name: string; readonly spec: SelectionSpec };
 
-/** A Selection's name: a plugin's name, a dot, the Selection's (lowercase words joined by `-`). */
-const SELECTION_NAME = /^[a-z][a-z0-9-]*\.[a-z][a-z0-9-]*$/;
-
 /** Which kinds a Selection selects: these kinds (tokens), the kinds implementing an interface, or every kind. */
 export type SelectionKinds =
 	| readonly { readonly name: KindName }[]
@@ -175,13 +169,12 @@ export type SelectionKinds =
 export type SelectionDefinition = Omit<SelectionSpec, "rows"> & { readonly kinds: SelectionKinds };
 
 /**
- * Defines Selection `name` (`<plugin>.<selection>`): its spec's data from `definition`'s tokens, checked here against
- * its schema (it is code, so a wrong one is the plugin's bug, thrown at load) and the sort rule the schema can't state.
- * What the World checks when a view opens (a mark nobody declares, a summary field a selected kind lacks) depends on
- * what is installed then.
+ * Defines Selection `name` (`<plugin>.<selection>`, made by `plugin(...).selection`): its spec's data from
+ * `definition`'s tokens, checked here against its schema (it is code, so a wrong one is the plugin's bug, thrown at
+ * load) and the sort rule the schema can't state. What the World checks when a view opens (a mark nobody declares, a
+ * summary field a selected kind lacks) depends on what is installed then.
  */
 export function defineSelection(name: string, definition: SelectionDefinition): Selection {
-	if (!SELECTION_NAME.test(name)) throw new Error(`defineSelection: "${name}" is no <plugin>.<selection>`);
 	const { kinds, ...rest } = definition;
 	const spec: SelectionSpec = { ...rest, rows: rowsOf(kinds) };
 	const reason = checkValue(SelectionSpec, spec) ?? sortRefusal(spec.sort);
@@ -256,14 +249,14 @@ export function sortRefusal(sort: readonly Sort[]): string | undefined {
 }
 
 /**
- * A row as a Selection shows it, for any kind: the one row shape (`row`: a line's workspace id, a link's `LinkKey`; its kind,
- * name, facts, summary (`null`: none, or not migrated yet) and every mark the viewer has on it, by name), where it is
- * (`parent`: a workspace's parent, a thing's link), and its place in the order (`SelectionRowOrder`): `g` its group
- * (its kind, or where it is: the folded names down to it of the workspaces its viewer is present in, an id for one
- * they aren't, so no hidden name leaves the server; `""` ungrouped), each of the two keys as three fields, `m` (true
- * when the row has no value: it sorts last either way), `n` (a number's value, negated for a descending key; 0 when
- * missing or a text) and `s` (a text summary field's value folded as names are, `""` otherwise), and `t` its text key
- * (`""` for none).
+ * A row as a Selection shows it, for any kind: the one row shape (`row`: a line's workspace id, a link's `LinkKey`; its
+ * kind, name, facts, summary (`null`: none, or not migrated yet) and every mark the viewer has on it, by name), where
+ * it is (`parent`: a workspace's parent, a thing's link), and its place in the order (`SelectionRowOrder`): `g` its
+ * group (its kind, or where it is: the folded names down to it of the workspaces its viewer is present in, an id for
+ * one they aren't, so no hidden name leaves the server; `""` ungrouped), each of the two keys as three fields, `m`
+ * (true when the row has no value: it sorts last either way), `n` (a number's value, negated for a descending key; 0
+ * when missing or a text) and `s` (a text summary field's value folded as names are, `""` otherwise), and `t` its text
+ * key (`""` for none).
  */
 export const SelectionRow = obj({
 	row: SelectionRowKey,

@@ -17,7 +17,6 @@ import {
 	type Context,
 	type Contract,
 	constant,
-	defineRegistry,
 	EpochMs,
 	type FollowAttachment,
 	type FollowObserver,
@@ -25,7 +24,6 @@ import {
 	int,
 	KindName,
 	lit,
-	local,
 	map,
 	method,
 	type NativeWatchable,
@@ -79,6 +77,7 @@ import type { Mark } from "./marks.ts";
 import { MovedUses, MoveReport } from "./moves.ts";
 import { PersonGroup } from "./person.ts";
 import type { AgentsSource, PickCursor, Picked } from "./picker.ts";
+import { thingsPlugin } from "./plugin.ts";
 import type { PathAsker } from "./presence-paths.ts";
 import type { Selection } from "./selection-spec.ts";
 import { Without, type WorkspaceKindInfo } from "./workspace.ts";
@@ -236,9 +235,9 @@ export const GroupMemberRow = obj({ group: GroupId, person: PersonId, source: So
 /**
  * What a caller gets for one thing they are let in on: its kind, its ticks (sorted), the version of the kind's contract
  * they were read at, how far above it is linked, its name, the interface its kind implements (`""`: none; a workspace's
- * own: none, its kind is `things.workspace`'s contract, target §7, §8); on a workspace's own thing also the workspaces
- * above it the caller is present in (item 96) and what they may make there (`makes`, target §8). An archived workspace
- * gives nobody anything: it is no workspace of the World's until restored.
+ * own: none, its kind is `p4.things.workspace`'s contract, target §7, §8); on a workspace's own thing
+ * also the workspaces above it the caller is present in (item 96) and what they may make there (`makes`, target §8). An
+ * archived workspace gives nobody anything: it is no workspace of the World's until restored.
  */
 export const Answer = obj({
 	kind: KindName,
@@ -347,7 +346,7 @@ export const WorldFacts = obj({
 export type WorldFacts = Static<typeof WorldFacts>;
 
 /** The things plugin's store: every table's rows as named queries (each a key or index search), and every write. */
-export const ThingsStore = local("things.store", {
+export const ThingsStore = thingsPlugin.local("store", {
 	// Version 5: `putGuestsBack`, and a refused redemption names its reason.
 	version: 5,
 	params: {},
@@ -436,22 +435,24 @@ export const ThingsStore = local("things.store", {
 		),
 		/**
 		 * Archives workspace `workspace`, a live one right below `parent`, with everything live below it (`archived`), or
-		 * restores `workspace`, archived below `parent`, the nearest live workspace above it: what its archive took, and each
-		 * archived workspace between with what is at it (target §8, `archive.ts`). One commit either way; an archived
-		 * one archived again, or a live one restored, changes nothing. With `caller` (`Workspace.archiveWorkspace`'s, not
-		 * the server), Link in `parent` checked in the same operation as the write. Answers whether it is archived after.
+		 * restores `workspace`, archived below `parent`, the nearest live workspace above it: what its archive took, and
+		 * each archived workspace between with what is at it (target §8, `archive.ts`). One commit either way; an
+		 * archived one archived again, or a live one restored, changes nothing. With `caller`
+		 * (`Workspace.archiveWorkspace`'s, not the server), Link in `parent` checked in the same operation as the write.
+		 * Answers whether it is archived after.
 		 */
 		setArchived: method(
 			obj({ parent: WorkspaceId, workspace: WorkspaceId, archived: bool(), caller: opt(Caller) }),
 			obj({ archived: bool() }),
 		),
 		/**
-		 * Moves workspace `workspace`, a live one right below `parent`, with everything below it (archived lines included)
-		 * to right below `to`, in one commit (target §8, `TreeWrites.moveWorkspace`): its line's parent and every path
-		 * text at and below it rewritten; the uses of groups managed by a workspace it leaves (above it and not above `to`)
-		 * at and below it removed (put-ins, tick rows, invites). Checked at the commit: `to` live, holding workspaces, one
-		 * its kind's `madeIn` names, not it nor below it; with `caller` (`Workspace.moveWorkspace`'s, not the server) Link
-		 * in `parent` and in `to`. Answers how many group uses it removed.
+		 * Moves workspace `workspace`, a live one right below `parent`, with everything below it (archived lines
+		 * included) to right below `to`, in one commit (target §8, `TreeWrites.moveWorkspace`): its line's parent and
+		 * every path text at and below it rewritten; the uses of groups managed by a workspace it leaves (above it and
+		 * not above `to`) at and below it removed (put-ins, tick rows, invites). Checked at the commit: `to` live,
+		 * holding workspaces, one its kind's `madeIn` names, not it nor below it; with `caller`
+		 * (`Workspace.moveWorkspace`'s, not the server) Link in `parent` and in `to`. Answers how many group uses it
+		 * removed.
 		 */
 		moveWorkspace: method(
 			obj({ parent: WorkspaceId, workspace: WorkspaceId, to: WorkspaceId, caller: opt(Caller) }),
@@ -485,7 +486,9 @@ export const ThingsStore = local("things.store", {
 		 * restored).
 		 */
 		renameWorkspace: method(obj({ parent: WorkspaceId, workspace: WorkspaceId, name: str({ min: 1, max: 200 }) })),
-		/** Sets the view `workspace`, a live workspace right below `parent`, opens with (`Workspace.setWorkspaceView`). */
+		/**
+		 * Sets the view `workspace`, a live workspace right below `parent`, opens with (`Workspace.setWorkspaceView`).
+		 */
 		setWorkspaceView: method(obj({ parent: WorkspaceId, workspace: WorkspaceId, view: str<ViewId>({ max: 200 }) })),
 		/**
 		 * Removes workspace `workspace` and everything below it: its line goes in one commit (the subtree gives nothing
@@ -536,7 +539,9 @@ export const ThingsStore = local("things.store", {
 		renamePerson: method(obj({ person: PersonId, name: str({ min: 1, max: 200 }) })),
 		/** Makes a global group managed by `managedBy` (outside: a share's guest group, never Everyone here). */
 		makeGroup: method(obj({ name: str({ min: 1, max: 200 }), managedBy: ManagedBy, outside: bool() }), GroupId),
-		/** Makes a group workspace `workspace` manages and puts it in there, as `source`, in one commit; answers its id. */
+		/**
+		 * Makes a group workspace `workspace` manages and puts it in there, as `source`, in one commit; answers its id.
+		 */
 		makeWorkspaceGroup: method(
 			obj({ workspace: WorkspaceId, name: str({ min: 1, max: 200 }), source: Source }),
 			GroupId,
@@ -550,7 +555,9 @@ export const ThingsStore = local("things.store", {
 		setProviderGroups: method(obj({ provider: str(), person: PersonId, groups: arr(str({ min: 1, max: 200 })) })),
 		/** Takes `source`'s row of `person` in `group` away (another source's row keeps them in). */
 		removeFromGroup: method(obj({ group: GroupId, person: PersonId, source: Source })),
-		/** Takes `person` out of `group`: every row of theirs there but a provider's and a share's (theirs to rewrite). */
+		/**
+		 * Takes `person` out of `group`: every row of theirs there but a provider's and a share's (theirs to rewrite).
+		 */
 		removeMember: method(obj({ group: GroupId, person: PersonId })),
 		/**
 		 * Writes an invite link into `workspace` (target §10; see `Workspace.invite`) made by `by` (a person or an agent,
@@ -665,14 +672,14 @@ const SECRET_RECORD_MEMBERS = {
 };
 
 /** The lifecycle and routing records Things owns. Secret values never pass through this server-only facade. */
-export const SecretRecords = local("things.secret-records", {
+export const SecretRecords = thingsPlugin.local("secret-records", {
 	version: 4,
 	params: {},
 	members: SECRET_RECORD_MEMBERS,
 });
 
 /** Secrets' integration over Things-owned records, including retirement after a Thing's `deleted` hook. */
-export const ThingSecrets = local("things.secrets", {
+export const ThingSecrets = thingsPlugin.local("secrets", {
 	version: 4,
 	params: {},
 	members: {
@@ -686,7 +693,7 @@ export const ThingSecrets = local("things.secrets", {
  * The things layer for server code of any plugin (target §2, §4): making a thing (what `makeThing` calls, with names:
  * a local contract takes data, not tokens) and the answer a caller gets for a thing now. Trusted: server code only.
  */
-export const Things = local("things.things", {
+export const Things = thingsPlugin.local("things", {
 	version: 1,
 	params: {},
 	members: {
@@ -694,7 +701,9 @@ export const Things = local("things.things", {
 		make: method(MakeArgs, obj({ thing: ThingId })),
 		/** Makes a workspace (see `ThingsStore.makeWorkspace`); answers its id. */
 		makeWorkspace: method(MakeArgs, obj({ workspace: WorkspaceId })),
-		/** The answer caller `caller` (`callerKey` of its principal) gets for `thing` in `workspace` now; `null`: none. */
+		/**
+		 * The answer caller `caller` (`callerKey` of its principal) gets for `thing` in `workspace` now; `null`: none.
+		 */
 		answerOf: method(
 			obj({ workspace: WorkspaceId, thing: ThingOrWorkspaceId, callerKey: CallerKey }),
 			union([Answer, nul()]),
@@ -716,8 +725,8 @@ export const Things = local("things.things", {
 		hasWorkspaceOfKind: method(obj({ kind: KindName }), bool()),
 		/**
 		 * Makes `app` the install's default app (target §21, "Home") only while none is set, in one write: a plugin's
-		 * first start offering its app as home (the home plugin's `home.app`). An owner's choice is never replaced: a
-		 * default once set never goes back to none. Server code only.
+		 * first start offering its app as home (the home plugin's `p4.home.app`). An owner's choice is
+		 * never replaced: a default once set never goes back to none. Server code only.
 		 */
 		offerDefaultApp: method(obj({ app: ViewId })),
 		/**
@@ -739,7 +748,7 @@ export const Things = local("things.things", {
 });
 
 /** Persons' names for other plugins' server code (target §10): a facade over the things store's (ERNDL-1290). */
-export const People = local("things.people", {
+export const People = thingsPlugin.local("people", {
 	version: 1,
 	params: {},
 	members: { persons: queries(PersonName, { ofIds: obj({ persons: arr(PersonId) }) }) },
@@ -750,7 +759,7 @@ export const People = local("things.people", {
  * per caller and workspace, following the store's World; no live query. Server code only: nobody outside
  * names a caller.
  */
-export const Gives = local("things.gives", {
+export const Gives = thingsPlugin.local("gives", {
 	version: 1,
 	params: { workspace: WorkspaceId, callerKey: CallerKey },
 	members: { answers: map(Answer) },
@@ -761,7 +770,7 @@ export const Gives = local("things.gives", {
  * inert when not present themselves (target §8, "Inert ancestors"). One per caller and workspace, following the
  * store's World. Server code only.
  */
-export const OnPath = local("things.on-path", {
+export const OnPath = thingsPlugin.local("on-path", {
 	version: 1,
 	params: { workspace: WorkspaceId, callerKey: CallerKey },
 	members: { onPath: bool() },
@@ -772,7 +781,7 @@ export const OnPath = local("things.on-path", {
  * made before the World first opens and never goes, so its id is fixed for the store's life). Served with `Workspace`'s
  * sources (`workspace-object.ts`).
  */
-export const PiWorkspace = local("things.pi-workspace", { version: 1, params: {}, members: { pi: WorkspaceId } });
+export const PiWorkspace = thingsPlugin.local("pi-workspace", { version: 1, params: {}, members: { pi: WorkspaceId } });
 
 /**
  * The id an object held for `workspace` (`Workspace`, `SelectionList`) is about: itself, or Pi's for `PI_WORKSPACE`
@@ -784,9 +793,9 @@ export function heldIdOf(workspace: WorkspaceId, self: Pick<AdmitSelf, "get">): 
 
 /**
  * What `workspace` gives `caller`, live, for a kind's object whose calls name another thing (Files and Terminals: a
- * machine); or, for `AGENTS_CALLER`, what the Agents party gets there (every session's agents before any session's own row:
- * a new session's models and machines, target §11). The server (trusted code) is no party anywhere: nothing. Takes an
- * object's or an admission's `self` (only its `get`), so an admission decides from it too (the machine picker's).
+ * machine); or, for `AGENTS_CALLER`, what the Agents party gets there (every session's agents before any session's own
+ * row: a new session's models and machines, target §11). The server (trusted code) is no party anywhere: nothing. Takes
+ * an object's or an admission's `self` (only its `get`), so an admission decides from it too (the machine picker's).
  */
 export function givesTo(
 	self: Pick<Self, "get">,
@@ -939,10 +948,10 @@ export type AccessHandle = {
 
 /**
  * How admissions reach the index: the store's object contributes its handle while it lives (decision 84), so a
- * reloaded store's index replaces the old one and nothing is module state. Composed: the things plugin's one
- * contribution.
+ * reloaded store's index replaces the old one and nothing is module state. Composed: the one contribution, the things
+ * store's (server code is trusted: no other plugin contributes a handle).
  */
-export const AccessHandles = defineRegistry<AccessHandle, AccessHandle | undefined>("things.access", { version: 1 });
+export const AccessHandles = thingsPlugin.registry<AccessHandle, AccessHandle | undefined>("access", { version: 1 });
 
 /**
  * Attaches to the World through the store's handle in `handles` (`self.registry(AccessHandles)`) with `attach`: waits
@@ -985,8 +994,8 @@ export type RegisteredKind = KindInfo & { readonly served: readonly ServedBindin
 /**
  * Every registered kind, by name, each with its plugin (the first by plugin name wins a name; a second is reported).
  */
-export const ThingKinds = defineRegistry<RegisteredKind, ReadonlyMap<KindName, TableItem<RegisteredKind>>>(
-	"things.kinds",
+export const ThingKinds = thingsPlugin.registry<RegisteredKind, ReadonlyMap<KindName, TableItem<RegisteredKind>>>(
+	"kinds",
 	{ version: 1 },
 );
 
@@ -997,8 +1006,8 @@ export type InterfaceEntry = { readonly name: KindName; readonly versions: reado
  * Every interface's owner registration, by name, with its plugin (one plugin owns a name: its object `<name>.kind` is
  * served once).
  */
-export const ThingInterfaces = defineRegistry<InterfaceEntry, ReadonlyMap<KindName, TableItem<InterfaceEntry>>>(
-	"things.interfaces",
+export const ThingInterfaces = thingsPlugin.registry<InterfaceEntry, ReadonlyMap<KindName, TableItem<InterfaceEntry>>>(
+	"interfaces",
 	{ version: 1 },
 );
 
@@ -1006,44 +1015,45 @@ export const ThingInterfaces = defineRegistry<InterfaceEntry, ReadonlyMap<KindNa
  * Every registered workspace kind, by name, each with its plugin (`workspaceServer`'s: one plugin serves a name, its
  * object `<name>.kind`).
  */
-export const WorkspaceKinds = defineRegistry<WorkspaceKindInfo, ReadonlyMap<KindName, TableItem<WorkspaceKindInfo>>>(
-	"things.workspace-kinds",
-	{ version: 1 },
-);
+export const WorkspaceKinds = thingsPlugin.registry<
+	WorkspaceKindInfo,
+	ReadonlyMap<KindName, TableItem<WorkspaceKindInfo>>
+>("workspace-kinds", { version: 1 });
 
 /** A kind's or workspace kind's hooks on the server, by its name (`thingServer`'s, `workspaceServer`'s). */
 export type KindHook = RegisteredHooks & { readonly kind: KindName };
 
 /** The kinds' and workspace kinds' hooks, by name (one name space: one plugin serves a name). */
-export const KindHooks = defineRegistry<KindHook, ReadonlyMap<KindName, TableItem<KindHook>>>("things.kind-hooks", {
+export const KindHooks = thingsPlugin.registry<KindHook, ReadonlyMap<KindName, TableItem<KindHook>>>("kind-hooks", {
 	version: 1,
 });
 
 /** Every declared mark, by name, each with its plugin (`serveMarks`: the first by plugin name wins a name). */
-export const ThingMarks = defineRegistry<Mark, ReadonlyMap<string, TableItem<Mark>>>("things.marks", { version: 1 });
+export const ThingMarks = thingsPlugin.registry<Mark, ReadonlyMap<string, TableItem<Mark>>>("marks", { version: 1 });
 
 /**
  * Every registered Selection, by name, each with its plugin (`serveSelections`: the first by plugin name wins a
  * name): what a screen's `SelectionList` names.
  */
-export const Selections = defineRegistry<Selection, ReadonlyMap<string, TableItem<Selection>>>("things.selections", {
+export const Selections = thingsPlugin.registry<Selection, ReadonlyMap<string, TableItem<Selection>>>("selections", {
 	version: 1,
 });
 
 /**
  * Ends every sign-in of the persons a commit removed (the cleanup of a source): the sign-in plugin contributes it; the
- * commit starts the store's `things.sign-out` job, whose run calls it (and tries again until it succeeds).
+ * commit starts the store's `p4.things.sign-out` job, whose run calls it (and tries again until it
+ * succeeds).
  */
 export type SignOut = (persons: readonly PersonId[], context: Context) => Promise<void>;
 
 /** The one `SignOut` (the sign-in plugin's): the first by plugin name. */
-export const SignOuts = defineRegistry<SignOut, SignOut | undefined>("things.sign-outs", { version: 1 });
+export const SignOuts = thingsPlugin.registry<SignOut, SignOut | undefined>("sign-outs", { version: 1 });
 
 /**
  * Whether caller `caller` (a caller key) has the owner flag now: a person whose row has it (several persons may), read
  * live from the things store; never a session's agent or the server. What `admitOwner` derives from. Server code only.
  */
-export const OwnerAccess = local("things.owner-access", {
+export const OwnerAccess = thingsPlugin.local("owner-access", {
 	version: 1,
 	params: { callerKey: CallerKey },
 	members: { owner: bool() },
@@ -1054,7 +1064,7 @@ export const OwnerAccess = local("things.owner-access", {
  * `see` it (a manager, an owner, a member, or one it is present for: the group presence), or `none`; followed live
  * through the World's group views. What `Group`'s admission derives from. Server code only.
  */
-export const GroupAccess = local("things.group-access", {
+export const GroupAccess = thingsPlugin.local("group-access", {
 	version: 1,
 	params: { group: GroupId, callerKey: CallerKey },
 	members: { access: oneOf("change", "see", "none") },
@@ -1064,7 +1074,7 @@ export const GroupAccess = local("things.group-access", {
  * The one thing of a kind (target §3's `one`) for server code of any plugin: `thing` its id, live (`""` while it is
  * made). Deleted (its last link gone), it is made again in Pi at once and `thing` names the new one.
  */
-export const OneThing = local("things.one", {
+export const OneThing = thingsPlugin.local("one", {
 	version: 1,
 	params: { kind: KindName },
 	members: { thing: ThingId },

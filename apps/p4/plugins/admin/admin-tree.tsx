@@ -72,6 +72,7 @@ import { AdminDrag, useAdmin, useAdminDrag, useAdminMark } from "./admin-context
 import { type AdminPiece, paneOf } from "./admin-route.ts";
 import { messages } from "./messages.ts";
 import { NotAvailable } from "./not-available.tsx";
+import { adminPlugin } from "./plugin.ts";
 
 /** A hold that lists its workspace's level: `children` comes with its first answer. */
 const LEVEL = { follow: ["children"] } as const;
@@ -245,7 +246,7 @@ function Node({
 	const present = info?.present ?? rowPresent;
 	const shownName = info?.name ?? name;
 	// Expansion is page state: Pi starts open; a node the address opens opens.
-	const [open, setOpen] = usePageState(`admin.open.${workspace}`, root);
+	const [open, setOpen] = usePageState(openKey(workspace), root);
 	const opened = useAdminMark((marks) => marks.opened.has(workspace));
 	const focused = useAdminMark((marks) => marks.focused === `w.${workspace}`);
 	useEffect(() => {
@@ -314,6 +315,16 @@ function Node({
 			) : null}
 		</div>
 	);
+}
+
+const OPEN = adminPlugin.id("open");
+
+/**
+ * The page-state key of whether `workspace`'s node is open: page state is every plugin's, so the plugin's name, then
+ * `:` (no name holds one) and the workspace's id.
+ */
+function openKey(workspace: WorkspaceId): string {
+	return `${OPEN}:${workspace}`;
 }
 
 /** A workspace right below, as a node of the desktop's tree (`path`: its parent's): holds its own reference. */

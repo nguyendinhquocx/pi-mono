@@ -5,9 +5,9 @@ import { describe, it, type TestContext } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	defineThing,
 	type P4Principal,
 	type PluginFacet,
+	plugin,
 	type ThingId,
 } from "@earendil-works/p4/v1";
 import { SecretRecords, ThingSecrets, thingServer } from "@earendil-works/p4/v1/server";
@@ -19,7 +19,9 @@ import { NO_PARENT } from "../tables.ts";
 import { Board } from "./kinds.ts";
 import { world } from "./world.ts";
 
-const BY = { kind: "plugin", plugin: ids.plugin("test") } as const;
+const testNames = plugin("test");
+
+const BY = { kind: "plugin", plugin: ids.plugin("test.maker") } as const;
 const WRITER = "writer";
 
 const TEST_SECRETS: PluginFacet<P4Principal> = {
@@ -58,7 +60,7 @@ async function setup(t: TestContext, more: readonly PluginFacet<P4Principal>[] =
 	await secretRecords.beginWrites({ writer: WRITER }, context);
 	const pi = (await things.workspaces.children.page({ parent: NO_PARENT }, 1, context)).items[0]!.workspace;
 	const workspace = await things.makeWorkspace(
-		{ kind: ids.kind("things.plain"), workspace: pi, name: "Team", input: {}, by: BY },
+		{ kind: ids.kind("p4.things.plain"), workspace: pi, name: "Team", input: {}, by: BY },
 		context,
 	);
 	const thing = await things.make({ kind: Board.name, workspace, name: "Thing", input: {}, by: BY }, context);
@@ -132,7 +134,7 @@ describe("Secret records", () => {
 	});
 
 	it("refuses a staged commit once its pending ordinary make starts unwinding", async (t) => {
-		const Maker = defineThing("test.failing-secret-thing", { version: 1, makers: "plugin", ticks: {} });
+		const Maker = testNames.thing("failing-secret-thing", { version: 1, makers: "plugin", ticks: {} });
 		const entered = Promise.withResolvers<string>();
 		const failMake = Promise.withResolvers<void>();
 		const maker: PluginFacet<P4Principal> = {

@@ -13,8 +13,9 @@
 // thing), its defaults but `without`, atomic; `unlinkThing`'s `expect` is compared in the commit; `archiveWorkspace`
 // (the parent's Link) archives a workspace right below or restores one through the nearest live workspace above, races
 // and repeats included, waits for a make's `made`, and makes it and what is below unreadable until restored (holders
-// denied, let in again); `Things.archivedOf` by key; `info` shows the switches; `makes` is computed again only when its rows, the caller's parties or the catalog changed, and a member's
-// registration asks the views only when it changes what they read.
+// denied, let in again); `Things.archivedOf` by key; `info` shows the switches; `makes` is computed again only when its
+// rows, the caller's parties or the catalog changed, and a member's registration asks the views only when it changes
+// what they read.
 
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -26,6 +27,7 @@ import {
 	obj,
 	type P4Principal,
 	type PersonId,
+	plugin,
 	type Reference,
 	ThingsList,
 	ticksOf,
@@ -37,13 +39,13 @@ import { ids } from "@earendil-works/p4/v1/testing";
 import { collected, eventually, within } from "../../../test/until.ts";
 import { Gives, KindHooks, Things, ThingsStore } from "../contract.server.ts";
 import { callerKeyOf, NO_KIND, type Party, partyKey, type Source, sessionOf } from "../contract.ts";
-import { defineThing } from "../kind.ts";
 import { MAKE_ANY, makeTick, mayMake } from "../makes.ts";
+import { thingsPlugin } from "../plugin.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingServer, workspaceServer } from "../thing-server.ts";
 import { TickWrites } from "../ticks.ts";
 import { TreeWrites } from "../tree.ts";
-import { defineWorkspace, Workspace, type WorkspaceInfo } from "../workspace.ts";
+import { Workspace, type WorkspaceInfo } from "../workspace.ts";
 import { World as TheWorld } from "../world.ts";
 import { refused } from "./kind-server.ts";
 import {
@@ -60,7 +62,9 @@ import {
 } from "./kinds.ts";
 import { type World, world, worldWithEngine } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 let w: World;
 let engine: TheWorld;
@@ -76,11 +80,11 @@ beforeEach(async () => {
 afterEach(() => w.close(context));
 
 /** A workspace kind a plugin of its own registers: nothing else (no thing kind). */
-const Extra = defineWorkspace("test.extra", { leaf: false, makers: "anyone", input: obj({}) });
+const Extra = testNames.workspace("extra", { leaf: false, makers: "anyone", input: obj({}) });
 
 /**
- * The plugin that installs `Extra` (or, `installed: false`, nothing: as after its removal); `withMaking` gives `Extra` a
- * `making` hook (a new registration whose data, what the make catalog reads, stays the same).
+ * The plugin that installs `Extra` (or, `installed: false`, nothing: as after its removal); `withMaking` gives `Extra`
+ * a `making` hook (a new registration whose data, what the make catalog reads, stays the same).
  */
 const EXTRA_PLUGIN = ids.plugin("p4-test-extra");
 
@@ -93,7 +97,7 @@ const extraFacetOf = (installed: boolean, withMaking = false) =>
 
 /** A plain workspace under `parent`. */
 const plain = (parent: WorkspaceId, name: string) =>
-	store.makeWorkspace({ kind: ids.kind("things.plain"), workspace: parent, name, input: {}, by: BY }, context);
+	store.makeWorkspace({ kind: ids.kind("p4.things.plain"), workspace: parent, name, input: {}, by: BY }, context);
 
 /** A person put into `workspace`; their principal and party. */
 async function person(
@@ -145,7 +149,7 @@ describe("who is let in", () => {
 				present: true,
 				workspace: team,
 				name: "Team",
-				kind: ids.kind("things.plain"),
+				kind: ids.kind("p4.things.plain"),
 				parent: pi,
 				view: null,
 				showsThings: true,
@@ -208,7 +212,7 @@ describe("who is let in", () => {
 describe("a workspace's own answer", () => {
 	it("counts only the rows written on the workspace itself, never a thing's linked there (one read brings both)", async () => {
 		// A kind with a tick named as a workspace tick: its rows on a thing in Team are the thing's, not Team's.
-		const Renamer = defineThing("test.renamer", {
+		const Renamer = testNames.thing("renamer", {
 			version: 1,
 			makers: "anyone",
 			ticks: { rename: { label: { namespace: "test", key: "rename", params: [] } } },
@@ -1003,7 +1007,7 @@ describe("archiving a workspace right below (`archiveWorkspace`, Link in the par
 		const club = await plain(pi, "Club");
 		await store.setArchived({ parent: team, workspace: kids, archived: true }, context);
 		const things = await w.host.get(Things, {}, context);
-		const loads = w.count("things.world.computes");
+		const loads = w.count(thingsPlugin.id("world-computes"));
 		const answer = await things.archivedOf({ workspaces: [kids, inner, club, ids.workspace("nowhere")] }, context);
 		assert.deepEqual(
 			answer.sort((a, b) => (a.workspace < b.workspace ? -1 : 1)),
@@ -1014,7 +1018,7 @@ describe("archiving a workspace right below (`archiveWorkspace`, Link in the par
 			].sort((a, b) => (a.workspace < b.workspace ? -1 : 1)),
 		);
 		// Never through the World.
-		assert.equal(w.count("things.world.computes"), loads);
+		assert.equal(w.count(thingsPlugin.id("world-computes")), loads);
 	});
 
 	it("`Things.archivedOf` leaves out a workspace below a removed one (cut, not swept yet)", async (t) => {
@@ -1070,7 +1074,7 @@ describe("`makes` in the index", () => {
 		await give(team, ada.party, [makeTick(Board)]);
 		await holding(ada.principal, team, async (ref, ctx) => {
 			await until(ref.makes!, (makes) => makes.length === 1, within("Make", ctx));
-			const computed = w.count("things.world.makes");
+			const computed = w.count(thingsPlugin.id("world-makes"));
 			// Commits that ask Team's views but change neither its own rows nor Ada's parties: no new computation.
 			for (const name of ["a", "b", "c"]) {
 				await store.make({ kind: Board.name, name, workspace: team, input: {}, by: BY }, context);
@@ -1082,10 +1086,10 @@ describe("`makes` in the index", () => {
 				},
 				context,
 			);
-			assert.equal(w.count("things.world.makes"), computed);
+			assert.equal(w.count(thingsPlugin.id("world-makes")), computed);
 			await give(team, ada.party, [makeTick(Seeded)]);
 			await until(ref.makes!, (makes) => makes.length === 2, within("Make for two", ctx));
-			assert.ok(w.count("things.world.makes") > computed);
+			assert.ok(w.count(thingsPlugin.id("world-makes")) > computed);
 		});
 	});
 
@@ -1112,7 +1116,7 @@ describe("`makes` in the index", () => {
 		await give(team, ada.party, [MAKE_ANY]);
 		await holding(ada.principal, team, async (ref, ctx) => {
 			await until(ref.makes!, (makes) => mayMake(makes, Extra), within("Extra", ctx));
-			const asked = w.count("things.world.asks");
+			const asked = w.count(thingsPlugin.id("world-asks"));
 			// Reloaded with a new registration of `Extra` (a hook added), then removed: the reload's catalog says the same
 			// (no view asked), the removal's not.
 			const hooks = await w.host.registry(KindHooks, context);
@@ -1121,18 +1125,18 @@ describe("`makes` in the index", () => {
 			await until(hooks, (now) => now.get(Extra.name)?.value !== before, context);
 			await w.reload(EXTRA_PLUGIN, context, extraFacetOf(false));
 			await until(ref.makes!, (makes) => !mayMake(makes, Extra), within("removed", ctx));
-			const once = w.count("things.world.asks") - asked;
+			const once = w.count(thingsPlugin.id("world-asks")) - asked;
 			await w.reload(EXTRA_PLUGIN, context, extraFacetOf(true));
 			await until(ref.makes!, (makes) => mayMake(makes, Extra), within("back", ctx));
 			assert.ok(once > 0);
-			assert.equal(w.count("things.world.asks") - asked, 2 * once);
+			assert.equal(w.count(thingsPlugin.id("world-asks")) - asked, 2 * once);
 		});
 	});
 });
 
 // Workspace.children and inert ancestors (target §8): the children list, the inert holds, the paths they follow.
 
-const level = (parent: WorkspaceId, name: string, kind = "things.plain") =>
+const level = (parent: WorkspaceId, name: string, kind = "p4.things.plain") =>
 	store.makeWorkspace({ kind: ids.kind(kind), workspace: parent, name, input: {}, by: BY }, context);
 
 /** A person put into each of `where`: their principal, party and id. */
@@ -1195,7 +1199,7 @@ describe("a workspace's children", () => {
 		await expanded(ann.principal, team, async (held, ctx) => {
 			assert.deepEqual(childNames(held.children()), ["Apple", "zoo", "Äpfel"]);
 			const row = held.children().find(({ workspace }) => workspace === apple)!;
-			assert.equal(row.kind, "things.plain");
+			assert.equal(row.kind, "p4.things.plain");
 			assert.equal(row.presence.kind, "present");
 			// Each change is in the list once its write answers: told in its commit.
 			await store.rename({ thing: apple, name: "Banana" }, context);
@@ -1231,7 +1235,12 @@ describe("a workspace's children", () => {
 				await until(ref.children, (list) => list !== undefined, within("the children", ctx));
 				assert.equal(engine.views.held().views, before + 1);
 				await store.setFacts(
-					{ row: kid, kind: ids.kind("things.plain"), touchedAt: ids.epochMs(1234), attention: "working" },
+					{
+						row: kid,
+						kind: ids.kind("p4.things.plain"),
+						touchedAt: ids.epochMs(1234),
+						attention: "working",
+					},
 					context,
 				);
 				const presence = ref.children.value.rows[0]!.presence;
@@ -1254,7 +1263,12 @@ describe("a workspace's children", () => {
 			const info = held.info();
 			assert.equal(info.present && info.parent, pi);
 			await store.setFacts(
-				{ row: team, kind: ids.kind("things.plain"), touchedAt: ids.epochMs(77), attention: "needs-you" },
+				{
+					row: team,
+					kind: ids.kind("p4.things.plain"),
+					touchedAt: ids.epochMs(77),
+					attention: "needs-you",
+				},
 				context,
 			);
 			await until(held.ref.info, (now) => now.present && now.touchedAt === 77, within("the facts", ctx));
@@ -1334,7 +1348,7 @@ describe("inert ancestors", () => {
 				present: false,
 				workspace: pi,
 				name: "Pi",
-				kind: ids.kind("things.pi"),
+				kind: ids.kind("p4.things.pi"),
 				parent: null,
 			});
 			// Quiet is on no path of hers: not listed.
@@ -1348,7 +1362,7 @@ describe("inert ancestors", () => {
 				present: false,
 				workspace: coding,
 				name: "Coding",
-				kind: ids.kind("things.plain"),
+				kind: ids.kind("p4.things.plain"),
 				parent: pi,
 			});
 			assert.deepEqual(stands(held.children()), ["p3:inert"]);
@@ -1517,13 +1531,13 @@ describe("the paths to presence", () => {
 		const deep = await level(await level(await level(team, "L1"), "L2"), "L3");
 		const kim = await member("Kim", deep);
 		await expanded(kim.principal, team, async () => {
-			const built = w.count("things.world.paths");
+			const built = w.count(thingsPlugin.id("world-paths"));
 			// Someone else's put-in and a rename: her paths aren't built again.
 			const bo = await member("Bo", team);
 			await store.rename({ thing: team, name: "Crew" }, context);
-			assert.equal(w.count("things.world.paths"), built);
+			assert.equal(w.count(thingsPlugin.id("world-paths")), built);
 			await store.putParty({ workspace: team, party: kim.party, source: BY }, context);
-			assert.equal(w.count("things.world.paths"), built + 1);
+			assert.equal(w.count(thingsPlugin.id("world-paths")), built + 1);
 			assert.ok(bo);
 		});
 	});

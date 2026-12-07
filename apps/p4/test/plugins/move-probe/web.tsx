@@ -2,8 +2,9 @@
 // address's `?probe=`: `dialog` (`MoveDialog` of workspace `ws=` of kind `kind=`, right below `w=`, opened on `to=`
 // when given; what it moved to shown), `tree` (the workspaces right below `w=` as rows a workspace can be dragged from
 // and dropped on, through `useWorkspaceDrag` and `useMoveDrop`, `w=` itself a drop target above them, with buttons
-// dropping one row on another without a pointer). A move option for `things.plain` workspaces when `option=on` (`MoveOptions`): its line (`probeStep`), on at
-// first, and its step's runs shown; its texts (its server's stored choices in a report). Test code: plain elements.
+// dropping one row on another without a pointer). A move option for `p4.things.plain` workspaces when
+// `option=on` (`MoveOptions`): its line (`probeStep`), on at first, and its step's runs shown; its texts (its server's
+// stored choices in a report). Test code: plain elements.
 
 import { defineFacet, type KindName, Plain, Translations, type WorkspaceId } from "@earendil-works/p4/v1";
 import {
@@ -18,6 +19,7 @@ import {
 } from "@earendil-works/p4/v1/web";
 import { useState } from "react";
 import { messages } from "./messages.ts";
+import { moveProbePlugin } from "./plugin.ts";
 
 /** How often the probe's option's step ran (shown as `data-option-runs`). */
 let runs = 0;
@@ -30,7 +32,7 @@ export default defineFacet((_host, self) => {
 		offer: async ({ to }) =>
 			new URLSearchParams(location.search).get("option") === "on"
 				? {
-						label: { namespace: "test", key: "probeStep", params: [] },
+						label: { namespace: moveProbePlugin.name, key: "probeStep", params: [] },
 						byDefault: true,
 						run: async () => {
 							runs += 1;
@@ -69,7 +71,7 @@ function Dialog({ query, w }: { readonly query: URLSearchParams; readonly w: Wor
 			<p data-closed>{open ? "" : "closed"}</p>
 			{open ? (
 				<MoveDialog
-					kind={(query.get("kind") ?? "things.plain") as KindName}
+					kind={(query.get("kind") ?? "p4.things.plain") as KindName}
 					onClose={() => setOpen(false)}
 					onMoved={setMoved}
 					parent={w}

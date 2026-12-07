@@ -1,15 +1,17 @@
-// Each running host's current failures (`src/plugin-failures.ts`, `control.plugins`' `failures`): every report a host
-// makes is its complete list, so the latest replaces its entry (a start's, a step's reload or publication, a worker's
-// skip with nothing failing); a worker's exit removes its entry; a report of a lower worker number than the session's
-// highest is dropped, also when a wrap delivers two workers' reports out of order; the base's hosts and the sessions
-// are apart (a session named `server` is a session); an unchanged list publishes nothing and keeps its entry's
-// object. And the ground of a worker's skip report: `runsAll` is false while a build of the set failed.
+// Each running host's current failures (`src/plugin-failures.ts`, `p4.control.plugins`' `failures`):
+// every report a host makes is its complete list, so the latest replaces its entry (a start's, a step's reload or
+// publication, a worker's skip with nothing failing); a worker's exit removes its entry; a report of a lower worker
+// number than the session's highest is dropped, also when a wrap delivers two workers' reports out of order; the base's
+// hosts and the sessions are apart (a session named `server` is a session); an unchanged list publishes nothing and
+// keeps its entry's object. And the ground of a worker's skip report: `runsAll` is false while a build of the set
+// failed.
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	type HostFailures,
+	type LoadedScript,
 	type ReloadReport,
 	type RunningHost,
 } from "@earendil-works/p4/v1";
@@ -43,7 +45,7 @@ describe("each running host's failures", () => {
 	it("are the base hosts' latest complete reports", () => {
 		const failures = new PluginFailures();
 		failures.serverStarted(failing("a", "b"));
-		failures.webStarted([{ plugin: ids.plugin("c"), lines: ["c.tsx:1:1: x"] }]);
+		failures.webStarted([{ plugin: ids.pluginPath("c"), lines: ["c.tsx:1:1: x"] }]);
 		failures.webStarted([]);
 		assert.deepEqual(shown(failures), [
 			["server", ["a", "b"]],
@@ -120,21 +122,21 @@ describe("each running host's failures", () => {
 		const observer = recording<HostFailures[]>();
 		await failures.followed.attach(observer, context);
 		failures.serverStarted(failing("a", "b"));
-		failures.webStarted([{ plugin: ids.plugin("c"), lines: ["c.tsx:1:1: x"] }]);
+		failures.webStarted([{ plugin: ids.pluginPath("c"), lines: ["c.tsx:1:1: x"] }]);
 		failures.worker(ids.session("s1"), { kind: "ready", incarnation: 1, report: failing("d") });
 		const before = failures.followed.value;
 		const sends = observer.values.length;
 		// The same lists in new arrays, as a clean apply's server, web and workers steps report them.
 		failures.baseReported("server", failedPlugins(failing("a", "b").failed));
-		failures.baseReported("web", [{ plugin: ids.plugin("c"), lines: ["c.tsx:1:1: x"] }]);
+		failures.baseReported("web", [{ plugin: ids.pluginPath("c"), lines: ["c.tsx:1:1: x"] }]);
 		failures.worker(ids.session("s1"), { kind: "reloaded", incarnation: 1, report: reload([], ["d"]) });
 		assert.equal(failures.followed.value, before);
 		assert.equal(observer.values.length, sends);
 		// A changed line, a line more, another plugin with the same lines, a changed order, one plugin fewer: each is a
 		// new list.
-		failures.baseReported("web", [{ plugin: ids.plugin("c"), lines: ["c.tsx:1:2: x"] }]);
-		failures.baseReported("web", [{ plugin: ids.plugin("c"), lines: ["c.tsx:1:2: x", "c.tsx:2:1: y"] }]);
-		failures.baseReported("web", [{ plugin: ids.plugin("e"), lines: ["c.tsx:1:2: x", "c.tsx:2:1: y"] }]);
+		failures.baseReported("web", [{ plugin: ids.pluginPath("c"), lines: ["c.tsx:1:2: x"] }]);
+		failures.baseReported("web", [{ plugin: ids.pluginPath("c"), lines: ["c.tsx:1:2: x", "c.tsx:2:1: y"] }]);
+		failures.baseReported("web", [{ plugin: ids.pluginPath("e"), lines: ["c.tsx:1:2: x", "c.tsx:2:1: y"] }]);
 		failures.baseReported("server", failedPlugins(failing("b", "a").failed));
 		failures.baseReported("server", failedPlugins(failing("b").failed));
 		assert.equal(observer.values.length, sends + 5);
@@ -173,8 +175,8 @@ describe("reports of a session's workers out of order", () => {
 		assert.deepEqual(shown(failures), []);
 	});
 
-	// Astra, piece B round 3 recheck 2: a healthy worker replaced while its predecessor's exit was in transit republished
-	// the unchanged list.
+	// Astra, piece B round 3 recheck 2: a healthy worker replaced while its predecessor's exit was in transit
+	// republished the unchanged list.
 	it("publish nothing for a next worker with its predecessor's list before the predecessor's exit, and keep its number", async () => {
 		const failures = new PluginFailures();
 		failures.worker(ids.session("s1"), { kind: "ready", incarnation: 1, report: failing() });
@@ -223,20 +225,23 @@ describe("a worker's skip", () => {
 	/** A set of plugin `p` at digest 1, with plugin `q` either at digest 1 or a failed build. */
 	const set = (q: "script" | "failed") =>
 		[
-			{ plugin: { name: "p" }, built: { kind: "script", digest: "1" } },
+			{ plugin: { name: "p", dir: "/plugins/p" }, built: { kind: "script", digest: "1" } },
 			{
-				plugin: { name: "q" },
+				plugin: { name: "q", dir: "/plugins/q" },
 				built: q === "script" ? { kind: "script", digest: "1" } : { kind: "failed", errors: ["x"] },
 			},
 		] as unknown as PluginScript[];
+	const p: LoadedScript = { digest: "1", dir: "/plugins/p" };
 
-	it("happens only when it runs every plugin of the set at its digest: never while a build of the set failed", () => {
+	it("happens only when it runs every plugin of the set at its digest from its directory: never while a build of the set failed", () => {
 		const runs = new Map([
-			["p", "1"],
-			["q", "1"],
+			["p", p],
+			["q", { digest: "1", dir: "/plugins/q" }],
 		]);
 		assert.equal(runsAll(runs, set("script")), true);
 		assert.equal(runsAll(runs, set("failed")), false);
-		assert.equal(runsAll(new Map([["p", "1"]]), set("failed")), false);
+		assert.equal(runsAll(new Map([["p", p]]), set("failed")), false);
+		// The same digest from another directory binds another `pluginFile` (ERNDL-1548).
+		assert.equal(runsAll(new Map([...runs, ["q", { digest: "1", dir: "/other/q" }]]), set("script")), false);
 	});
 });

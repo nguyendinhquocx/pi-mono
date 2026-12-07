@@ -1,15 +1,14 @@
-// A removed thing's or workspace's retirement (target §4, §22): a persisted `things.retire` job started in the
-// commit that removed it (`retireIn`), one run per thing (its key). Its run waits until a plugin registers the kind
-// (`untilRegistered`), then runs its `deleted` hook and immediately clears the thing's secret rows in the same retrying
-// attempt; the kind is kept even after an uninstall. A failure retries the whole retirement with backoff, and a run
-// cut off by crashes waits for new code before it runs again (`jobs.ts`). A crash or reload resumes the run (`rerun`:
-// both operations are safe to repeat). A new thing's `making` runs before the commit that makes it (`make.ts`); what
-// it prepared for an id that does not stand is cleared by the same retirement. Deletion R's run again after calls
-// under way is ERNDL-1251's.
+// A removed thing's or workspace's retirement (target §4, §22): a persisted `p4.things.retire` job
+// started in the commit that removed it (`retireIn`), one run per thing (its key). Its run waits until a plugin
+// registers the kind (`untilRegistered`), then runs its `deleted` hook and immediately clears the thing's secret rows
+// in the same retrying attempt; the kind is kept even after an uninstall. A failure retries the whole retirement with
+// backoff, and a run cut off by crashes waits for new code before it runs again (`jobs.ts`). A crash or reload resumes
+// the run (`rerun`: both operations are safe to repeat). A new thing's `making` runs before the commit that makes it
+// (`make.ts`); what it prepared for an id that does not stand is cleared by the same retirement. Deletion R's run again
+// after calls under way is ERNDL-1251's.
 
 import {
 	type Ctx,
-	defineJob,
 	type JobHandle,
 	KindName,
 	obj,
@@ -31,6 +30,7 @@ import {
 	untilRegistered,
 	untilRegistrationChange,
 } from "./jobs.ts";
+import { thingsPlugin } from "./plugin.ts";
 
 /**
  * A thing or workspace removed (or never made after its `making` started) whose kind has not cleared it yet: its id
@@ -38,11 +38,11 @@ import {
  */
 export const RetireArgs = obj({ thing: ThingOrWorkspaceId, kind: KindName, ...CHAINED });
 
-/** What a `things.retire` run clears (see `RetireArgs`). */
+/** What a `p4.things.retire` run clears (see `RetireArgs`). */
 export type RetireArgs = Static<typeof RetireArgs>;
 
 /** A removed thing's retirement, one run per thing (see the file's head). */
-export const Retire = defineJob("things.retire", {
+export const Retire = thingsPlugin.job("retire", {
 	version: 1,
 	args: RetireArgs,
 	result: obj({}),
@@ -81,7 +81,7 @@ export type Lifecycle = {
 	retire(row: RetireArgs, ctx: Ctx<P4Principal>): Promise<void>;
 };
 
-/** Declares the things store's `things.retire` job on `self` (see the file's head). */
+/** Declares the things store's `p4.things.retire` job on `self` (see the file's head). */
 export function serveLifecycle(self: StoreSelf<P4Principal>, store: LifecycleStore): Lifecycle {
 	const { hooks } = store;
 	const job: JobHandle<RetireArgs, unknown, unknown> = self.job(Retire, {

@@ -17,6 +17,7 @@ import {
 	type KindName,
 	method,
 	obj,
+	plugin,
 	type Reference,
 	str,
 	until,
@@ -27,16 +28,17 @@ import { ids } from "@earendil-works/p4/v1/testing";
 import { eventually, within } from "../../../test/until.ts";
 import { KindHooks, OneThing, ThingsStore } from "../contract.server.ts";
 import type { Source } from "../contract.ts";
-import { defineThing } from "../kind.ts";
 import { OneSeeding } from "../one.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingInterface } from "../thing-interface.ts";
 import { thingServer } from "../thing-server.ts";
 import { DEVICE_HOOKS, DEVICES, Device, Local, NO_REMOTE, REMOTE, Remote } from "./devices.ts";
-import { BOARD_PLUGIN, Board, boardFacet, HOOKS } from "./kinds.ts";
+import { BOARD_PATH, Board, boardFacet, HOOKS } from "./kinds.ts";
 import { storedRows, THINGS, type World, world } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const testNames = plugin("test");
+
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 const label = (key: string) => ({ namespace: "test", key, params: [] });
 
@@ -54,7 +56,7 @@ beforeEach(async () => {
 afterEach(() => w.close(context));
 
 /** A kind with a one thing: this device, its folder as its make input. */
-const Machine = defineThing("test.machine", {
+const Machine = testNames.thing("machine", {
 	version: 1,
 	methods: { doUse: method() },
 	ticks: { use: { label: label("use"), gives: ["doUse"] } },
@@ -109,7 +111,7 @@ describe("a plugin's one thing", () => {
 			(count) => count === 1,
 		);
 		const [row] = machines(at.w.path);
-		assert.deepEqual([row?.name, row?.madeByKey], ["This machine", "plugin/machine"]);
+		assert.deepEqual([row?.name, row?.madeByKey], ["This machine", "plugin/test"]);
 		assert.deepEqual(
 			at.w
 				.rows("links")
@@ -133,7 +135,7 @@ describe("a plugin's one thing", () => {
 		const at = await machineWorld(t, calls);
 		const thing = await oneThing(at.w, Machine.name);
 		const leaf = await at.store.makeWorkspace(
-			{ kind: ids.kind("things.plain"), workspace: at.pi, name: "leaf", input: {}, by: BY },
+			{ kind: ids.kind("p4.things.plain"), workspace: at.pi, name: "leaf", input: {}, by: BY },
 			context,
 		);
 		assert.equal(await refusal(at.store.link({ workspace: leaf, thing }, context)), "invalid fixedHereOnly");
@@ -160,7 +162,7 @@ describe("a plugin's one thing", () => {
 		const thing = await oneThing(at.w, Machine.name);
 		const { person, name } = await at.store.machineOwner({}, context);
 		const leaf = await at.store.makeWorkspace(
-			{ kind: ids.kind("things.plain"), workspace: at.pi, name: "leaf", input: {}, by: BY },
+			{ kind: ids.kind("p4.things.plain"), workspace: at.pi, name: "leaf", input: {}, by: BY },
 			context,
 		);
 		await at.w.host.root(
@@ -192,7 +194,7 @@ describe("a plugin's one thing", () => {
 describe("races, failures and restarts", () => {
 	it("two unlinks at once of a thing's two links remove it, its `deleted` run once", async () => {
 		const team = await store.makeWorkspace(
-			{ kind: ids.kind("things.plain"), workspace: pi, name: "Team", input: {}, by: BY },
+			{ kind: ids.kind("p4.things.plain"), workspace: pi, name: "Team", input: {}, by: BY },
 			context,
 		);
 		const thing = await store.make({ kind: Board.name, name: "b", workspace: pi, input: {}, by: BY }, context);
@@ -212,7 +214,7 @@ describe("races, failures and restarts", () => {
 		t.mock.method(console, "error", () => {});
 		let failing = true;
 		const calls: string[] = [];
-		const Flaky = defineThing("test.flaky", { version: 1, ticks: { use: { label: label("use") } } });
+		const Flaky = testNames.thing("flaky", { version: 1, ticks: { use: { label: label("use") } } });
 		const facet = defineFacet((host) =>
 			thingServer(host, Flaky, {
 				implement: () => ({}),
@@ -231,7 +233,7 @@ describe("races, failures and restarts", () => {
 			() => calls.length,
 			(count) => count >= 1,
 		);
-		assert.equal(first.runs("things.retire"), 1);
+		assert.equal(first.runs("p4.things.retire"), 1);
 		// The host ends; a fresh one on the same file runs the delete again at its start.
 		await first.stop(context);
 		failing = false;
@@ -241,7 +243,7 @@ describe("races, failures and restarts", () => {
 			await first.close(context);
 		});
 		await eventually(
-			() => second.runs("things.retire"),
+			() => second.runs("p4.things.retire"),
 			(count) => count === 0,
 		);
 		assert.ok(calls.length >= 2);
@@ -250,16 +252,16 @@ describe("races, failures and restarts", () => {
 	it("waits with a delete whose kind no plugin serves, and runs it once the plugin is back", async () => {
 		const thing = await store.make({ kind: Board.name, name: "b", workspace: pi, input: {}, by: BY }, context);
 		await w.reload(
-			BOARD_PLUGIN,
+			BOARD_PATH,
 			context,
 			defineFacet(() => {}),
 		);
 		await store.unlink({ workspace: pi, thing }, context);
-		assert.equal(w.runs("things.retire"), 1);
+		assert.equal(w.runs("p4.things.retire"), 1);
 		assert.ok(!HOOKS.includes(`deleted ${thing}`));
-		await w.reload(BOARD_PLUGIN, context, boardFacet);
+		await w.reload(BOARD_PATH, context, boardFacet);
 		await eventually(
-			() => w.runs("things.retire"),
+			() => w.runs("p4.things.retire"),
 			(count) => count === 0,
 		);
 		assert.ok(HOOKS.includes(`deleted ${thing}`));
@@ -277,14 +279,14 @@ describe("races, failures and restarts", () => {
 		DEVICE_HOOKS.length = 0;
 		await w.reload(REMOTE.name, context, NO_REMOTE);
 		await store.unlink({ workspace: pi, thing: box }, context);
-		assert.equal(w.runs("things.retire"), 1);
+		assert.equal(w.runs("p4.things.retire"), 1);
 		// The interface owner's plugin reloaded (its kinds registered anew): the delete still waits for the remote kind.
 		await w.reload(DEVICES.name, context);
 		assert.deepEqual(DEVICE_HOOKS, []);
-		assert.equal(w.runs("things.retire"), 1);
+		assert.equal(w.runs("p4.things.retire"), 1);
 		await w.reload(REMOTE.name, context, REMOTE.facet);
 		await eventually(
-			() => w.runs("things.retire"),
+			() => w.runs("p4.things.retire"),
 			(count) => count === 0,
 		);
 		assert.deepEqual(DEVICE_HOOKS, [`remote deleted ${box}`]);
@@ -318,7 +320,7 @@ describe("an implementing kind's one thing", () => {
 		);
 		// Another plugin's reload asks again with the same registration: failed, not reported a second time.
 		attempts.clear();
-		await w.reload(BOARD_PLUGIN, context);
+		await w.reload(BOARD_PATH, context);
 		await assert.rejects((await attempts.next()).seeded, /disk went offline/);
 		assert.equal(reports(reported, "disk went offline"), 1);
 		// The kind's plugin reloaded is another registration: its failure is reported too.
@@ -347,7 +349,7 @@ describe("an implementing kind's one thing", () => {
 		store = await w.host.get(ThingsStore, {}, context);
 		const one = await w.host.get(OneThing, { kind: Local.name }, context);
 		// Another plugin's reload asks for the one thing again: that attempt waits in the old hook.
-		const asked = w.reload(BOARD_PLUGIN, context);
+		const asked = w.reload(BOARD_PATH, context);
 		await started.promise;
 		// The kind's facet reloads (same declaration, new hooks) while the old attempt runs: once its hooks are in, the
 		// old attempt fails, and its retry uses the new registration.

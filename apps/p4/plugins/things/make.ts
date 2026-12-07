@@ -19,9 +19,9 @@
 // its plugin refuses it; another plugin's reload doesn't), the tree's rules (the parent and every workspace above it
 // there, a leaf holds no workspaces, `madeIn`, one nearest-stacking thing per workspace) and the workspace kind's
 // requirements (`requires.ts`). When a `making` throws or the commit is refused, every part whose `making` started has
-// its kind's `deleted` run as the lifecycle's `things.retire` job (started under the store's own context, so a
-// cancelled call still clears what it prepared); a part whose `making` never started clears nothing, and no `made`
-// runs.
+// its kind's `deleted` run as the lifecycle's `p4.things.retire` job (started under the store's own
+// context, so a cancelled call still clears what it prepared); a part whose `making` never started clears nothing, and
+// no `made` runs.
 
 import {
 	type Ctx,
@@ -44,7 +44,7 @@ import type { Reads } from "./caches.ts";
 import type { Checked, Permission } from "./checks.ts";
 import type { KindHook } from "./contract.server.ts";
 import type { Caller, Source } from "./contract.ts";
-import { pluginOf } from "./contract.ts";
+import { pluginOfName } from "./contract.ts";
 import type { Making, WorkspaceMakingAnswer, WorkspaceThing } from "./hooks.ts";
 import type { KindInfo } from "./kind.ts";
 import { type Makes, mayMake } from "./makes.ts";
@@ -247,9 +247,9 @@ function answerOf(target: MakeTarget, answer: WorkspaceMakingAnswer): Prepared {
 }
 
 /**
- * Runs `part`'s `making` with `args`, written down first (its `things.making` job) and only while its registration is
- * the one the make read (a changed one refuses the make before anything was prepared: no `deleted`). Answers what it
- * answered.
+ * Runs `part`'s `making` with `args`, written down first (its `p4.things.making` job) and only while
+ * its registration is the one the make read (a changed one refuses the make before anything was prepared: no
+ * `deleted`). Answers what it answered.
  */
 async function prepare(
 	store: MakeStore,
@@ -259,7 +259,8 @@ async function prepare(
 ): Promise<WorkspaceMakingAnswer> {
 	const making = part.hooks?.making;
 	if (making === undefined) return undefined;
-	// Both sorts share `things.making`; only an ordinary Thing (no `parent` argument) may acquire secrets before commit.
+	// Both sorts share `p4.things.making`; only an ordinary Thing (no `parent` argument) may acquire
+	// secrets before commit.
 	await store.pending.begin({ ...part.make, makes: args.parent === undefined ? "thing" : "workspace" }, ctx);
 	unchanged(store, part);
 	part.started = true;
@@ -304,7 +305,7 @@ async function prepareThings(
 			without,
 			view: NO_VIEW,
 			fixed,
-			plugin: pluginOf(registered),
+			plugin: pluginOfName(registered.value.name),
 		};
 		return { part, made, input };
 	});
@@ -406,9 +407,9 @@ function targetOf(store: MakeStore, request: MakeRequest): MakeTarget {
 	if (request.makes === "thing") {
 		const registered = store.kinds().get(request.kind);
 		if (registered === undefined) throw invalid("args", `things: no kind ${request.kind}`);
-		return { kind: "thing", info: registered.value, plugin: pluginOf(registered) };
+		return { kind: "thing", info: registered.value, plugin: pluginOfName(registered.value.name) };
 	}
 	const registered = store.workspaceKinds().get(request.kind);
 	if (registered === undefined) throw invalid("args", `things: no workspace kind ${request.kind}`);
-	return { kind: "workspace", info: registered.value, plugin: pluginOf(registered) };
+	return { kind: "workspace", info: registered.value, plugin: pluginOfName(registered.value.name) };
 }

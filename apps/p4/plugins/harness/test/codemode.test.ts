@@ -21,9 +21,9 @@ import type { Worker } from "node:worker_threads";
 import {
 	type Context,
 	BACKGROUND_CONTEXT as context,
-	defineThing,
 	invalid,
 	obj,
+	plugin,
 	str,
 	untilAborted,
 } from "@earendil-works/p4/v1";
@@ -69,6 +69,8 @@ import {
 	SETTINGS,
 } from "./world.ts";
 
+const testNames = plugin("test");
+
 let world: HarnessWorld | undefined;
 
 afterEach(async () => {
@@ -77,7 +79,7 @@ afterEach(async () => {
 });
 
 /** The test kind: shelves of books, in the namespace `shelf`. */
-const Shelf = defineThing("test.shelf", { version: 1, ticks: {}, input: obj({}) });
+const Shelf = testNames.thing("shelf", { version: 1, ticks: {}, input: obj({}) });
 
 /** The shelf kind's namespace. */
 const NAMESPACE = { name: "shelf", description: "Shelves of books." };
@@ -668,11 +670,7 @@ describe("the notes tools through code mode", () => {
 		].join("\n");
 
 	it("adds Eggs and Coffee as the agent; Write taken back between them refuses Coffee and keeps Eggs", async () => {
-		const n = await kindServer(
-			{ name: "@earendil-works/p4-notes", root: ROOT, server: notesServer },
-			NotesKind,
-			context,
-		);
+		const n = await kindServer({ name: "p4.notes", root: ROOT, server: notesServer }, NotesKind, context);
 		try {
 			const s1 = await n.workspace(ids.session("s1"));
 			const groceries = await n.thingIn(s1, "Groceries");

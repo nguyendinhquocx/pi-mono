@@ -1,20 +1,19 @@
-// The session defaults on the server (`sessions.defaults`, target §20): each defaults thing's values, one row per thing
-// in a table of its own (`DefaultsStore`), written by its `making` before the commit that makes it, set with Edit, and
-// gone with the thing; the things its values name (a location's machine, a model's provider) are indexed columns, so a
-// move's report counts the defaults naming a thing without reading every row (`references.ts`). `nearestDefaults`
-// reads the nearest one at or above a workspace, as the server: the session workspace kind's `making` where a session
-// is made (`session.ts`), the coding plugin's project kind for what a project's own Defaults leave out.
+// The session defaults on the server (`p4.sessions.defaults`, target §20): each defaults thing's
+// values, one row per thing in a table of its own (`DefaultsStore`), written by its `making` before the commit that
+// makes it, set with Edit, and gone with the thing; the things its values name (a location's machine, a model's
+// provider) are indexed columns, so a move's report counts the defaults naming a thing without reading every row
+// (`references.ts`). `nearestDefaults` reads the nearest one at or above a workspace, as the server: the session
+// workspace kind's `making` where a session is made (`session.ts`), the coding plugin's project kind for what a
+// project's own Defaults leave out.
 
 import {
 	arr,
 	type Ctx,
-	defineTable,
 	eq,
 	type FacetHost,
 	idOf,
 	inArray,
 	json,
-	local,
 	type MachineId,
 	method,
 	obj,
@@ -30,13 +29,14 @@ import {
 } from "@earendil-works/p4/v1";
 import { thingServer } from "@earendil-works/p4/v1/server";
 import { SessionDefaults, SessionDefaultsId, SessionDefaultsKind } from "./contract.ts";
+import { sessionsPlugin } from "./plugin.ts";
 import { machineOf, providerOf } from "./tables.ts";
 
 /**
  * Each defaults thing's values, and the things they name (`machine`, `provider`: `NO_MACHINE`, `NO_PROVIDER` for none;
  * indexes `by_machine`, `by_provider`).
  */
-const Rows = defineTable("sessions.defaults", {
+const Rows = sessionsPlugin.table("defaults", {
 	version: 1,
 	columns: {
 		sessionDefaults: SessionDefaultsId,
@@ -59,7 +59,7 @@ export const DefaultsNames = obj({
 export type DefaultsNames = Static<typeof DefaultsNames>;
 
 /** The defaults things' values: one by thing, and the writes. Server code of this plugin only: it checks no caller. */
-export const DefaultsStore = local("sessions.defaults-store", {
+export const DefaultsStore = sessionsPlugin.local("defaults-store", {
 	version: 1,
 	params: {},
 	members: {

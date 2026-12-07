@@ -73,6 +73,7 @@ import type { Kinds } from "./lookup.ts";
 import { type MakeCatalog, type MakeRows, sameCatalog, sameMakeRows } from "./makes.ts";
 import type { Mark } from "./marks.ts";
 import { type AgentsSource, agentsPage, type PickCursor, type Picked, type PickerSource } from "./picker.ts";
+import { thingsPlugin } from "./plugin.ts";
 import { type PathAsker, PresencePaths } from "./presence-paths.ts";
 import {
 	ABOVE_THE_ROOT,
@@ -96,6 +97,22 @@ import { whoMayHead } from "./who-may-lines.ts";
 import { type AskedSource, type RowKey, RowsSource, type Shows, sorted, ValueSource } from "./world-rows.ts";
 import type { Ref, ViewerState } from "./world-view.ts";
 import { type ViewHold, Views } from "./world-views.ts";
+
+/** The views the World builds itself, named as the things plugin's (beside registered Selections, in one map). */
+const CHILDREN_VIEW = thingsPlugin.id("children");
+const DESCENDANTS_VIEW = thingsPlugin.id("descendants");
+
+/** The telemetry names this module counts under, the things plugin's (target §2, "Names"). */
+const WORLD_ATTACHES = thingsPlugin.id("world-attaches");
+const WORLD_ARCHIVED = thingsPlugin.id("world-archived");
+const PICKER_READS = thingsPlugin.id("picker-reads");
+const WORLD_APPLY = thingsPlugin.id("world-apply");
+const WORLD_LISTS = thingsPlugin.id("world-lists");
+const WORLD_PATCHES = thingsPlugin.id("world-patches");
+const WORLD_RENAMES = thingsPlugin.id("world-renames");
+const WORLD_ASKS = thingsPlugin.id("world-asks");
+const WORLD_GROUP_ASKS = thingsPlugin.id("world-group-asks");
+const WORLD_COMPUTES = thingsPlugin.id("world-computes");
 
 /** What a workspace gives a caller: each thing with an answer, by thing id. */
 export type Answers = Readonly<Record<string, Answer>>;
@@ -367,7 +384,7 @@ export class World {
 		addTo(this.#viewsAt, workspace, view);
 		if (asker.kind === "person") addTo(this.#viewsOf, asker.person, view);
 		view.last = this.#answers(view);
-		this.#context.telemetry.metrics?.counter("things.world.attaches").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_ATTACHES).add(1);
 		return { value: view.last, detach: () => this.#detach(view) };
 	}
 
@@ -425,7 +442,7 @@ export class World {
 	async attachChildren(source: ChildrenSource, observer: OrderedValueObserver<Ref>): Promise<ViewHold | undefined> {
 		if (!this.open) return undefined;
 		const frame = { viewer: source.viewer, under: this.#resolved(source.workspace) };
-		return this.views.attachBuilt("things.children", CHILDREN, frame, observer, this.#context);
+		return this.views.attachBuilt(CHILDREN_VIEW, CHILDREN, frame, observer, this.#context);
 	}
 
 	/**
@@ -441,14 +458,15 @@ export class World {
 		const { workspace, person, kinds } = source;
 		const frame = { viewer: { kind: "person", person } as const, under: workspace };
 		const shape: ViewShape = { rows: { kind: "kinds", kinds: [...kinds] }, depth: "below", sort: [] };
-		// Its name keys the view with its kinds (no kind's name holds a "/").
-		return this.views.attachBuilt(`things.descendants/${kinds.join("/")}`, shape, frame, observer, this.#context);
+		// Its name keys the view with its kinds, after a `:` and joined by `,`, which no name holds: no registered
+		// Selection (a `<plugin>.<short>`) and no other kind set shares it.
+		return this.views.attachBuilt(`${DESCENDANTS_VIEW}:${kinds.join(",")}`, shape, frame, observer, this.#context);
 	}
 
 	/**
-	 * Attaches `observer` to whether `workspace` (`""`: Pi) is on a path to where `asker` is present (`Workspace`'s inert
-	 * admission, `presence-paths.ts`): answers it now, and tells each change in the commit that made it; `undefined`
-	 * once closed.
+	 * Attaches `observer` to whether `workspace` (`""`: Pi) is on a path to where `asker` is present (`Workspace`'s
+	 * inert admission, `presence-paths.ts`): answers it now, and tells each change in the commit that made it;
+	 * `undefined` once closed.
 	 */
 	async attachOnPath(
 		workspace: WorkspaceId,
@@ -526,7 +544,7 @@ export class World {
 	/** Reads archived list `list` again and tells its rows whole, unless it was let go of meanwhile. */
 	async #reread(list: ArchivedList): Promise<void> {
 		if (!list.attached) return;
-		this.#context.telemetry.metrics?.counter("things.world.archived").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_ARCHIVED).add(1);
 		try {
 			const rows = sorted(await this.#readArchived(list.source, () => this.#started(list)), ArchivedRowOrder);
 			// A call of an attachment Chord let go of meanwhile counts nothing (Chord §11).
@@ -545,20 +563,20 @@ export class World {
 
 	/**
 	 * What the computed lists read (`list-rows.ts`): the access rules with the memos, the caches, the kinds now, and
-	 * the count of a picker's reads (`things.picker.reads`).
+	 * the count of a picker's reads (`PICKER_READS`).
 	 */
 	listReads(): ListReads {
 		return { rules: this.rules, c: this.c, kinds: this.#kinds, pickerRead: this.#pickerRead };
 	}
 
-	/** Counts one person, group or session line a picker read (`things.picker.reads`). */
+	/** Counts one person, group or session line a picker read (`PICKER_READS`). */
 	readonly #pickerRead = (): void => {
-		this.#context.telemetry.metrics?.counter("things.picker.reads").add(1);
+		this.#context.telemetry.metrics?.counter(PICKER_READS).add(1);
 	};
 
 	/**
 	 * A page of the agents a picker offers (`agentsPage`, read now, not live) from `after`; `undefined` once closed.
-	 * Each session line read counted (`things.picker.reads`).
+	 * Each session line read counted (`PICKER_READS`).
 	 */
 	agents(source: AgentsSource, after: PickCursor | undefined, count: number): Picked | undefined {
 		if (!this.open) return undefined;
@@ -592,7 +610,7 @@ export class World {
 		this.#groupAccess(view, this.rules.who(caller));
 		this.#groupViews.add(view);
 		this.#indexGroupView(view);
-		this.#context.telemetry.metrics?.counter("things.world.attaches").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_ATTACHES).add(1);
 		return { value: view.last, detach: () => this.#detachGroup(view) };
 	}
 
@@ -647,7 +665,7 @@ export class World {
 	 * Follows adopted commit `commit` (the store's `self.subscribeCommit`: once per commit, with every cache it
 	 * changed, inside the commit's publication, before its transaction resolves): drops the memos its rows invalidate,
 	 * asks the `Gives` and group views they reach (each told only a changed value) and settles the views, so
-	 * every frame it causes is the commit's. Timed as the World's own work (`things.world.apply`).
+	 * every frame it causes is the commit's. Timed as the World's own work (`WORLD_APPLY`).
 	 */
 	apply(commit: CommitChanges): void {
 		if (this.#closed) return;
@@ -716,7 +734,7 @@ export class World {
 			commit.changes(c.forms).some(({ after }) => after?.ticks !== undefined && kinds.info(after.kind) === undefined)
 		)
 			this.kindsChanged();
-		this.#context.telemetry.metrics?.histogram("things.world.apply").record(performance.now() - started);
+		this.#context.telemetry.metrics?.histogram(WORLD_APPLY).record(performance.now() - started);
 	}
 
 	/** `apply`'s part for the paths to presence and the archived folds (`list-watches.ts`). */
@@ -834,16 +852,16 @@ export class World {
 		for (const [list, keys] of patches) this.#patchList(list, keys);
 	}
 
-	/** Asks `list` again (counted: `things.world.lists`), filing the parties it shows anew. */
+	/** Asks `list` again (counted: `WORLD_LISTS`), filing the parties it shows anew. */
 	#askList(list: AskedSource): void {
-		this.#context.telemetry.metrics?.counter("things.world.lists").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_LISTS).add(1);
 		list.ask(this.#context);
 		this.#show(list);
 	}
 
-	/** Patches `keys` in `list` (counted: `things.world.patches`), filing anew only whether it shows each of them. */
+	/** Patches `keys` in `list` (counted: `WORLD_PATCHES`), filing anew only whether it shows each of them. */
 	#patchList(list: AskedSource, keys: ReadonlySet<RowKey>): void {
-		this.#context.telemetry.metrics?.counter("things.world.patches").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_PATCHES).add(1);
 		list.patch(keys, this.#context);
 		// Its holder may have let go of it while told (`detach` inside the observer's call, which forgot what it
 		// showed): nothing to file then.
@@ -934,7 +952,7 @@ export class World {
 		this.#lists.add(source);
 		addTo(this.#listsAt, workspace, source);
 		if (asker.kind === "person") addTo(this.#listsOf, asker.person, source);
-		this.#context.telemetry.metrics?.counter("things.world.attaches").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_ATTACHES).add(1);
 		return source;
 	}
 
@@ -1064,14 +1082,14 @@ export class World {
 			after[thing] = { ...answer, name };
 		}
 		if (after === undefined) return;
-		this.#context.telemetry.metrics?.counter("things.world.renames").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_RENAMES).add(1);
 		this.#tell(view, after);
 	}
 
 	/** Asks `view` again: tells its observer the answers when they changed. */
 	#ask(view: View): void {
 		if (!this.#views.has(view)) return;
-		this.#context.telemetry.metrics?.counter("things.world.asks").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_ASKS).add(1);
 		const after = this.#answers(view);
 		if (after !== view.last) this.#tell(view, after);
 	}
@@ -1146,7 +1164,7 @@ export class World {
 	 */
 	#askGroup(view: GroupView, anew: boolean): void {
 		if (!this.#groupViews.has(view)) return;
-		this.#context.telemetry.metrics?.counter("things.world.group_asks").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_GROUP_ASKS).add(1);
 		const before = view.last;
 		this.#unindexGroupView(view);
 		const who = this.rules.who(view.caller);
@@ -1250,8 +1268,8 @@ export class World {
 	}
 
 	/**
-	 * What workspace `workspace` ends up with: from its memo, else computed from its parent's and its entries, memoized where
-	 * it is asked again (`#keeps`).
+	 * What workspace `workspace` ends up with: from its memo, else computed from its parent's and its entries, memoized
+	 * where it is asked again (`#keeps`).
 	 */
 	#accessOf(workspace: WorkspaceId): WorkspaceAccess {
 		const memo = this.#memos.get(workspace);
@@ -1268,7 +1286,7 @@ export class World {
 		);
 		// A workspace that does not exist, or whose line above is cut (a removal under way), gives nothing.
 		if (computed === undefined) return GONE;
-		this.#context.telemetry.metrics?.counter("things.world.computes").add(1);
+		this.#context.telemetry.metrics?.counter(WORLD_COMPUTES).add(1);
 		if (this.#keeps(workspace)) {
 			this.#memos.set(workspace, computed);
 			addTo(this.#memoKids, computed.parent, workspace);

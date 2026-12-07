@@ -11,6 +11,7 @@ import {
 	BACKGROUND_CONTEXT as context,
 	DescendantsList,
 	type P4Principal,
+	Plain,
 	type Reference,
 	until,
 	type WorkspaceId,
@@ -24,7 +25,7 @@ import { refused } from "./kind-server.ts";
 import { TestLeaf } from "./kinds.ts";
 import { type World, world, worldWithEngine } from "./world.ts";
 
-const BY: Source = { kind: "plugin", plugin: ids.plugin("test") };
+const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 let w: World;
 let store: Reference<typeof ThingsStore>;
@@ -38,7 +39,7 @@ beforeEach(async () => {
 
 afterEach(() => w.close(context));
 
-const workspace = (parent: WorkspaceId, name: string, kind = "things.plain") =>
+const workspace = (parent: WorkspaceId, name: string, kind = "p4.things.plain") =>
 	store.makeWorkspace({ kind: ids.kind(kind), workspace: parent, name, input: {}, by: BY }, context);
 
 /** A person put into `where` (when given): their principal and party. */
@@ -109,6 +110,21 @@ describe("the descendants list", () => {
 		});
 	});
 
+	// Opus M1 and Astra must 1, round 1: kind names hold `/` (a scoped package's), so the list joins them with `,`.
+	it("lists the workspaces of a scoped package's kind, alone and beside another kind (names joined by `,`)", async () => {
+		const team = await workspace(pi, "Team");
+		const ann = await person("Ann", team);
+		await workspace(team, "Scoped");
+		await workspace(team, "Leaf", TestLeaf.name);
+		await holding(ann.principal, { workspace: team, kinds: Plain.name }, async (held) => {
+			assert.deepEqual(names(held.rows()), ["Scoped"], "a scoped kind's workspace is listed");
+		});
+		const both = [Plain.name, TestLeaf.name].sort().join(",");
+		await holding(ann.principal, { workspace: team, kinds: both }, async (held) => {
+			assert.deepEqual(names(held.rows()).sort(), ["Leaf", "Scoped"]);
+		});
+	});
+
 	it("is whole: every row in its first value, nothing after", async () => {
 		const team = await workspace(pi, "Team");
 		const ann = await person("Ann", team);
@@ -129,7 +145,7 @@ describe("the descendants list", () => {
 			const observer = { advance() {}, end() {}, fail() {} };
 			const leaves = { workspace: root, person: ann, kinds: [TestLeaf.name] };
 			const holds = [];
-			for (const source of [leaves, leaves, { ...leaves, kinds: [ids.kind("things.plain")] }]) {
+			for (const source of [leaves, leaves, { ...leaves, kinds: [ids.kind("p4.things.plain")] }]) {
 				holds.push((await engine.attachDescendants(source, observer))!);
 			}
 			const [first, equal, plain] = holds.map(({ view }) => view);
