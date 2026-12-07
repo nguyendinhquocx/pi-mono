@@ -7,6 +7,7 @@ import * as crypto from "node:crypto";
 import * as fs from "node:fs";
 import * as os from "node:os";
 import * as path from "node:path";
+import { performance } from "node:perf_hooks";
 import type { AgentMessage, ThinkingLevel } from "@earendil-works/pi-agent-core";
 import type { AuthEvent, AuthPrompt } from "@earendil-works/pi-ai";
 import {
@@ -4978,9 +4979,15 @@ export class InteractiveMode {
 	}
 
 	private async handleOpenExternalEditor(): Promise<void> {
-		const plan = resolvePromptEditorPlan({ settingsEditor: this.settingsManager.getSettings().externalEditor });
+		// Acceptance 12: measure the synchronous portion of the handler (detect + file
+		// generation + spawn) — the await boundary below is where the main thread is freed.
+		const syncStart = performance.now();
+		const plan = resolvePromptEditorPlan({
+			settingsEditor: this.settingsManager.getSettings().externalEditor,
+			appName: APP_NAME,
+		});
 		if (plan.kind === "builtinScratchpad") {
-			await this.openPromptScratchpad(plan);
+			await this.openPromptScratchpad(plan, syncStart);
 			return;
 		}
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
@@ -4993,6 +5000,9 @@ export class InteractiveMode {
 			});
 			if (result.status === "complete") {
 				this.editor.setText(result.content);
+				// Editor mutation via the command fallback invalidates in-flight scratchpad
+				// snapshots just like any other mutation (spec section 3).
+				this.bumpPromptEditorGeneration();
 			} else {
 				this.showStatus(result.message);
 			}
@@ -5007,7 +5017,10 @@ export class InteractiveMode {
 	 * transaction is tracked on the instance so a second Ctrl+G is refused instead of
 	 * silently stacking windows that would fight over the same editor snapshot.
 	 */
-	private async openPromptScratchpad(plan: Extract<PromptEditorPlan, { kind: "builtinScratchpad" }>): Promise<void> {
+	private async openPromptScratchpad(
+		plan: Extract<PromptEditorPlan, { kind: "builtinScratchpad" }>,
+		syncStart: number,
+	): Promise<void> {
 		if (this.pendingScratchpad !== undefined) {
 			this.showStatus("Prompt scratchpad is already open for this session.");
 			return;
@@ -5018,15 +5031,22 @@ export class InteractiveMode {
 			customEditorActive: this.editor !== this.defaultEditor,
 		};
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
+		const resultPromise = editInPromptScratchpad({
+			promptContent: content,
+			microPath: plan.microPath,
+			weztermPath: plan.weztermPath,
+			sessionId: snapshot.sessionId,
+		});
+		// Everything before the wrapper promise suspends is main-thread work; the
+		// 50ms budget (spec 5b.7) is enforced by this reading, not assumed.
+		const syncMs = performance.now() - syncStart;
 		const run = (async () => {
 			try {
-				const result = await editInPromptScratchpad({
-					promptContent: content,
-					microPath: plan.microPath,
-					weztermPath: plan.weztermPath,
-					sessionId: snapshot.sessionId,
-				});
+				const result = await resultPromise;
 				this.consumePromptScratchpadResult(result, snapshot);
+				if (syncMs > 50) {
+					this.showStatus(`Prompt scratchpad opened in ${Math.round(syncMs)}ms (sync budget exceeded: 50ms).`);
+				}
 			} catch (error) {
 				const message = error instanceof Error ? error.message : String(error);
 				this.showStatus(`Prompt scratchpad failed: ${message}`);

@@ -17,20 +17,21 @@ import { describe, expect, it } from "vitest";
 import {
 	buildLauncherScript,
 	buildWrapperScript,
+	cleanupStaleTxnLocks,
 	createTxnLockExclusive,
 	editInPromptScratchpad,
 	formatTxnLockIni,
 	generateTxnId,
 	getPromptScratchpadStateDir,
+	type PromptEditorPlanDeps,
 	type PromptScratchpadResult,
 	parseTxnLockIni,
 	planScratchpadApply,
-	psSingleQuote,
 	resolveMicroPath,
 	resolvePromptEditorPlan,
 	resolveWeztermGuiPath,
 	type ScratchpadSnapshot,
-	winQuoteArg,
+	wrapperSpawnArgs,
 } from "../src/modes/interactive/prompt-scratchpad.ts";
 
 function existsMock(files: Record<string, boolean>): (path: string) => boolean {
@@ -158,6 +159,7 @@ describe("resolvePromptEditorPlan", () => {
 	it("uses the builtin scratchpad when micro and wezterm-gui are present on win32", () => {
 		const micro = "C:\\bin\\micro.exe";
 		const plan = resolvePromptEditorPlan({
+			appName: "li",
 			deps: {
 				platform: "win32",
 				env: {},
@@ -178,7 +180,7 @@ describe("resolvePromptEditorPlan", () => {
 		const plan = resolvePromptEditorPlan({
 			deps: { platform: "win32", env: {}, exists: (p) => p === micro, pathEntries: ["C:\\bin"], pathExt: ".EXE" },
 		});
-		expect(plan).toEqual({ kind: "command", command: micro, commandArgs: [] });
+		expect(plan).toEqual({ kind: "command", command: micro, commandArgs: [micro] });
 	});
 
 	it("never uses the builtin outside win32", () => {
@@ -197,6 +199,108 @@ describe("resolvePromptEditorPlan", () => {
 	it("defaults to notepad on win32", () => {
 		const plan = resolvePromptEditorPlan({ deps: { platform: "win32", env: {}, exists: () => false } });
 		expect(plan).toEqual({ kind: "command", command: "notepad" });
+	});
+	it("gates the builtin scratchpad to APP_NAME === li", () => {
+		const deps: PromptEditorPlanDeps = {
+			platform: "win32",
+			env: {},
+			exists: () => true,
+			pathEntries: ["C:\\bin"],
+			pathExt: ".EXE",
+		};
+		const plan = resolvePromptEditorPlan({ appName: "pi", deps });
+		// Non-Li apps get the resolved micro command fallback, never the builtin.
+		expect(plan.kind).toBe("command");
+		const liPlan = resolvePromptEditorPlan({ appName: "li", deps });
+		expect(liPlan.kind).toBe("builtinScratchpad");
+		const noNamePlan = resolvePromptEditorPlan({ deps });
+		expect(noNamePlan.kind).toBe("command");
+	});
+});
+
+describe("stale lock sweep", () => {
+	function writeLock(
+		dir: string,
+		name: string,
+		fields: { liPid: number; wrapperPid: number; state: string; createdAt?: string; tempDir?: string },
+	): string {
+		const path = join(dir, name);
+		const lines = [
+			"[txn]",
+			"id=abc",
+			"class=quoc-li-prompt-abc",
+			`tempDir=${fields.tempDir ?? ""}`,
+			`createdAt=${fields.createdAt ?? new Date().toISOString()}`,
+			"sessionId=s",
+			`state=${fields.state}`,
+			"[li]",
+			`pid=${fields.liPid}`,
+			"startTime=1",
+			"[wrapper]",
+			`pid=${fields.wrapperPid}`,
+			"startTime=1",
+		];
+		writeFileSync(path, `${lines.join("\n")}\n`, "utf-8");
+		return path;
+	}
+
+	it("cleans temp and lock only when both owners are dead", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-sweep-"));
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-sweep-temp-"));
+		try {
+			const lock = writeLock(dir, "txn-a.lock", { liPid: 111, wrapperPid: 222, state: "active", tempDir });
+			cleanupStaleTxnLocks(dir, { probe: (pid) => pid !== 111 && pid !== 222 });
+			expect(existsSync(lock)).toBe(false);
+			expect(existsSync(tempDir)).toBe(false);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("keeps a transaction whose wrapper is still alive", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-sweep-"));
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-sweep-temp-"));
+		try {
+			const lock = writeLock(dir, "txn-b.lock", { liPid: 111, wrapperPid: 222, state: "active", tempDir });
+			cleanupStaleTxnLocks(dir, { probe: (pid) => pid === 222 });
+			expect(existsSync(lock)).toBe(true);
+			expect(existsSync(tempDir)).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("quarantines a stale spawning lock by rename without killing anything", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-sweep-"));
+		const tempDir = mkdtempSync(join(tmpdir(), "pi-sweep-temp-"));
+		try {
+			const staleCreated = new Date(Date.now() - 60_000).toISOString();
+			const lock = writeLock(dir, "txn-c.lock", {
+				liPid: 111,
+				wrapperPid: 0,
+				state: "spawning",
+				createdAt: staleCreated,
+				tempDir,
+			});
+			cleanupStaleTxnLocks(dir, { probe: (pid) => pid === 111 });
+			expect(existsSync(lock)).toBe(false);
+			expect(existsSync(join(dir, ".quarantine-c"))).toBe(true);
+			// Quarantine never deletes the temp dir (spec: quarantine only).
+			expect(existsSync(tempDir)).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+
+	it("never touches a transaction with an unknown (EPERM) identity", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-sweep-"));
+		try {
+			const lock = writeLock(dir, "txn-d.lock", { liPid: 111, wrapperPid: 222, state: "active" });
+			cleanupStaleTxnLocks(dir, { probe: () => undefined });
+			expect(existsSync(lock)).toBe(true);
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
 	});
 });
 
@@ -246,29 +350,13 @@ describe("transaction ids and locks", () => {
 	});
 });
 
-describe("quoting helpers", () => {
-	it("single-quote escapes embedded quotes for PowerShell", () => {
-		expect(psSingleQuote("it's")).toBe("it''s");
-		expect(psSingleQuote("plain")).toBe("plain");
-	});
-
-	it("quotes args with spaces, ampersands, and unicode; leaves plain tokens bare", () => {
-		expect(winQuoteArg("plain")).toBe("plain");
-		expect(winQuoteArg("a b&c")).toBe('"a b&c"');
-		expect(winQuoteArg('say "hi"')).toBe('"say \\"hi\\""');
-		expect(winQuoteArg("")).toBe('""');
-		expect(winQuoteArg("tiếng Việt có dấu")).toBe('"tiếng Việt có dấu"');
-	});
-});
-
 describe("launcher script", () => {
-	it("forces absolute image paste and writes an atomic exit marker", () => {
-		const script = buildLauncherScript({
-			microPath: "C:\\bin\\micro.exe",
-			promptPath: "C:\\t\\prompt.md",
-			markerPath: "C:\\t\\m.txt",
-		});
+	it("forces absolute image paste, writes an atomic exit marker, and stays path-free (argv-carried)", () => {
+		const script = buildLauncherScript();
 		expect(script).toContain("QUOC_MICRO_ABS_IMAGES = '1'");
+		// Machine paths must never be embedded in the script body: PowerShell 5.1 reads
+		// BOM-less files as ANSI, while -File argv travels through CreateProcess Unicode.
+		expect(script).not.toContain(":\\");
 		expect(script).toContain("normal-exit");
 		expect(script).toContain("exit=$exitCode");
 		// Atomic marker write: unique temp, then rename onto the final name.
@@ -291,15 +379,53 @@ describe("wrapper script", () => {
 	};
 
 	it("uses the per-transaction class and names files after the txn", () => {
-		const script = buildWrapperScript(wrapperOptions);
+		const script = buildWrapperScript();
 		expect(script).toContain("quoc-li-prompt-");
 		expect(script).toContain('txn-" + $Txn + ".lock');
 		expect(script).toContain('submit-" + $Txn + ".md');
 		expect(script).toContain('micro-exit-" + $Txn + ".txt');
+		// Machine paths travel via -File argv, not embedded param defaults.
+		expect(script).not.toContain("C:\\state");
+	});
+
+	it("carries machine values through wrapperSpawnArgs argv", () => {
+		const args = wrapperSpawnArgs({ ...wrapperOptions, wrapperPath: "C:\\temp\\pi-editor-1\\wrapper.ps1" });
+		expect(args).toContain("-StateDir");
+		expect(args[args.indexOf("-StateDir") + 1]).toBe("C:\\state");
+		expect(args[args.indexOf("-Txn") + 1]).toBe("t".repeat(32));
+		expect(args[args.indexOf("-LiPid") + 1]).toBe("4242");
+		expect(args[0]).toBe("-File");
+	});
+
+	it("finds the window by class (FindWindowW class-first, never by title)", () => {
+		const script = buildWrapperScript();
+		expect(script).toContain("FindWindowW($targetClass, $null)");
+		expect(script).not.toContain("FindWindowW($null");
+	});
+
+	it("never kills the GUI when its identity is unreadable", () => {
+		const script = buildWrapperScript();
+		const fnStart = script.indexOf("function Test-GuiIdentity {");
+		const bodyEnd = script.indexOf("}\n}", fnStart);
+		const body = script.slice(fnStart, bodyEnd === -1 ? undefined : bodyEnd + 1);
+		expect(body).toContain("$null -eq $guiStartTime) { return $false }");
+	});
+
+	it("keeps the window size when cascade-placing a first open", () => {
+		const script = buildWrapperScript();
+		expect(script).not.toContain("MoveWindow($hwnd, (80 + $offset), (60 + $offset), 0, 0");
+		expect(script).toContain("Find-CascadeOffsetFor");
+		expect(script).toContain("Clamp-Rect");
+	});
+
+	it("maps only non-zero exit markers to best-effort and re-reads the marker on close", () => {
+		const script = buildWrapperScript();
+		expect(script).toContain("^exit=[1-9]");
+		expect(script).toContain("$lateMarker = Read-MarkerOutcome");
 	});
 
 	it("handshakes with atomic-rename fencing and aborts when the claim fails", () => {
-		const script = buildWrapperScript(wrapperOptions);
+		const script = buildWrapperScript();
 		const claimIdx = script.indexOf('.active-" + $PID');
 		const claimMove = script.indexOf("[System.IO.File]::Move($lockPath, $claimPath)");
 		expect(claimIdx).toBeGreaterThan(-1);
@@ -313,7 +439,7 @@ describe("wrapper script", () => {
 	});
 
 	it("resolves outcomes by marker first, never by window visibility", () => {
-		const script = buildWrapperScript(wrapperOptions);
+		const script = buildWrapperScript();
 		const markerIdx = script.indexOf("Read-MarkerOutcome");
 		const windowIdx = script.indexOf("Get-ClassWindow $class");
 		expect(markerIdx).toBeGreaterThan(-1);
@@ -324,14 +450,14 @@ describe("wrapper script", () => {
 	});
 
 	it("verifies GUI identity before tree-killing", () => {
-		const script = buildWrapperScript(wrapperOptions);
+		const script = buildWrapperScript();
 		expect(script).toContain("Test-GuiIdentity");
 		expect(script).toContain("$probe.StartTime -eq $guiStartTime");
 		expect(script).toContain('"/T", "/F", "/PID"');
 	});
 
 	it("publishes before cleanup and never publishes a launch failure", () => {
-		const script = buildWrapperScript(wrapperOptions);
+		const script = buildWrapperScript();
 		const launchFailureIdx = script.indexOf('if ($outcome -eq "LAUNCH_FAILURE") {');
 		const publishIdx = script.indexOf("$stream.Flush($true)");
 		const tempCleanupIdx = script.indexOf("Remove-Item -LiteralPath $TempDir -Recurse -Force");
@@ -343,7 +469,7 @@ describe("wrapper script", () => {
 	});
 
 	it("maps outcomes to the documented exit codes", () => {
-		const script = buildWrapperScript(wrapperOptions);
+		const script = buildWrapperScript();
 		expect(script).toContain('"SUBMITTED" { exit 0 }');
 		expect(script).toContain('"SUBMITTED_BEST_EFFORT" { exit 3 }');
 		expect(script).toContain('"BEST_EFFORT_CLOSE" { exit 2 }');
@@ -352,7 +478,7 @@ describe("wrapper script", () => {
 	});
 
 	it("writes per-session geometry and restores it on first sight", () => {
-		const script = buildWrapperScript(wrapperOptions);
+		const script = buildWrapperScript();
 		expect(script).toContain('"geometry-" + $sessionId + ".ini"');
 		expect(script).toContain("Restore-Geometry $hwnd");
 		expect(script).toContain("updatedAt=$stamp");
@@ -512,12 +638,12 @@ describe("editInPromptScratchpad fault injection", () => {
 	): (command: string, args: string[]) => ChildProcess {
 		return (_command: string, args: string[]): ChildProcess => {
 			const child = new EventEmitter() as ChildProcess;
+			// Params travel via argv since the argv-encoding fix (Unicode-safe layers).
 			const wrapperPath = args[args.indexOf("-File") + 1];
+			const stateDir = args[args.indexOf("-StateDir") + 1];
+			const txn = args[args.indexOf("-Txn") + 1];
+			const tempDir = join(wrapperPath, "..");
 			queueMicrotask(() => {
-				const script = readFileSync(wrapperPath, "utf-8");
-				const stateDir = /'([^']*)'/.exec(script.slice(script.indexOf("$StateDir")))?.[1] ?? "";
-				const txn = /'([0-9a-f]{32})'/.exec(script)?.[1] ?? "";
-				const tempDir = join(wrapperPath, "..");
 				prepare?.(stateDir, txn, tempDir);
 				if (exitCode === null) {
 					child.emit("error", new Error("spawn powershell.exe ENOENT"));

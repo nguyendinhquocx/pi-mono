@@ -2,12 +2,14 @@ import { type ChildProcess, spawn } from "node:child_process";
 import { randomBytes } from "node:crypto";
 import {
 	closeSync,
-	existsSync,
 	mkdirSync,
 	mkdtempSync,
 	openSync,
+	readdirSync,
 	readFileSync,
+	renameSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 	writeSync,
 } from "node:fs";
@@ -81,6 +83,30 @@ const WRAPPER_EXIT_LAUNCH_FAILURE = 4;
 const WRAPPER_EXIT_PUBLISH_FAIL = 6;
 const WRAPPER_EXIT_RECOVERY = 7;
 
+/**
+ * Production existence check: a regular file only. Directories sharing the
+ * candidate name (micro.exe as a folder) must not resolve as executables.
+ */
+function isRegularFile(path: string): boolean {
+	try {
+		return statSync(path).isFile();
+	} catch {
+		return false;
+	}
+}
+
+/** Probe a PID on Windows: true alive, false gone, undefined when access is denied. */
+export function probeProcessAlive(pid: number): boolean | undefined {
+	try {
+		process.kill(pid, 0);
+		return true;
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException | undefined)?.code;
+		if (code === "ESRCH") return false;
+		return undefined; // EPERM and friends: identity UNKNOWN, never act on it.
+	}
+}
+
 /** Generate a 128-bit transaction id: 32 lowercase hex chars, safe for WNDCLASS/FindWindow. */
 export function generateTxnId(): string {
 	return randomBytes(16).toString("hex");
@@ -99,7 +125,7 @@ export function getPromptScratchpadStateDir(env: NodeJS.ProcessEnv = process.env
  * entries are skipped; filename matching is case-insensitive. Returns the concrete full path.
  */
 export function resolveMicroPath(deps: PromptEditorPlanDeps = {}): string | undefined {
-	const exists = deps.exists ?? existsSync;
+	const exists = deps.exists ?? isRegularFile;
 	const env = deps.env ?? process.env;
 	const pathEntries = deps.pathEntries ?? (env.PATH ?? "").split(";");
 	const pathExtRaw = deps.pathExt ?? env.PATHEXT ?? DEFAULT_PATH_EXT;
@@ -128,7 +154,7 @@ export function resolveMicroPath(deps: PromptEditorPlanDeps = {}): string | unde
  * and its basename is wezterm-gui.exe; otherwise fall back to the standard install path.
  */
 export function resolveWeztermGuiPath(deps: PromptEditorPlanDeps = {}): string | undefined {
-	const exists = deps.exists ?? existsSync;
+	const exists = deps.exists ?? isRegularFile;
 	const env = deps.env ?? process.env;
 	const standardPath = "C:\\Program Files\\WezTerm\\wezterm-gui.exe";
 	const hint = env.WEZTERM_EXECUTABLE;
@@ -149,6 +175,8 @@ export function resolveWeztermGuiPath(deps: PromptEditorPlanDeps = {}): string |
  */
 export function resolvePromptEditorPlan(options: {
 	settingsEditor?: string;
+	/** App gate from spec section 2: the builtin scratchpad only runs for Li. */
+	appName?: string;
 	deps?: PromptEditorPlanDeps;
 }): PromptEditorPlan {
 	const deps = options.deps ?? {};
@@ -162,30 +190,19 @@ export function resolvePromptEditorPlan(options: {
 	if (environmentEditor) {
 		return { kind: "command", command: environmentEditor };
 	}
-	const microPath = resolveMicroPath(deps);
-	if (platform === "win32" && microPath !== undefined) {
-		const weztermPath = resolveWeztermGuiPath(deps);
-		if (weztermPath !== undefined) {
-			return { kind: "builtinScratchpad", microPath, weztermPath };
+	if (platform === "win32") {
+		const microPath = resolveMicroPath(deps);
+		if (microPath !== undefined) {
+			const weztermPath = resolveWeztermGuiPath(deps);
+			if (weztermPath !== undefined && options.appName === "li") {
+				return { kind: "builtinScratchpad", microPath, weztermPath };
+			}
+			// commandArgs[0] is the editor argv head; an empty array would make
+			// editInExternalEditor spawn(undefined) and crash the fallback path.
+			return { kind: "command", command: microPath, commandArgs: [microPath] };
 		}
-		return { kind: "command", command: microPath, commandArgs: [] };
 	}
 	return { kind: "command", command: platform === "win32" ? "notepad" : "nano" };
-}
-
-/** Escape a literal for a single-quoted PowerShell string ('' for '). */
-export function psSingleQuote(value: string): string {
-	return value.replace(/'/g, "''");
-}
-
-/**
- * Quote a token for a raw Windows CreateProcess command line (no cmd.exe involved):
- * double quotes with embedded-quote escaping. Windows paths cannot contain quotes, so the
- * escape path exists for argument text only.
- */
-export function winQuoteArg(value: string): string {
-	if (value !== "" && !/[\s"]/.test(value)) return value;
-	return `"${value.replace(/"/g, '\\"')}"`;
 }
 
 export interface TxnLockFields {
@@ -254,13 +271,18 @@ export function parseTxnLockIni(content: string): Map<string, string> {
 	return result;
 }
 
-/** Build the per-transaction micro launcher (filename is fixed for the gui-startup bypass). */
-export function buildLauncherScript(options: { microPath: string; promptPath: string; markerPath: string }): string {
+/**
+ * Build the per-transaction micro launcher (filename is fixed for the gui-startup
+ * bypass). The body is pure ASCII: machine paths enter as -File argv values, never
+ * as embedded literals, so Windows PowerShell 5.1 reading the BOM-less file as ANSI
+ * cannot corrupt a Unicode temp path.
+ */
+export function buildLauncherScript(): string {
 	return [
 		"param(",
-		`  [string]$MicroPath = '${psSingleQuote(options.microPath)}',`,
-		`  [string]$PromptPath = '${psSingleQuote(options.promptPath)}',`,
-		`  [string]$MarkerPath = '${psSingleQuote(options.markerPath)}'`,
+		"  [string]$MicroPath,",
+		"  [string]$PromptPath,",
+		"  [string]$MarkerPath",
 		")",
 		"$ErrorActionPreference = 'SilentlyContinue'",
 		"# Prompt scratchpad launcher: run micro on the prompt copy, then write the exit marker.",
@@ -317,7 +339,9 @@ Add-Type -Namespace QuocLiPrompt -Name Dpi -MemberDefinition @'
 $null = [QuocLiPrompt.Dpi]::SetProcessDpiAwareness(2)
 
 function Get-ClassWindow([string]$targetClass) {
-  $hwnd = [QuocLiPrompt.Native]::FindWindowW($null, $targetClass)
+  # FindWindowW(className, windowName): the class goes FIRST; passing it as the
+  # second argument would search window titles instead and never see our window.
+  $hwnd = [QuocLiPrompt.Native]::FindWindowW($targetClass, $null)
   if ($null -eq $hwnd -or $hwnd -eq [System.IntPtr]::Zero) { return [System.IntPtr]::Zero }
   return $hwnd
 }
@@ -442,7 +466,8 @@ try {
 function Test-GuiIdentity {
   try {
     $probe = [System.Diagnostics.Process]::GetProcessById($guiPid)
-    if ($null -eq $guiStartTime) { return $true }
+    # Creation time unreadable -> identity UNKNOWN -> never kill (spec section 1).
+    if ($null -eq $guiStartTime) { return $false }
     return $probe.StartTime -eq $guiStartTime
   } catch { return $false }
 }
@@ -471,14 +496,10 @@ function Test-RectSane($rect) {
   return ($cx -ge $bounds.L -and $cx -lt $bounds.R -and $cy -ge $bounds.T -and $cy -lt $bounds.B)
 }
 
-function Find-CascadeOffset {
-  # Placement cascade: any other live quoc-li-prompt-* window overlapping the default
-  # spot pushes us by +32px; overlap is accepted when the work area is exhausted.
+function Find-CascadeOffsetFor($rect) {
+  # Placement cascade: any other live quoc-li-prompt-* window overlapping $rect
+  # pushes it by +32px steps; overlap is accepted when the work area is exhausted.
   $offset = 0
-  $defaultX = 80
-  $defaultY = 60
-  $defaultW = 79 * 8
-  $defaultH = 40 * 16
   $locks = Get-ChildItem -LiteralPath $StateDir -Filter "txn-*.lock" -ErrorAction SilentlyContinue
   foreach ($lockFile in $locks) {
     $otherIni = Read-LockIni $lockFile.FullName
@@ -490,13 +511,36 @@ function Find-CascadeOffset {
     if (-not (Test-HwndAlive $otherHwnd)) { continue }
     $otherRect = Get-RectFor $otherHwnd
     if ($null -eq $otherRect) { continue }
-    $x = $defaultX + $offset
-    $y = $defaultY + $offset
-    $overlap = ($x -lt ($otherRect.X + $otherRect.W)) -and (($x + $defaultW) -gt $otherRect.X) -and
-      ($y -lt ($otherRect.Y + $otherRect.H)) -and (($y + $defaultH) -gt $otherRect.Y)
-    if ($overlap) { $offset += 32 }
+    $moved = $false
+    while ($true) {
+      $x = $rect.X + $offset
+      $y = $rect.Y + $offset
+      $overlap = ($x -lt ($otherRect.X + $otherRect.W)) -and (($x + $rect.W) -gt $otherRect.X) -and
+        ($y -lt ($otherRect.Y + $otherRect.H)) -and (($y + $rect.H) -gt $otherRect.Y)
+      if (-not $overlap) { break }
+      $offset += 32
+      $moved = $true
+    }
   }
   return $offset
+}
+
+function Find-CascadeOffset {
+  $bounds = Get-WorkAreaBounds
+  $defaultW = 79 * 8
+  $defaultH = 40 * 16
+  return Find-CascadeOffsetFor @{ X = 80; Y = 60; W = $defaultW; H = $defaultH }
+}
+
+function Clamp-Rect($rect) {
+  $bounds = Get-WorkAreaBounds
+  if ($rect.X -lt $bounds.L) { $rect.X = $bounds.L }
+  if ($rect.Y -lt $bounds.T) { $rect.Y = $bounds.T }
+  $maxX = $bounds.R - $rect.W
+  $maxY = $bounds.B - $rect.H
+  if ($rect.X -gt $maxX) { $rect.X = [Math]::Max($bounds.L, $maxX) }
+  if ($rect.Y -gt $maxY) { $rect.Y = [Math]::Max($bounds.T, $maxY) }
+  return $rect
 }
 
 function Restore-Geometry([System.IntPtr]$hwnd) {
@@ -512,22 +556,29 @@ function Restore-Geometry([System.IntPtr]$hwnd) {
       $rect = @{ X = [int]$values["x"]; Y = [int]$values["y"]; W = [int]$values["w"]; H = [int]$values["h"] }
     } catch { $rect = $null }
   }
-  if (Test-RectSane $rect) {
-    [QuocLiPrompt.Native]::MoveWindow($hwnd, $rect.X, $rect.Y, $rect.W, $rect.H, $true) | Out-Null
+  $current = Get-RectFor $hwnd
+  if (-not (Test-RectSane $rect)) {
+    # First open for this session: keep the window's real size (moving with a
+    # zero size would collapse it to 0x0) and place at the cascade spot, clamped.
+    if ($null -eq $current) { return }
+    $offset = Find-CascadeOffset
+    $placed = Clamp-Rect @{ X = (80 + $offset); Y = (60 + $offset); W = $current.W; H = $current.H }
+    [QuocLiPrompt.Native]::MoveWindow($hwnd, $placed.X, $placed.Y, $placed.W, $placed.H, $true) | Out-Null
     return
   }
-  $offset = Find-CascadeOffset
-  [QuocLiPrompt.Native]::MoveWindow($hwnd, (80 + $offset), (60 + $offset), 0, 0, $true) | Out-Null
+  # Session geometry restored: still cascade when another live prompt window
+  # overlaps the stored spot (spec section 4 placement cascade).
+  $offset = Find-CascadeOffsetFor $rect
+  if ($offset -gt 0) {
+    $rect.X += $offset
+    $rect.Y += $offset
+  }
+  $placed = Clamp-Rect $rect
+  [QuocLiPrompt.Native]::MoveWindow($hwnd, $placed.X, $placed.Y, $placed.W, $placed.H, $true) | Out-Null
 }
 
-function Save-Geometry([System.IntPtr]$hwnd) {
-  $rect = Get-RectFor $hwnd
-  if ($null -eq $rect) { return }
-  if ($rect.W -le 0 -or $rect.H -le 0) { return }
-  $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  $body = "[window]\`nx=$($rect.X)\`ny=$($rect.Y)\`nw=$($rect.W)\`nh=$($rect.H)\`nupdatedAt=$stamp\`n"
-  Write-AtomicText $geometryPath $body | Out-Null
-}
+# (Geometry persistence happens at outcome resolution from the per-second tracked
+# rect below; the wrapper is the sole writer of geometry-<sessionId>.ini.)
 
 # --- Outcome resolution (marker wins over window disappearance) ---------------
 
@@ -537,9 +588,9 @@ function Read-MarkerOutcome {
     $content = [System.IO.File]::ReadAllText($markerPath).Trim()
   } catch { return "RECOVERY" }
   if ($content -eq "normal-exit") { return "SUBMITTED" }
-  if ($content -match '^exit=\\d+$') {
-    $code = [int]($content.Substring(5))
-    if ($code -eq 0) { return "SUBMITTED" }
+  if ($content -match '^exit=[1-9]\\d+$') {
+    # Only non-zero exit codes map to best-effort; anything else (including a
+    # nonsensical exit=0, negative codes, or garbage) falls through to RECOVERY.
     return "SUBMITTED_BEST_EFFORT"
   }
   # Malformed or unreadable marker: never guess.
@@ -588,15 +639,24 @@ while ($true) {
   }
 
   if ($sawWindow) {
-    # Window destroyed without a marker: X/Alt-F4 killed the conpty and the launcher
-    # died with it. Best-effort close, content still published from prompt.md.
+    # Window destroyed without a marker so far: X/Alt-F4 killed the conpty and the
+    # launcher died with it. Wait bounded for the GUI to exit -- but keep re-reading
+    # the marker in case the launcher flushed it just before dying (its outcome
+    # wins over the disappearance).
     $exitDeadline = [DateTime]::UtcNow.AddSeconds(5)
     while ([DateTime]::UtcNow -lt $exitDeadline) {
       if ($gui.HasExited) { break }
+      $lateMarker = Read-MarkerOutcome
+      if ($null -ne $lateMarker) {
+        $outcome = $lateMarker
+        break
+      }
       Start-Sleep -Milliseconds 100
     }
-    if (-not $gui.HasExited) { Stop-GuiTree }
-    $outcome = "BEST_EFFORT_CLOSE"
+    if ($null -eq $outcome) {
+      if (-not $gui.HasExited) { Stop-GuiTree }
+      $outcome = "BEST_EFFORT_CLOSE"
+    }
     break
   }
 
@@ -674,27 +734,51 @@ switch ($outcome) {
 `;
 
 /** Build the per-transaction wrapper state machine script. */
-export function buildWrapperScript(options: {
+export function buildWrapperScript(): string {
+	// The body is pure ASCII; machine-specific values enter as -File argv values
+	// (CreateProcess is Unicode) instead of embedded param defaults, so PowerShell
+	// 5.1 reading the BOM-less file as ANSI cannot corrupt a Unicode temp path.
+	return (
+		[
+			"param(",
+			"  [string]$StateDir,",
+			"  [string]$Txn,",
+			"  [string]$TempDir,",
+			"  [string]$MicroPath,",
+			"  [string]$WeztermPath,",
+			"  [int]$LiPid",
+			")",
+			"",
+		].join("\n") + WRAPPER_BODY
+	);
+}
+
+/** Build the -File argv that carries machine-specific values into the wrapper. */
+export function wrapperSpawnArgs(options: {
 	stateDir: string;
 	txn: string;
 	tempDir: string;
 	microPath: string;
 	weztermPath: string;
 	liPid: number;
-}): string {
-	// Machine-specific values enter as param defaults so the body stays environment-free.
-	const header = [
-		"param(",
-		`  [string]$StateDir = '${psSingleQuote(options.stateDir)}',`,
-		`  [string]$Txn = '${psSingleQuote(options.txn)}',`,
-		`  [string]$TempDir = '${psSingleQuote(options.tempDir)}',`,
-		`  [string]$MicroPath = '${psSingleQuote(options.microPath)}',`,
-		`  [string]$WeztermPath = '${psSingleQuote(options.weztermPath)}',`,
-		`  [int]$LiPid = ${options.liPid}`,
-		")",
-		"",
-	].join("\n");
-	return `${header}${WRAPPER_BODY}`;
+	wrapperPath: string;
+}): string[] {
+	return [
+		"-File",
+		options.wrapperPath,
+		"-StateDir",
+		options.stateDir,
+		"-Txn",
+		options.txn,
+		"-TempDir",
+		options.tempDir,
+		"-MicroPath",
+		options.microPath,
+		"-WeztermPath",
+		options.weztermPath,
+		"-LiPid",
+		String(options.liPid),
+	];
 }
 
 export interface EditInPromptScratchpadOptions {
@@ -731,12 +815,25 @@ export async function editInPromptScratchpad(options: EditInPromptScratchpadOpti
 	const { child, lockPath, tempDir, txn } = spawned;
 	const submitPath = join(stateDir, `submit-${txn}.md`);
 	const errorFilePath = join(stateDir, `wrapper-error-${txn}.txt`);
-	const exitCode = await new Promise<number | null>((resolve) => {
-		child.on("error", () => resolve(null));
-		child.on("close", (code) => resolve(typeof code === "number" ? code : null));
+	// "error" = the process never started (ENOENT and friends); a close with a
+	// signal (or a null code after startup) means the wrapper RAN and was killed —
+	// those are different worlds with different cleanup ownership.
+	const exitInfo = await new Promise<
+		{ kind: "spawn-error" } | { kind: "close"; code: number | null; signal: NodeJS.Signals | null }
+	>((resolve) => {
+		let settled = false;
+		const settle = (
+			value: { kind: "spawn-error" } | { kind: "close"; code: number | null; signal: NodeJS.Signals | null },
+		): void => {
+			if (settled) return;
+			settled = true;
+			resolve(value);
+		};
+		child.on("error", () => settle({ kind: "spawn-error" }));
+		child.on("close", (code, signal) => settle({ kind: "close", code, signal }));
 	});
 
-	if (exitCode === null) {
+	if (exitInfo.kind === "spawn-error") {
 		// Spawn itself failed (ENOENT etc.): no window, no user data beyond the initial
 		// editor copy — clean the per-transaction files and report.
 		cleanupDir(tempDir);
@@ -745,6 +842,22 @@ export async function editInPromptScratchpad(options: EditInPromptScratchpadOpti
 			status: "failed",
 			outcome: "spawn-failed",
 			message: "Failed to launch the prompt scratchpad wrapper process.",
+		};
+	}
+	const { code: exitCode, signal: exitSignal } = exitInfo;
+
+	if (typeof exitCode !== "number") {
+		// The wrapper was terminated by a signal after it started: the GUI (and micro
+		// with the user's edits) may still be alive independently, and the wrapper may
+		// have been mid-publish. Preserve everything and point at the recovery paths;
+		// deleting temp/lock here could destroy the only copy of the draft.
+		return {
+			status: "failed",
+			outcome: "failed",
+			submitPath,
+			tempDir,
+			lockPath,
+			message: `Prompt scratchpad wrapper was terminated (${exitSignal ?? "unknown signal"}); the edited copy is preserved at ${tempDir} and its publish target at ${submitPath}.`,
 		};
 	}
 
@@ -758,7 +871,8 @@ export async function editInPromptScratchpad(options: EditInPromptScratchpadOpti
 				return {
 					status: "failed",
 					outcome: "failed",
-					message: `Prompt scratchpad finished (exit ${exitCode}) but its published content is unreadable.`,
+					submitPath,
+					message: `Prompt scratchpad finished (exit ${exitCode}) but its published content is unreadable; the recovery file is kept at ${submitPath}.`,
 				};
 			}
 			const outcome = outcomeFromExit(exitCode);
@@ -776,8 +890,7 @@ export async function editInPromptScratchpad(options: EditInPromptScratchpadOpti
 				outcome: "launch-failure",
 				lockPath,
 				tempDir,
-				message:
-					"Prompt scratchpad window never appeared; the prompt is unchanged and the transaction files are preserved for inspection.",
+				message: `Prompt scratchpad window never appeared; the prompt is unchanged. Transaction files are preserved at ${tempDir} for inspection.`,
 			};
 		case WRAPPER_EXIT_PUBLISH_FAIL:
 			return {
@@ -822,25 +935,129 @@ interface SpawnedWrapper {
 	txn: string;
 }
 
+export interface StaleSweepDeps {
+	/** PID probe: true alive, false gone, undefined unknown (never acted on). */
+	probe?: (pid: number) => boolean | undefined;
+	now?: () => number;
+}
+
+const SPAWNING_QUARANTINE_MS = 30_000;
+
+/**
+ * Spec section 1 stale sweep, run before each fresh Ctrl+G creates its lock:
+ * - both owners dead -> delete temp dir + lock file;
+ * - spawning lock older than 30s with a live Li -> quarantine by rename only
+ *   (winner-only rename; never kill, never delete the temp dir);
+ * - orphan claim files (`.active-<pid>`) whose wrapper is dead -> clean like a
+ *   dead transaction;
+ * - any identity UNKNOWN or a live wrapper -> leave untouched (wrapper owns its
+ *   lifecycle even after Li died).
+ */
+export function cleanupStaleTxnLocks(stateDir: string, deps: StaleSweepDeps = {}): void {
+	const probe = deps.probe ?? probeProcessAlive;
+	const now = deps.now ?? Date.now;
+	let entries: string[];
+	try {
+		entries = readdirSync(stateDir);
+	} catch {
+		return;
+	}
+	for (const name of entries) {
+		const fullPath = join(stateDir, name);
+		if (!statFileSync(fullPath)) continue;
+		const ini = parseTxnLockIniContent(fullPath);
+		if (ini === undefined) continue;
+		const tempDir = ini.get("txn/tempdir");
+		const liPid = numberOrZero(ini.get("li/pid"));
+		const wrapperPid = numberOrZero(ini.get("wrapper/pid"));
+
+		if (name.includes(".active-")) {
+			// Orphan claim file: the original lock name is gone, so the owner either
+			// completed the handshake (then a fresh .lock exists again — skip while the
+			// wrapper lives) or died mid-claim.
+			const wrapperAlive = wrapperPid > 0 ? probe(wrapperPid) : false;
+			if (wrapperAlive !== false) continue; // alive or UNKNOWN -> untouched
+			if (typeof tempDir === "string") cleanupDir(tempDir);
+			removeFileQuiet(fullPath);
+			continue;
+		}
+		if (!name.startsWith("txn-") || !name.endsWith(".lock")) continue;
+
+		if (liPid === process.pid) continue; // our own in-flight transaction
+		const liAlive = liPid > 0 ? probe(liPid) : false;
+		if (liAlive === undefined) continue; // identity UNKNOWN -> deferred
+		// pid=0 means the wrapper never handed shook: no owner to probe, and a live
+		// Li with a stale spawning lock is exactly the quarantine case.
+		const wrapperAlive = wrapperPid > 0 ? probe(wrapperPid) : false;
+		if (wrapperAlive === undefined) continue;
+
+		if (liAlive) {
+			// Li still lives: quarantine only a stale "spawning" lock (wrapper never
+			// handshook within 30s). Rename is the single-winner action; nothing is killed.
+			const createdAtMs = Date.parse(ini.get("txn/createdat") ?? "");
+			const state = ini.get("txn/state");
+			if (state !== "spawning" || Number.isNaN(createdAtMs) || now() - createdAtMs < SPAWNING_QUARANTINE_MS)
+				continue;
+			try {
+				renameSync(fullPath, join(stateDir, `.quarantine-${name.slice(4, -5)}`));
+			} catch {
+				// Losing the race is fine: the wrapper claimed it first.
+			}
+			continue;
+		}
+
+		// Li is dead: only clean when the wrapper is dead too (spec: wrapper owns the
+		// window and publishes even after Li dies).
+		if (wrapperPid > 0 && wrapperAlive) continue;
+		if (typeof tempDir === "string") cleanupDir(tempDir);
+		removeFileQuiet(fullPath);
+	}
+}
+
+function statFileSync(path: string): boolean {
+	try {
+		return statSync(path).isFile();
+	} catch {
+		return false;
+	}
+}
+
+function parseTxnLockIniContent(path: string): Map<string, string> | undefined {
+	try {
+		return parseTxnLockIni(readFileSync(path, "utf-8"));
+	} catch {
+		return undefined;
+	}
+}
+
+function numberOrZero(value: string | undefined): number {
+	const parsed = Number.parseInt(value ?? "0", 10);
+	return Number.isNaN(parsed) ? 0 : parsed;
+}
+
 function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: string): SpawnedWrapper {
 	mkdirSync(stateDir, { recursive: true });
+	// Spec section 1: a fresh Ctrl+G sweeps the lock dir before creating its own lock;
+	// failures here never block the new transaction (fail-open scan, fail-closed locks).
+	try {
+		cleanupStaleTxnLocks(stateDir);
+	} catch {
+		// Sweep is best effort.
+	}
 	const tempDir = mkdtempSync(join(options.tempRoot ?? tmpdir(), "pi-editor-"));
 	const promptPath = join(tempDir, "prompt.md");
 	writeFileSync(promptPath, options.promptContent, "utf-8");
 
+	// Launcher body is machine-independent (paths arrive via -File argv from the
+	// wrapper), so it is written once regardless of txn collisions.
+	writeFileSync(join(tempDir, "launch_micro_scratchpad.ps1"), buildLauncherScript(), "utf-8");
+
 	let txn = "";
 	let lockPath = "";
-	// Regenerate on the (astronomically unlikely) EEXIST collision; the launcher embeds
-	// the marker name, so it is rewritten alongside each candidate txn.
+	// Regenerate on the (astronomically unlikely) EEXIST collision.
 	for (let attempt = 0; attempt < 5; attempt += 1) {
 		txn = generateTxnId();
-		const markerPath = join(tempDir, `micro-exit-${txn}.txt`);
-		const launcherPath = join(tempDir, "launch_micro_scratchpad.ps1");
-		writeFileSync(
-			launcherPath,
-			buildLauncherScript({ microPath: options.microPath, promptPath, markerPath }),
-			"utf-8",
-		);
+		lockPath = join(stateDir, `txn-${txn}.lock`);
 		lockPath = join(stateDir, `txn-${txn}.lock`);
 		try {
 			createTxnLockExclusive(
@@ -850,7 +1067,9 @@ function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: st
 					tempDir,
 					sessionId: options.sessionId,
 					liPid: process.pid,
-					liStartTime: Date.now(),
+					// Process start time derived from uptime — comparable against a later
+					// PID-reuse probe, unlike a plain Date.now() stamp.
+					liStartTime: Date.now() - Math.round(process.uptime() * 1000),
 					state: "spawning",
 				}),
 			);
@@ -864,32 +1083,37 @@ function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: st
 	}
 
 	const wrapperPath = join(tempDir, "wrapper.ps1");
-	writeFileSync(
-		wrapperPath,
-		buildWrapperScript({
-			stateDir,
-			txn,
-			tempDir,
-			microPath: options.microPath,
-			weztermPath: options.weztermPath,
-			liPid: process.pid,
-		}),
-		"utf-8",
-	);
+	try {
+		writeFileSync(wrapperPath, buildWrapperScript(), "utf-8");
 
-	const spawnFn =
-		options.spawnFn ??
-		((command: string, args: string[]) =>
-			spawn(command, args, { stdio: "ignore", windowsHide: true, detached: true }));
-	const child = spawnFn("powershell.exe", [
-		"-NoLogo",
-		"-NoProfile",
-		"-ExecutionPolicy",
-		"Bypass",
-		"-File",
-		wrapperPath,
-	]);
-	return { child, lockPath, tempDir, txn };
+		const spawnFn =
+			options.spawnFn ??
+			((command: string, args: string[]) =>
+				spawn(command, args, { stdio: "ignore", windowsHide: true, detached: true }));
+		const child = spawnFn("powershell.exe", [
+			"-NoLogo",
+			"-NoProfile",
+			"-ExecutionPolicy",
+			"Bypass",
+			...wrapperSpawnArgs({
+				stateDir,
+				txn,
+				tempDir,
+				microPath: options.microPath,
+				weztermPath: options.weztermPath,
+				liPid: process.pid,
+				wrapperPath,
+			}),
+		]);
+		return { child, lockPath, tempDir, txn };
+	} catch (error) {
+		// Failure after the lock exists (wrapper write, spawn throw): the transaction
+		// never reached the wrapper, so nothing outside this temp dir owns the data —
+		// clean both instead of leaking a dead lock into the state dir.
+		cleanupDir(tempDir);
+		removeFileQuiet(lockPath);
+		throw error;
+	}
 }
 
 function readPublishedContent(submitPath: string): string | undefined {
