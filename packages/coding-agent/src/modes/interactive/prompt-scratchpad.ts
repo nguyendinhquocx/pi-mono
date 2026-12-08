@@ -844,18 +844,53 @@ export interface EditInPromptScratchpadOptions {
  * map the exit code, and read the published submit file. Never applies editor content
  * itself; the caller decides via planScratchpadApply.
  */
-export async function editInPromptScratchpad(options: EditInPromptScratchpadOptions): Promise<PromptScratchpadResult> {
+/**
+ * Fault-injection/legacy convenience: run one transaction to completion.
+ * InteractiveMode uses startPromptScratchpad directly (needs the txn metadata
+ * for the re-show flow, UAT 2026-12-08).
+ */
+export function editInPromptScratchpad(options: EditInPromptScratchpadOptions): Promise<PromptScratchpadResult> {
+	return startPromptScratchpad(options).promise;
+}
+
+export interface PromptScratchpadTransaction {
+	promise: Promise<PromptScratchpadResult>;
+	txn: string;
+	windowClass: string;
+	showScriptPath: string;
+}
+
+/**
+ * Start a transaction and return the async result alongside the identifiers the
+ * interactive mode needs to re-show the window on a second Ctrl+G (UAT 2026-12-08).
+ */
+export function startPromptScratchpad(options: EditInPromptScratchpadOptions): PromptScratchpadTransaction {
 	const stateDir = options.stateDir ?? getPromptScratchpadStateDir();
 	let spawned: SpawnedWrapper;
 	try {
 		spawned = prepareTransaction(options, stateDir);
 	} catch (error) {
 		return {
-			status: "failed",
-			outcome: "failed",
-			message: `Failed to prepare prompt scratchpad: ${errorMessage(error)}`,
+			promise: Promise.resolve({
+				status: "failed",
+				outcome: "failed",
+				message: `Failed to prepare prompt scratchpad: ${errorMessage(error)}`,
+			}),
+			txn: "",
+			windowClass: "",
+			showScriptPath: "",
 		};
 	}
+	const promise = runPromptScratchpadTransaction(options, stateDir, spawned);
+	return { promise, txn: spawned.txn, windowClass: spawned.windowClass, showScriptPath: spawned.showScriptPath };
+}
+
+async function runPromptScratchpadTransaction(
+	_options: EditInPromptScratchpadOptions,
+	stateDir: string,
+	spawned: SpawnedWrapper,
+): Promise<PromptScratchpadResult> {
+	// (moved into runPromptScratchpadTransaction via startPromptScratchpad)
 
 	const { child, lockPath, tempDir, txn } = spawned;
 	const submitPath = join(stateDir, `submit-${txn}.md`);
@@ -973,11 +1008,47 @@ function outcomeFromExit(exitCode: number): PromptScratchpadOutcome {
 	}
 }
 
+/**
+ * Ctrl+G while a transaction is already open (e.g. the window was hidden via the
+ * daemon hotkey): re-show + foreground the per-transaction window instead of
+ * refusing. Runs async, off the sync-budget path (UAT 2026-12-08).
+ */
+export function buildShowScratchpadScript(): string {
+	return [
+		"param([string]$Class)",
+		"$ErrorActionPreference = 'SilentlyContinue'",
+		"Add-Type -Namespace QLShow -Name N -MemberDefinition @'",
+		'[DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, System.IntPtr lParam);',
+		"public delegate bool EnumWindowsProc(System.IntPtr hWnd, System.IntPtr lParam);",
+		'[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr hWnd, System.Text.StringBuilder sb, int maxCount);',
+		'[DllImport("user32.dll")] public static extern bool IsWindowVisible(System.IntPtr hWnd);',
+		'[DllImport("user32.dll")] public static extern bool ShowWindow(System.IntPtr hWnd, int nCmdShow);',
+		'[DllImport("user32.dll")] public static extern bool SetForegroundWindow(System.IntPtr hWnd);',
+		"'@",
+		"$script:target = $Class",
+		"$script:found = [System.IntPtr]::Zero",
+		"$cb = [QLShow.N+EnumWindowsProc]{",
+		"  param([System.IntPtr]$h, [System.IntPtr]$l)",
+		"  $sb = New-Object System.Text.StringBuilder 256",
+		"  [void][QLShow.N]::GetClassName($h, $sb, 256)",
+		"  if ($sb.ToString() -eq $script:target) { $script:found = $h; return $false }",
+		"  return $true",
+		"}",
+		"[void][QLShow.N]::EnumWindows($cb, [System.IntPtr]::Zero)",
+		"if ($script:found -ne [System.IntPtr]::Zero) {",
+		"  if (-not [QLShow.N]::IsWindowVisible($script:found)) { [void][QLShow.N]::ShowWindow($script:found, 5) }",
+		"  [void][QLShow.N]::SetForegroundWindow($script:found)",
+		"}",
+	].join("\n");
+}
+
 interface SpawnedWrapper {
 	child: ChildProcess;
 	lockPath: string;
 	tempDir: string;
 	txn: string;
+	windowClass: string;
+	showScriptPath: string;
 }
 
 export interface StaleSweepDeps {
@@ -1096,6 +1167,8 @@ function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: st
 	// Launcher body is machine-independent (paths arrive via -File argv from the
 	// wrapper), so it is written once regardless of txn collisions.
 	writeFileSync(join(tempDir, "launch_micro_scratchpad.ps1"), buildLauncherScript(), "utf-8");
+	const showScriptPath = join(tempDir, "show-scratchpad.ps1");
+	writeFileSync(showScriptPath, buildShowScratchpadScript(), "utf-8");
 
 	let txn = "";
 	let lockPath = "";
@@ -1127,6 +1200,7 @@ function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: st
 		}
 	}
 
+	const windowClass = `quoc-li-prompt-${txn}`;
 	const wrapperPath = join(tempDir, "wrapper.ps1");
 	try {
 		writeFileSync(wrapperPath, buildWrapperScript(), "utf-8");
@@ -1154,7 +1228,7 @@ function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: st
 				wrapperPath,
 			}),
 		]);
-		return { child, lockPath, tempDir, txn };
+		return { child, lockPath, tempDir, txn, windowClass, showScriptPath };
 	} catch (error) {
 		// Failure after the lock exists (wrapper write, spawn throw): the transaction
 		// never reached the wrapper, so nothing outside this temp dir owns the data —

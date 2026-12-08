@@ -206,12 +206,12 @@ import { getModelSearchText } from "./model-search.ts";
 import { OwnerBridgeServer, type OwnerBridgeSession } from "./owner-bridge-server.ts";
 import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
 import {
-	editInPromptScratchpad,
 	type PromptEditorPlan,
 	type PromptScratchpadResult,
 	planScratchpadApply,
 	resolvePromptEditorPlan,
 	type ScratchpadSnapshot,
+	startPromptScratchpad,
 } from "./prompt-scratchpad.ts";
 import { shareSession } from "./session-share.ts";
 import {
@@ -564,6 +564,7 @@ export class InteractiveMode {
 	// bumped on every editor mutation so scratchpad results can detect conflicts (ABA).
 	private promptEditorGeneration = 0;
 	private pendingScratchpad: Promise<void> | undefined = undefined;
+	private pendingScratchpadInfo?: { txn: string; windowClass: string; showScriptPath: string };
 
 	// Tool execution tracking: toolCallId -> component
 	private pendingTools = new Map<string, ToolExecutionComponent>();
@@ -5022,7 +5023,22 @@ export class InteractiveMode {
 		syncStart: number,
 	): Promise<void> {
 		if (this.pendingScratchpad !== undefined) {
-			this.showStatus("Prompt scratchpad is already open for this session.");
+			// Window still alive but may be hidden (daemon Ctrl+Alt+; hotkey) — re-show +
+			// foreground instead of refusing (UAT 2026-12-08). Async, off the sync path.
+			const info = this.pendingScratchpadInfo;
+			if (info?.showScriptPath) {
+				spawn(
+					"powershell.exe",
+					["-NoProfile", "-ExecutionPolicy", "Bypass", "-File", info.showScriptPath, "-Class", info.windowClass],
+					{
+						stdio: "ignore",
+						windowsHide: true,
+					},
+				).unref();
+				this.showStatus("Prompt scratchpad is already open — bringing the window back.");
+			} else {
+				this.showStatus("Prompt scratchpad is already open for this session.");
+			}
 			return;
 		}
 		const snapshot: ScratchpadSnapshot = {
@@ -5031,18 +5047,21 @@ export class InteractiveMode {
 			customEditorActive: this.editor !== this.defaultEditor,
 		};
 		const content = this.editor.getExpandedText?.() ?? this.editor.getText();
-		const resultPromise = editInPromptScratchpad({
+		const transaction = startPromptScratchpad({
 			promptContent: content,
 			microPath: plan.microPath,
 			weztermPath: plan.weztermPath,
 			sessionId: snapshot.sessionId,
 		});
+		this.pendingScratchpadInfo = transaction.showScriptPath
+			? { txn: transaction.txn, windowClass: transaction.windowClass, showScriptPath: transaction.showScriptPath }
+			: undefined;
 		// Everything before the wrapper promise suspends is main-thread work; the
 		// 50ms budget (spec 5b.7) is enforced by this reading, not assumed.
 		const syncMs = performance.now() - syncStart;
 		const run = (async () => {
 			try {
-				const result = await resultPromise;
+				const result = await transaction.promise;
 				this.consumePromptScratchpadResult(result, snapshot);
 				if (syncMs > 50) {
 					this.showStatus(`Prompt scratchpad opened in ${Math.round(syncMs)}ms (sync budget exceeded: 50ms).`);
@@ -5052,6 +5071,7 @@ export class InteractiveMode {
 				this.showStatus(`Prompt scratchpad failed: ${message}`);
 			} finally {
 				this.pendingScratchpad = undefined;
+				this.pendingScratchpadInfo = undefined;
 				this.ui.requestRender();
 			}
 		})();
