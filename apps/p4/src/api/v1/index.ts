@@ -6,10 +6,11 @@
 // its own instance in. Browser-safe: no Node module. The built-in plugins' promised declarations (target-api.md §2):
 // the things layer's shared names and kinds (`Workspace`, the shared types), every built-in kind and interface
 // (`NotesKind`, the environments plugin's `MachineV1`, `ThisDevice` and its picker `Machines`, the secrets plugin's
-// `VaultV1` and `FileVaultKind`, the backup plugin's `BackupKind`, the tools plugin's `CodingToolsKind`) and the
-// control plugin's `ControlPlugins`; later items add theirs. Their files are base files. Those files import this module
-// in turn: what they use of it at their top level is Chord's (a re-export, evaluated first) or `plugin()` (declarations
-// only at its module's top level), never another name this module defines itself.
+// `VaultV1` and `FileVaultKind`, the backup plugin's `BackupKind`, the tools plugin's `CodingToolsKind`, the prompt
+// plugin's `InstructionsKind`) and the control plugin's `ControlPlugins`; later items add theirs. Their files are base
+// files. Those files import this module in turn: what they use of it at their top level is Chord's (a re-export,
+// evaluated first) or `plugin()` (declarations only at its module's top level), never another name this module defines
+// itself.
 
 import type { TableDefinition } from "@earendil-works/chord";
 import {
@@ -498,19 +499,37 @@ export {
 	ConversationKey,
 	conversationId,
 	conversationKey,
+	ExpandedMention,
 	INPUT_ENTRY,
 	InputAuthor,
 	type InputData,
 	inputAuthor,
 	inputDraft,
+	inputMentions,
 	Location,
 	MAIN_CONVERSATION,
 	ModelChoice,
+	PlacedMention,
+	SentMention,
 	saidParts,
 	senderText,
 	THINKING_LEVELS,
 	ThinkingLevel,
 } from "../../../plugins/harness/contract.ts";
+// The mentions plugin's shared names (target §6, §18): a mention type's declaration, where mentions are looked for and
+// shown, a mention as the composer holds it and as a send carries it, the session worker's `Mentions` (its `check`),
+// and people and agents, the plugin's own type. After the harness's names: its contract takes `ConversationKey`.
+export {
+	defineMentionType,
+	MENTIONS_MAX,
+	MentionAvailability,
+	MentionPart,
+	Mentions,
+	type MentionType,
+	MentionTypeName,
+	type MentionWhere,
+	PartyMention,
+} from "../../../plugins/mentions/contract.ts";
 export { MySignIn, MySignIns } from "../../../plugins/sign-in/contract.ts";
 // The things layer's shared names. Its modules import this one in turn, so this module is the entry: importing
 // one of them (`contract.ts`, `interface.ts`, `messages.ts`) before this module throws a `ReferenceError`; plugins
@@ -520,7 +539,10 @@ export {
 	ATTENTION,
 	type Attention,
 	Caller,
+	GroupView,
+	OpensWith,
 	Party,
+	PersonView,
 	partyKey,
 	Source,
 	sessionOf,
@@ -548,27 +570,46 @@ export {
 	DescendantRow,
 	DescendantRowOrder,
 	DescendantsList,
-	LinkableList,
+	InviteLinks,
+	InviteUses,
+	LinkRow,
+	LinkRowOrder,
 	ManagedRow,
 	ManagedRowOrder,
 	ManagedThingsList,
-	PartyRow,
-	PartyRowOrder,
-	PeopleList,
 	PickerList,
 	PickerRow,
 	PickerRowOrder,
 	QUERY_MAX,
+	RolePlaceRow,
+	RolePlaceRowOrder,
+	RolePlaces,
 	SelectionList,
+	ShareBy,
+	ShareList,
+	ShareRow,
+	ShareRowOrder,
+	ShareSetter,
 	ThingListRow,
 	ThingRowOrder,
 	ThingsList,
 } from "../../../plugins/things/lists.ts";
-export { Locate, LocateAnswer, PathRow } from "../../../plugins/things/locate.ts";
-export { MAKE_ANY, type Makes, makeTick, mayMake } from "../../../plugins/things/makes.ts";
+export { Locate, LocateAnswer, NOT_ASKED, PathRow } from "../../../plugins/things/locate.ts";
+export { type Makes, mayMake } from "../../../plugins/things/makes.ts";
 export { type Mark, type MarkOptions, type MarkValue, MyMarks } from "../../../plugins/things/marks.ts";
 export { ChoiceCount, LostThing, MovedUses, MoveReport } from "../../../plugins/things/moves.ts";
 export { Person, PersonGroup, PersonInfo } from "../../../plugins/things/person.ts";
+export {
+	admin,
+	editor,
+	type PluginRole,
+	participant,
+	Role,
+	RoleValue,
+	Rung,
+	reaches,
+	viewer,
+} from "../../../plugins/things/rungs.ts";
 export {
 	allOf,
 	anyOf,
@@ -591,8 +632,8 @@ export {
 	type SummaryField,
 	type SummaryFieldRef,
 } from "../../../plugins/things/summary.ts";
-export { Cell, CellValue, Column, Line, LineOrder, WhoMay } from "../../../plugins/things/who-may.ts";
-export { Pi, Plain, Workspace, type WorkspaceKind } from "../../../plugins/things/workspace.ts";
+export { ThingPlace } from "../../../plugins/things/thing-place.ts";
+export { Pi, Plain, StarterThing, Workspace, type WorkspaceKind } from "../../../plugins/things/workspace.ts";
 export {
 	LINK_PROTOCOL,
 	P4Principal,
@@ -600,6 +641,7 @@ export {
 	SIGN_OUT_PATH,
 	TOKEN_PROTOCOL,
 } from "../../app.ts";
+export { agentKind, agentTool, kindOfAgent, toolOfAgent } from "./agent-names.ts";
 export { checkValue } from "./check-value.ts";
 export {
 	CallerKey,
@@ -611,7 +653,6 @@ export {
 	GroupId,
 	ItemKey,
 	KindName,
-	LinkKey,
 	ManagedByKey,
 	NO_TIME,
 	PartyKey,
@@ -755,8 +796,12 @@ function causeOf(error: Error): string {
 
 // The built-in kinds, last: their contracts call `defineThing` as they load, so the things layer's modules (re-exported
 // above) are evaluated first. A module's imports evaluate in the order they are written, wherever they stand.
+// Super Admin's app token.
+export { AdminApp } from "../../../plugins/admin/contract.ts";
 // The backup plugin's kind: the one backup thing in Pi, whose Settings part any app's settings screen embeds.
 export { BackupKind } from "../../../plugins/backup/contract.ts";
+// The coding app's token (from a module of its own: the coding plugin's contract reads the built-in kinds as it loads).
+export { CodingApp, ProjectView } from "../../../plugins/coding/plugin.ts";
 // The control plugin's contract: the owner's live view of plugins and Apply (target §21).
 export {
 	AppliedHost,
@@ -782,7 +827,10 @@ export {
 	MachineV1,
 	ThisDevice,
 } from "../../../plugins/environments/contract.ts";
-export { type NotebookId, NotesKind } from "../../../plugins/notes/contract.ts";
+// The home app's token.
+export { HomeApp } from "../../../plugins/home/contract.ts";
+export { type NotebookId, NotesKind, NotesView } from "../../../plugins/notes/contract.ts";
+export { type InstructionsId, InstructionsKind } from "../../../plugins/prompt/contract.ts";
 // The providers plugin's contract (target §7, §14): the model provider interface, its built-in kinds, a model's summary
 // and the model lists.
 export {
@@ -816,10 +864,14 @@ export {
 	ModelChoiceOrNull,
 	ReadAt,
 	RunState,
+	SAID_MAX,
 	Send,
+	SendPart,
 	SessionDefaultsKind,
 	SessionSummary,
 	SessionWorkspace,
 	StartLocation,
 } from "../../../plugins/sessions/contract.ts";
 export { type CodingToolsId, CodingToolsKind } from "../../../plugins/tools/contract.ts";
+// The transcript plugin's session view token.
+export { SessionView } from "../../../plugins/transcript/contract.ts";

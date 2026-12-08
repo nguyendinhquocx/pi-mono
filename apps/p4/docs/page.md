@@ -24,7 +24,7 @@ thingPage(self, NotesKind, {
 	title: messages.message("kindTitle"),
 	Icon: DescriptionIcon,
 	views: [
-		{ view: notesPlugin.view("notes"), title: messages.message("view"), area: "main", View: NotesView, follow: ["list"] },
+		{ view: NotesView, title: messages.message("view"), area: "main", View: NotesScreen, follow: ["list"] },
 	],
 	Settings: NotesSettings,
 });
@@ -41,7 +41,7 @@ Call `action.run((ctx) => write.add({ text }, ctx))` from a handler, never durin
 refusal's text.
 
 `views` must be exactly the view ids the kind declares, in order. A kind with no view of its own still gives `title`
-and `Icon` (`views: []`, `plugins/tools/web.tsx:11`), so Settings and the add dialog name it; `thingPage(self, Kind)` registers it without them
+and `Icon` (`views: []`, `plugins/tools/web.tsx:15`), so Settings and the add dialog name it; `thingPage(self, Kind)` registers it without them
 (`plugins/things/thing-page.ts:147-183`). Where the order ends at Settings: [apps.md](apps.md).
 
 ## Holds and follow sets
@@ -85,16 +85,28 @@ linger 0.
   `useRefState(ref)` says why (`ended`, `failed`); show that, and never read a member to find out
   ([plugins.md](plugins.md) §7, "References go away"). The page's store drops an ended reference at once; a component
   keeps its object until it unmounts.
-- **Optimistic UI:** state is read-only and changes come back from the server. To show a guess while a call runs,
-  React's `useOptimistic` over the call (in a transition): Chord applies the answering host's commits before the answer
-  arrives, so the real value replaces the guess, never the old one; a failed call drops the guess.
+- **Optimistic UI:** page code never changes state. Changes come back from the server. To show a guess while a call
+  runs, use React's `useOptimistic` over the watched value. Set the guess in `startTransition` before its first
+  `await`, then await the call itself, not `action.run`. `action.run` returns nothing, so the transition ends at once
+  and React drops the guess. Chord applies the answering host's commits before the call settles, so the real value
+  replaces the guess, never the old one. A refused call rejects. Catch the refusal inside the transition, and React
+  drops the guess.
+- **Guess only changes that match the real state once it arrives**, such as a field set, a rename or a removal. React
+  keeps every guess until the last of overlapping transitions ends. The real row arrives earlier, so a guessed add
+  shows twice until the last call ends. For an add, show `action.pending` instead. Where the page makes the id and
+  sends it with the call, a reducer that skips a guess already in the rows avoids the double.
 
 ```tsx
-const [shown, guess] = useOptimistic(list.rows, (rows, row: Note) => [...rows, row]);
-const add = (text: string) =>
+// rows: list?.rows ?? NO_ROWS; errorText: useErrorText()
+const [shown, hide] = useOptimistic(rows, (rows, note: NoteId) => rows.filter((row) => row.note !== note));
+const remove = (note: NoteId) =>
 	startTransition(async () => {
-		guess({ note: PENDING, text, writtenAt: epochNow(), author }); // PENDING: a stand-in NoteId, made once
-		await action.run((ctx) => write.add({ text }, ctx));
+		hide(note); // before the first await
+		try {
+			await write.remove({ note }, BACKGROUND_CONTEXT); // the call itself, not action.run
+		} catch (failure) {
+			setError(errorText(failure)); // the row shows again
+		}
 	});
 ```
 
@@ -164,6 +176,22 @@ list, call `useComponent(Token)` once, before any early return, and pass the imp
 - **The viewport picks the form**: `useNarrowViewport()`, below 48rem, a media query known before the first render.
   Never measure a container for it: a narrow desktop pane shows the desktop form, and a look that follows the pane
   uses `@container` (each pane's body is a query container).
+- **The main area scrolls, never the document** (`plugins/chrome/frame.module.css`): a view sits in a scroller from the
+  bar's end to the window's, so its sticky elements stick at the main area's top inset (one padding below the bar) and
+  what it positions absolutely scrolls with it. The view's root is a flex item of the main area, a column of the
+  window's height below the bar: `flex: 1; min-block-size: 0` fills it (`plugins/coding/coding.module.css`'s `.app`);
+  never compute a height from the window's (`100dvh` less a bar's guess misses an app's titlebar area). Read a
+  scroller's own position, never `scrollY` or the window's `scroll` event. The chrome keeps the main area's position per
+  history entry, also over a reload (`plugins/chrome/entry-scroll.ts`), and gives it the focus when the page arrives
+  with nothing focused, so the keyboard's scrolling keys scroll it (a screen reader announces the main landmark then); a
+  view that focuses a control of its own keeps that focus. A view that scrolls the main area itself (`scrollIntoView`)
+  ends the chrome's restore of it, and so does content that has not grown for 500 ms (`plugins/chrome/restore.ts`): a
+  view whose content arrives later than that after its last growth lands short of the position on Back. A whole-page
+  view (`area: "page"`) gets the window from the titlebar area's top and no scroller: a view that needs to scroll makes
+  its own pane, clear of the titlebar area and the corner button. The trade-off on iOS Safari, where both follow the
+  document's scrolling: on every page whose document scrolled before (all but a session's transcript, which scrolls in
+  its own scroller), the browser's toolbar no longer shrinks as the page scrolls, and a tap on the status bar no longer
+  scrolls to the top.
 - Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, drawer below); every
   dismissal calls `onClose`, which is your `sheet.close()`, and its close button is `[data-sheet-close]`
   (`plugins/things/sheet-frame.tsx`). Phone touch targets: at least
@@ -331,8 +359,9 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
 | Ticks decide what is offered | `plugins/things/what-is-here.tsx:37-128` |
 | An action's failure in the plugin's words | `plugins/chrome/sign-out.ts:12-19`, `plugins/chrome/account-menu.tsx:65-84` |
 | The viewport's form; a persisted layout with quota handling | `plugins/layout/pane-layout.tsx:15-24`, `plugins/layout/tree.ts`, `plugins/layout/grid-store.ts` |
-| An app's frame holding its chrome; a sheet closed on widening | `plugins/coding/app-frame.tsx:21-94`, `plugins/coding/rail-tree.tsx:48-139` |
-| A list sorted once per change, the mark taken once per list | `plugins/coding/rail-level.tsx:26-85` |
+| An app's frame holding its chrome; a sheet closed on widening | `plugins/coding/app-frame.tsx`, `plugins/coding/rail-data.tsx` (`RailProvider`, `LevelHolder`) |
+| A list sorted once per change, the mark taken once per list | `plugins/coding/rail-model.ts` (`levelModel`, cached by its held level), `plugins/coding/session-rows.tsx` (`SessionMarks`) |
+| A headless model and dumb views: the rules a pure function of plain inputs, a gathering hook, the look as component tokens over the model, named states as fixtures | `plugins/coding/rail-model.ts`, `rail-data.tsx`, `rail-view.tsx`; `plugins/coding/fixtures/`; apps.md "Built so the look can change" |
 | A mark written once the marks are held | `plugins/transcript/session-view.tsx:61-87` |
 | A dropdown on Elanor's parts with a check on the chosen item (not its radio `ItemIndicator`); one list as a popover on a desktop and an inline list in a sheet on a phone; the focus handed back after it. The parts are the providers plugin's own: use the `ModelPicker` token, don't copy them (a second user moves them to one exported place) | `plugins/providers/dropdown.tsx`, `plugins/providers/searchable-dropdown.tsx`, `plugins/providers/model-picker.tsx:163-316`, `plugins/providers/return-focus.ts` |
 | Browser tests: real visibility (a hit test); a sheet's exact moves | `plugins/chrome/test/breadcrumb.test.ts:74-101`, `plugins/chrome/test/history-moves.test.ts:81-118` |
@@ -341,11 +370,9 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
 
 | What | Where | Why |
 | --- | --- | --- |
-| Another plugin's internals imported by path | `plugins/coding/new-project.tsx:11` (`../things/dialog.ts`), `plugins/coding/mark-read.ts:10` | Facets reach other plugins only through `/v1*` |
-| A second copy of `useDialog` in the repo | `plugins/admin/admin-actions.tsx:492-503` | A helper two built-ins need belongs in one exported place |
-| A raw `href` on a Pi-route link | `plugins/chrome/plugins-chip.tsx:69`, `plugins/coding/rail-row.tsx:25-31` | Skips `useLinkHref()`: under a framing host, Copy Link goes to the bare path. Copy `plugins/chrome/workspace-switcher.tsx:130-146` |
+| Another plugin's internals imported by path | `plugins/coding/project.ts:29` (`../sessions/defaults.ts`), `plugins/coding/mark-read.ts:10` | Facets reach other plugins only through `/v1*` |
+| A raw `href` on a Pi-route link | `plugins/chrome/plugins-chip.tsx:69` | Skips `useLinkHref()`: under a framing host, Copy Link goes to the bare path. Copy `plugins/chrome/workspace-switcher.tsx:130-146` |
 | A placeholder contract to keep the hook order | `plugins/things/page-view.ts:159-167` | Split the component, or pass `undefined` params with the real contract |
-| A hard-coded bar height | `plugins/admin/admin.module.css:8` | Compute from tokens, as `plugins/coding/coding.module.css:8-13` does |
 
 ## Where to read next
 
@@ -353,8 +380,9 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
   marks), [things.md](things.md) (the page host from the inside), [testing.md](testing.md), [recipes.md](recipes.md).
 - Planned (target-api): [ERNDL-1404 Kinds declare no view ids; the page's registration is the one
   list](https://linear.app/earendil/issue/ERNDL-1404) (§5), [ERNDL-1429 The session
-  grid](https://linear.app/earendil/issue/ERNDL-1429) (§21), [ERNDL-1430 The composer's contributions
-  (ComposerParts)](https://linear.app/earendil/issue/ERNDL-1430) (§18).
+  grid](https://linear.app/earendil/issue/ERNDL-1429) (§21).
+- The composer's parts (`composerPart`, buttons and completions) and mention types on the page (`mentionType`,
+  `thingMention`): target-api §18; recipes "I want my kind to be mentionable", "I want a composer button".
 - Source: `src/api/v1/` (`held.ts`, `route.ts`, `sheet.ts`, `page-history.ts`), `plugins/things/view-host.ts`,
   `page-view.ts`, `plugins/chrome/`, `plugins/layout/`. Chord's holds and follow sets:
   `packages/chord/docs/shared-holds/design.md`, `packages/chord/src/react/`.

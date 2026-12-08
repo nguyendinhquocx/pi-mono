@@ -76,10 +76,14 @@ first apply; a release records none, its code changes by an upgrade).
   the World, and on the page its components, the view host and the view order); `sign-in` (sign-ins by token, never a
   cookie, and the owner link); `harness` (the agent's runtime on a session's worker: Durable with the kinds' parts);
   `sessions` (the session workspace kind and its agent thing); `transcript` (a conversation, and on the page the
-  transcript and the composer); `notes` (the model kind); `tools` (the coding tools: read, write, edit, bash);
-  `environments` (the machine interface, This device, the machine rule); `providers` (the model provider interface and
-  its kinds); `secrets` (encrypted values, startup recovery and the fixed file key custodian); `backup` (backup targets,
-  uploads, restore);
+  transcript and the composer, with its parts: buttons and completions); `mentions` (mention types: `@` in the composer,
+  mentions stored in an input and expanded for the agent at send, people and agents as the first type); `notes` (the
+  model kind); `tools` (the coding tools: read, write, edit, bash);
+  `prompt` (instructions: a text people write that reaches the agents' prompt; AGENTS.md files: `AGENTS.md` files from
+  the server's and the session's machine in the agents' prompt, by three switches, one seeded in Pi);
+  `environments` (the machine interface, This device, the machine rule, the keeper of machine connections); `providers`
+  (the model provider interface and its kinds); `secrets` (encrypted values, startup recovery and the fixed file key
+  custodian); `backup` (backup targets, uploads, restore);
   `layout` (the pane grid); `chrome` (the page's frame, the app switcher and the app tiles); `home` (the home app: a
   fresh Pi's home, the app tiles and the first-start cards); `host-bridge` (the page's side of the channel to the desktop
   apps and the Radius shell, the script a page with no sign-in runs to tell its host, `signed-out.ts`, and the fixture
