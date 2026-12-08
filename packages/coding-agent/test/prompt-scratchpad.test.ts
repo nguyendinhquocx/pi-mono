@@ -117,9 +117,12 @@ describe("resolveMicroPath", () => {
 });
 
 describe("resolveWeztermGuiPath", () => {
-	it("accepts a WEZTERM_EXECUTABLE hint with the right basename", () => {
+	it("converts a WEZTERM_EXECUTABLE gui hint to the sibling wezterm.exe CLI", () => {
 		const hint = "D:\\tools\\wezterm-gui.exe";
-		expect(resolveWeztermGuiPath({ env: { WEZTERM_EXECUTABLE: hint }, exists: (p) => p === hint })).toBe(hint);
+		const cli = "D:\\tools\\wezterm.exe";
+		expect(resolveWeztermGuiPath({ env: { WEZTERM_EXECUTABLE: hint }, exists: (p) => p === hint || p === cli })).toBe(
+			cli,
+		);
 	});
 
 	it("rejects hints with the wrong basename or missing file", () => {
@@ -397,10 +400,14 @@ describe("wrapper script", () => {
 		expect(args[0]).toBe("-File");
 	});
 
-	it("finds the window by class (FindWindowW class-first, never by title)", () => {
+	it("finds the window by class via EnumWindows, never by title", () => {
 		const script = buildWrapperScript();
-		expect(script).toContain("FindWindowW($targetClass, $null)");
-		expect(script).not.toContain("FindWindowW($null");
+		// FindWindowW is banned: real-machine UAT (2026-12-07) caught PS Add-Type
+		// FindWindowW returning 0 for these WezTerm windows while EnumWindows saw them.
+		expect(script).toContain("[QuocLiPrompt.Native]::EnumWindows($cb");
+		expect(script).toContain("GetClassName($h, $sb, 256)");
+		expect(script).toContain("-eq $script:__scratchTargetClass");
+		expect(script).not.toMatch(/FindWindowW\(/);
 	});
 
 	it("never kills the GUI when its identity is unreadable", () => {
@@ -441,7 +448,9 @@ describe("wrapper script", () => {
 	it("resolves outcomes by marker first, never by window visibility", () => {
 		const script = buildWrapperScript();
 		const markerIdx = script.indexOf("Read-MarkerOutcome");
-		const windowIdx = script.indexOf("Get-ClassWindow $class");
+		// First occurrence is the function definition; the poll loop call must come
+		// after the marker read inside the while(true) body.
+		const windowIdx = script.indexOf("Get-ClassWindow $class", markerIdx);
 		expect(markerIdx).toBeGreaterThan(-1);
 		expect(windowIdx).toBeGreaterThan(markerIdx);
 		expect(script).not.toContain("IsWindowVisible");

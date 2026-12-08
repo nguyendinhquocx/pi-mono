@@ -150,20 +150,40 @@ export function resolveMicroPath(deps: PromptEditorPlanDeps = {}): string | unde
 }
 
 /**
- * WezTerm GUI resolution: WEZTERM_EXECUTABLE is only a hint — accepted when the file exists
- * and its basename is wezterm-gui.exe; otherwise fall back to the standard install path.
+ * WezTerm launcher resolution for the builtin scratchpad. Resolves the wezterm.exe
+ * CLI FORWARDER (not wezterm-gui.exe): real-machine UAT (2026-12-07) proved that from
+ * the wrapper's CREATE_NO_WINDOW PowerShell with UseShellExecute=true, launching
+ * wezterm-gui.exe directly with a `-- ...` PROG suffix loses the --class override
+ * (window falls back to org.wezfurlong.wezterm), while the wezterm.exe CLI path
+ * (`wezterm start --class ...`) keeps it. WEZTERM_EXECUTABLE is only a hint: a
+ * wezterm-gui.exe hint is converted to its sibling wezterm.exe.
  */
-export function resolveWeztermGuiPath(deps: PromptEditorPlanDeps = {}): string | undefined {
+export function resolveWeztermLauncherPath(deps: PromptEditorPlanDeps = {}): string | undefined {
 	const exists = deps.exists ?? isRegularFile;
 	const env = deps.env ?? process.env;
-	const standardPath = "C:\\Program Files\\WezTerm\\wezterm-gui.exe";
+	const standardCliPath = "C:\\Program Files\\WezTerm\\wezterm.exe";
+	const fromHint = (hintPath: string): string | undefined => {
+		const base = basename(hintPath).toLowerCase();
+		if (base === "wezterm.exe") return exists(hintPath) ? hintPath : undefined;
+		if (base === "wezterm-gui.exe") {
+			const cli = join(hintPath, "..", "wezterm.exe");
+			return exists(cli) ? cli : undefined;
+		}
+		return undefined;
+	};
 	const hint = env.WEZTERM_EXECUTABLE;
-	if (hint && hint.trim() !== "" && basename(hint).toLowerCase() === "wezterm-gui.exe" && exists(hint)) {
-		return hint;
+	if (hint && hint.trim() !== "") {
+		const viaHint = fromHint(hint);
+		if (viaHint) return viaHint;
 	}
-	if (exists(standardPath)) return standardPath;
-	return undefined;
+	if (exists(standardCliPath)) return standardCliPath;
+	// Last resort: gui.exe itself still launches (class fallback caveat above).
+	const standardGuiPath = "C:\\Program Files\\WezTerm\\wezterm-gui.exe";
+	return exists(standardGuiPath) ? standardGuiPath : undefined;
 }
+
+/** Back-compat alias used by older call sites/tests. */
+export const resolveWeztermGuiPath = resolveWeztermLauncherPath;
 
 /**
  * Detect chain (spec section 2):
@@ -324,7 +344,10 @@ $class = "quoc-li-prompt-" + $Txn
 # --- Win32 helpers -----------------------------------------------------------
 
 Add-Type -Namespace QuocLiPrompt -Name Native -MemberDefinition @'
-[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern System.IntPtr FindWindowW(string className, string windowName);
+[DllImport("user32.dll")] public static extern bool EnumWindows(EnumWindowsProc cb, System.IntPtr lParam);
+public delegate bool EnumWindowsProc(System.IntPtr hWnd, System.IntPtr lParam);
+[DllImport("user32.dll", CharSet = CharSet.Unicode)] public static extern int GetClassName(System.IntPtr hWnd, System.Text.StringBuilder sb, int maxCount);
+[DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(System.IntPtr hWnd, out uint pid);
 [DllImport("user32.dll")] public static extern bool GetWindowRect(System.IntPtr hWnd, out RECT rect);
 [DllImport("user32.dll")] public static extern bool MoveWindow(System.IntPtr hWnd, int x, int y, int width, int height, bool repaint);
 [DllImport("user32.dll")] public static extern bool IsWindow(System.IntPtr hWnd);
@@ -339,11 +362,20 @@ Add-Type -Namespace QuocLiPrompt -Name Dpi -MemberDefinition @'
 $null = [QuocLiPrompt.Dpi]::SetProcessDpiAwareness(2)
 
 function Get-ClassWindow([string]$targetClass) {
-  # FindWindowW(className, windowName): the class goes FIRST; passing it as the
-  # second argument would search window titles instead and never see our window.
-  $hwnd = [QuocLiPrompt.Native]::FindWindowW($targetClass, $null)
-  if ($null -eq $hwnd -or $hwnd -eq [System.IntPtr]::Zero) { return [System.IntPtr]::Zero }
-  return $hwnd
+  # EnumWindows + GetClassName (NOT FindWindowW): real-machine UAT caught PowerShell
+  # Add-Type FindWindowW returning 0 for these WezTerm windows while python ctypes
+  # saw them and PS EnumWindows saw them too (2026-12-07, spec section 4 note).
+  $script:__scratchTargetClass = $targetClass
+  $script:__scratchFound = [System.IntPtr]::Zero
+  $cb = [QuocLiPrompt.Native+EnumWindowsProc]{
+    param([System.IntPtr]$h, [System.IntPtr]$l)
+    $sb = New-Object System.Text.StringBuilder 256
+    [void][QuocLiPrompt.Native]::GetClassName($h, $sb, 256)
+    if ($sb.ToString() -eq $script:__scratchTargetClass) { $script:__scratchFound = $h; return $false }
+    return $true
+  }
+  [void][QuocLiPrompt.Native]::EnumWindows($cb, [System.IntPtr]::Zero)
+  return $script:__scratchFound
 }
 
 function Test-HwndAlive([System.IntPtr]$hwnd) {
@@ -447,7 +479,11 @@ $guiArguments = ('--config initial_cols=79 --config initial_rows=40 start --alwa
 $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $WeztermPath
 $psi.Arguments = $guiArguments
-$psi.UseShellExecute = $false
+$psi.UseShellExecute = $true
+  # UseShellExecute=true is REQUIRED (UAT 2026-12-07): from the wrapper's
+  # CREATE_NO_WINDOW PowerShell, gui.exe with UseShellExecute=false inherits the
+  # no-console context and exits instantly without ever creating its window;
+  # ShellExecute breaks away from that context and the window comes up.
 try {
   $gui = [System.Diagnostics.Process]::Start($psi)
 } catch {
@@ -473,10 +509,20 @@ function Test-GuiIdentity {
 }
 
 function Stop-GuiTree {
-  if (-not (Test-GuiIdentity)) { return }
-  # Tree-kill the GUI this wrapper launched; identity (PID + creation time) is verified
-  # above so a recycled PID can never be killed.
-  Start-Process -FilePath "taskkill" -ArgumentList ("/T", "/F", "/PID", "$guiPid") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue
+  # Resolve the REAL gui pid from the transaction window itself (class is per-txn
+  # unique); $gui may be a gui.exe whose tree no longer matches after re-parenting.
+  $h = Get-ClassWindow $class
+  if (Test-HwndAlive $h) {
+    $winPid = [uint32]0
+    [void][QuocLiPrompt.Native]::GetWindowThreadProcessId($h, [ref]$winPid)
+    if ($winPid -gt 0) {
+      Start-Process -FilePath "taskkill" -ArgumentList ("/T", "/F", "/PID", "$winPid") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue
+      return
+    }
+  }
+  if (Test-GuiIdentity) {
+    Start-Process -FilePath "taskkill" -ArgumentList ("/T", "/F", "/PID", "$guiPid") -WindowStyle Hidden -Wait -ErrorAction SilentlyContinue
+  }
 }
 
 # --- Geometry (wrapper is the sole writer of geometry-<sessionId>.ini) --------
@@ -1089,7 +1135,11 @@ function prepareTransaction(options: EditInPromptScratchpadOptions, stateDir: st
 		const spawnFn =
 			options.spawnFn ??
 			((command: string, args: string[]) =>
-				spawn(command, args, { stdio: "ignore", windowsHide: true, detached: true }));
+				// detached:true is FORBIDDEN here (UAT 2026-12-07): PowerShell spawned with
+				// node detached exits ~0 instantly without running the script at all. Without
+				// it the wrapper still outlives a normal Li exit (no job object kills it),
+				// satisfying the Li-dead wrapper-alive contract (spec section 1 A-F5).
+				spawn(command, args, { stdio: "ignore", windowsHide: true }));
 		const child = spawnFn("powershell.exe", [
 			"-NoLogo",
 			"-NoProfile",
