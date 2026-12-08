@@ -480,10 +480,9 @@ $psi = New-Object System.Diagnostics.ProcessStartInfo
 $psi.FileName = $WeztermPath
 $psi.Arguments = $guiArguments
 $psi.UseShellExecute = $true
-  # UseShellExecute=true is REQUIRED (UAT 2026-12-07): from the wrapper's
-  # CREATE_NO_WINDOW PowerShell, gui.exe with UseShellExecute=false inherits the
-  # no-console context and exits instantly without ever creating its window;
-  # ShellExecute breaks away from that context and the window comes up.
+$psi.WindowStyle = 'Hidden'
+  # WindowStyle=Hidden hides the wezterm.exe CLI console (UAT 2026-12-08: without it
+  # an orphan console window stays open next to the scratchpad for the whole session).
 try {
   $gui = [System.Diagnostics.Process]::Start($psi)
 } catch {
