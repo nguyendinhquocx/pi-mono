@@ -9,8 +9,8 @@
 //   read, held or not; the walk stops at the rail's root; a view Opens with passes; an unregistered app gives the
 //   coding app). A level on the way that the frame holds, or that the tree is about to hold, whose Opens with isn't in
 //   yet gives no link yet (`undefined`): a link given before would name the wrong app. A thing the reader only manages
-//   opens its Settings face. `opensIn` says which other app, and whether the row's own Opens with names it (the row
-//   then draws that app's icon).
+//   opens its Settings face. `linkOf` is the link's `href`, under the host's link base (`linkHref`). `opensIn` says
+//   which other app, and whether the row's own Opens with names it (the row then draws that app's icon).
 // - The row menu (`menu`): the base items by the roles rules, then the row kind's `CodingRailRows` actions and every
 //   `CodingRailActions` item that applies, by `order` (target §20's table). Ticks come from the frame's held
 //   `Workspace`s: a level row's own and its level's are held already while the tree shows them; any other the row
@@ -37,10 +37,10 @@ import { messages } from "./messages.ts";
 import { APP, CodingApp } from "./plugin.ts";
 
 /** The coding plugin's Places section's id: the tree, which the tree switch hides. */
-export const PLACES_SECTION = "p4.coding.places";
+export const PLACES_SECTION = "pi.coding.places";
 
 /** The coding plugin's Active section's id. */
-const ACTIVE_SECTION = "p4.coding.active";
+const ACTIVE_SECTION = "pi.coding.active";
 
 /** The rail's two switches, stored per person on this device (`rail-switches.ts`). */
 export type RailSwitches = { readonly showTree: boolean; readonly showThings: boolean };
@@ -111,6 +111,8 @@ export type RailInputs = {
 	readonly active: PagedHold<SelectionRow>;
 	/** The levels held for the open menu (or a dialog it opened) that `levels` doesn't have, by workspace. */
 	readonly menuLevels: ReadonlyMap<WorkspaceId, HeldLevel>;
+	/** A link's `href` for an address of the page's own: the rail's one `useLinkHref()`. */
+	readonly linkHref: (path: string) => string;
 	readonly act: RailActs;
 };
 
@@ -143,6 +145,8 @@ export type RailModel = {
 	look(row: RailRow): RowLook;
 	/** The row's link (see the file's head); `undefined` while the app it opens in isn't known yet. */
 	hrefOf(row: RailRow): string | undefined;
+	/** The `href` of the row's link: `hrefOf` under the host's link base, where one is given. */
+	linkOf(row: RailRow): string | undefined;
 	/** The other app the row opens in, if any. */
 	opensIn(row: RailRow): OpensInApp | undefined;
 	/** The row's menu: hold what it needs with `openMenu` while it is open. */
@@ -252,6 +256,10 @@ export function railModelOf(inputs: RailInputs): RailModel {
 		active: inputs.active,
 		look: (row) => lookOf(row, inputs),
 		hrefOf,
+		linkOf: (row) => {
+			const href = hrefOf(row);
+			return href === undefined ? undefined : inputs.linkHref(href);
+		},
 		opensIn: (row) => opensInOf(row, rootIndex, inputs),
 		menu: (row) => menuOf(row, heldOf, hrefOf, inputs),
 		openMenu: act.openMenu,
@@ -489,7 +497,7 @@ function menuOf(
 	if (href === undefined) return LOADING;
 	const ordered: Ordered[] = [];
 	ordered.push({
-		id: "p4.coding.open",
+		id: "pi.coding.open",
 		title: m("open"),
 		group: "open",
 		order: 10,
@@ -497,7 +505,7 @@ function menuOf(
 		run: async () => act.navigate(href),
 	});
 	ordered.push({
-		id: "p4.coding.copy-link",
+		id: "pi.coding.copy-link",
 		title: m("copyLink"),
 		group: "open",
 		order: 45,
@@ -513,7 +521,7 @@ function menuOf(
 		if (!isRoot && parent?.may === undefined) return LOADING;
 		if (own.makes.length > 0)
 			ordered.push({
-				id: "p4.coding.new",
+				id: "pi.coding.new",
 				title: m("newIn", row.name),
 				group: "open",
 				order: 20,
@@ -521,7 +529,7 @@ function menuOf(
 				dialog: { kind: "new", workspace: row.workspace },
 			});
 		ordered.push({
-			id: "p4.coding.settings",
+			id: "pi.coding.settings",
 			title: m("settings"),
 			group: "open",
 			order: 30,
@@ -530,7 +538,7 @@ function menuOf(
 		});
 		if (own.may.rename)
 			ordered.push({
-				id: "p4.coding.rename",
+				id: "pi.coding.rename",
 				title: m("rename"),
 				group: "change",
 				order: 40,
@@ -539,7 +547,7 @@ function menuOf(
 			});
 		if (!isRoot && own.may.share)
 			ordered.push({
-				id: "p4.coding.share",
+				id: "pi.coding.share",
 				title: m("share"),
 				group: "manage",
 				order: 91,
@@ -548,7 +556,7 @@ function menuOf(
 			});
 		if (!isRoot && parent!.may!.move) {
 			ordered.push({
-				id: "p4.coding.move",
+				id: "pi.coding.move",
 				title: m("move"),
 				group: "manage",
 				order: 92,
@@ -562,7 +570,7 @@ function menuOf(
 				},
 			});
 			ordered.push({
-				id: "p4.coding.archive",
+				id: "pi.coding.archive",
 				title: m("archive"),
 				group: "danger",
 				order: 93,
@@ -570,7 +578,7 @@ function menuOf(
 				run: (ctx) => act.archive(row, ctx),
 			});
 			ordered.push({
-				id: "p4.coding.remove",
+				id: "pi.coding.remove",
 				title: m("remove"),
 				group: "danger",
 				order: 99,
@@ -584,7 +592,7 @@ function menuOf(
 		const may = level.may;
 		const here = row.from === null;
 		ordered.push({
-			id: "p4.coding.settings",
+			id: "pi.coding.settings",
 			title: m("settings"),
 			group: "open",
 			order: 30,
@@ -596,7 +604,7 @@ function menuOf(
 		});
 		if (here && may.rename)
 			ordered.push({
-				id: "p4.coding.rename",
+				id: "pi.coding.rename",
 				title: m("rename"),
 				group: "change",
 				order: 40,
@@ -608,7 +616,7 @@ function menuOf(
 		if (override === undefined) return LOADING;
 		if (!here && may.hide && (row.hidden || !override))
 			ordered.push({
-				id: "p4.coding.hide",
+				id: "pi.coding.hide",
 				title: m(row.hidden ? "show" : "hide"),
 				group: "manage",
 				order: 90,
@@ -617,7 +625,7 @@ function menuOf(
 			});
 		if (here && may.share)
 			ordered.push({
-				id: "p4.coding.share",
+				id: "pi.coding.share",
 				title: m("share"),
 				group: "manage",
 				order: 91,
@@ -627,7 +635,7 @@ function menuOf(
 		// A thing the reader isn't let in on is never moved (it would escape a None row by its destination).
 		if (here && may.move && !row.fixed && row.letIn)
 			ordered.push({
-				id: "p4.coding.move",
+				id: "pi.coding.move",
 				title: m("move"),
 				group: "manage",
 				order: 92,
@@ -636,7 +644,7 @@ function menuOf(
 			});
 		if (here && may.move && !row.fixed)
 			ordered.push({
-				id: "p4.coding.remove",
+				id: "pi.coding.remove",
 				title: m("remove"),
 				group: "danger",
 				order: 99,

@@ -1,4 +1,4 @@
-// The person page (target §10, §21): the things plugin's view of persons, `p4.things.person`, on a
+// The person page (target §10, §21): the things plugin's view of persons, `pi.things.person`, on a
 // person's address (`/w/<path>/p/<person>`) and in a host's tab. Its header is the person's row as Share shows it
 // from the workspace (`Locate`'s `people` row, the hold the page host reads too): their name, where they come from, the
 // group they are here through (a member of a group present here, for a reader who may see its members), "Owner" for an
@@ -10,7 +10,6 @@ import { ButtonLink, Chip, Heading, PageHeader } from "@earendil-works/elanor-re
 import type { GroupId, WorkspaceId } from "@earendil-works/p4/v1";
 import {
 	FromLabel,
-	followLink,
 	PersonDetails,
 	type PersonViewProps,
 	useLinkHref,
@@ -52,13 +51,7 @@ export function PersonScreen({ workspace, person }: PersonViewProps) {
 			<PersonDetails person={person} />
 			{own ? (
 				<div>
-					<ButtonLink
-						data-things-person-account=""
-						hierarchy="secondary"
-						href={href("/me")}
-						// A plain pick through the page's history; Ctrl, Cmd, Shift, Alt or the middle button the browser's.
-						onClick={(event) => followLink(event, "/me")}
-					>
+					<ButtonLink data-things-person-account="" hierarchy="secondary" href={href("/me")}>
 						{t("account")}
 					</ButtonLink>
 				</div>

@@ -1,10 +1,12 @@
 // p4's API v1 for web facets (`@earendil-works/p4/v1/web`): Chord's React bindings, the page's one slot (`PageRoot`,
 // the chrome plugin's), the connection state, the components plugins offer each other as typed tokens
 // (`plugin(...).component`, `Components`, `useComponent`), the page's address (`route.ts`: `Target`, `Route`,
-// `useRoute`, `targetPath`, `navigate`, `redirect`, a view's piece `ViewRoute`, `RouteShape`, `OnPiece`), and the icons
-// p4 offers. The built-in plugins' web contracts (target-api.md §2, §18): the things layer's (`thingPage`,
-// `pluginTitle`, its hooks and props), the environments plugin's machine picker (`useMachines`) and the sessions
-// plugin's status mark (`markOf`, `SessionMark`); later items add theirs. Browser only.
+// `useRoute`, `targetPath`, `navigate`, `redirect`, a view's piece `ViewRoute`, `RouteShape`, `OnPiece`), the link base
+// (`link.ts`: `LinkBase`, `useLinkHref`), and the icons p4 offers. The built-in plugins' web contracts (target-api.md
+// §2, §18): the things layer's (`thingPage`, `pluginTitle`, its hooks and props), the environments plugin's machine
+// picker (`useMachines`), the sessions plugin's status mark (`markOf`, `SessionMark`) and the files plugin's `FileLink`,
+// its folder and file pickers and Browse (`FolderPicker`, `FilePicker`, `FolderBrowse`); later items add theirs.
+// Browser only.
 
 /// <reference path="./css.d.ts" />
 
@@ -141,7 +143,15 @@ export type {
 	SettingsSectionModel,
 } from "../../../plugins/coding/settings-model.ts";
 export { useMachines } from "../../../plugins/environments/contract.web.ts";
-export { LinkBase, useLinkHref } from "../../../plugins/host-bridge/contract.web.ts";
+// The files plugin's link to a path, opening in the Files pane (tool cards), and its pickers and Browse (ERNDL-1438).
+export {
+	type BrowseProps,
+	FileLink,
+	FilePicker,
+	FolderBrowse,
+	FolderPicker,
+	type PickerProps,
+} from "../../../plugins/files/contract.web.ts";
 export {
 	activatePane,
 	closePanes,
@@ -168,6 +178,8 @@ export {
 	startPaneDrag,
 	useStoredGrid,
 } from "../../../plugins/layout/contract.web.ts";
+// The login import's card, for a first-use screen (the home app shows it).
+export { ImportLogins } from "../../../plugins/login-import/contract.web.ts";
 // The mentions plugin's page side (target §18): mention types' page registry and its registration, the composer's
 // completions' ranking and late searches, a sent input back as a composer value, and thing kinds opting in.
 export {
@@ -191,6 +203,7 @@ export { type ThingMentionPage, thingMention } from "../../../plugins/mentions/t
 export {
 	ModelPicker,
 	type ModelPickerProps,
+	useModelNotice,
 	useNewSessionModels,
 	useSessionModels,
 } from "../../../plugins/providers/contract.web.ts";
@@ -386,6 +399,7 @@ export {
 	toolCard,
 	useSessionSide,
 } from "../../../plugins/transcript/contract.web.ts";
+export { followLinks } from "./follow-links.ts";
 export {
 	type Follow,
 	type FollowOptions,
@@ -396,12 +410,11 @@ export {
 	useHeldAll,
 	useHeldOutcome,
 } from "./held.ts";
+export { LinkBase, useLinkHref } from "./link.ts";
 export { type Popup, usePopup } from "./popup.ts";
 export {
 	type Face,
-	followLink,
 	homePath,
-	type LinkClick,
 	navigate,
 	type OnPiece,
 	type Route,
@@ -422,10 +435,10 @@ export { useNarrowViewport } from "./viewport.ts";
  * The page's root: the one component the base renders inside the page's host (the chrome plugin's: the top bar, the
  * navigator and the route's view). The first by plugin name is used; a second is reported.
  */
-export const PageRoot = defineRegistry<ComponentType, ComponentType | undefined>("p4.page-root", { version: 1 });
+export const PageRoot = defineRegistry<ComponentType, ComponentType | undefined>("pi.page-root", { version: 1 });
 
 /** The page's connection to its server, as the base follows it: connecting, connected, or waiting to retry. */
-export const PageConnection = defineRegistry<ConnectionState, ConnectionState>("p4.page-connection", { version: 1 });
+export const PageConnection = defineRegistry<ConnectionState, ConnectionState>("pi.page-connection", { version: 1 });
 
 /** A component a plugin offers others to place, named once, with the props it takes (`defineComponent`). */
 export type ComponentToken<Props> = { readonly name: string; readonly "~props"?: (props: Props) => Props };
@@ -491,7 +504,7 @@ export function componentOf<Props>(
  * with `replaces` by plugin name wins, else the first plain one; a second of either kind is reported.
  */
 export const Components = defineRegistry<readonly ComponentEntry[], ReadonlyMap<string, TableItem<ComponentEntry>>>(
-	"p4.components",
+	"pi.components",
 	{ version: 1 },
 );
 

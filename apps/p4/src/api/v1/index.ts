@@ -7,10 +7,10 @@
 // the things layer's shared names and kinds (`Workspace`, the shared types), every built-in kind and interface
 // (`NotesKind`, the environments plugin's `MachineV1`, `ThisDevice` and its picker `Machines`, the secrets plugin's
 // `VaultV1` and `FileVaultKind`, the backup plugin's `BackupKind`, the tools plugin's `CodingToolsKind`, the prompt
-// plugin's `InstructionsKind`) and the control plugin's `ControlPlugins`; later items add theirs. Their files are base
-// files. Those files import this module in turn: what they use of it at their top level is Chord's (a re-export,
-// evaluated first) or `plugin()` (declarations only at its module's top level), never another name this module defines
-// itself.
+// plugin's `InstructionsKind`), the control plugin's `ControlPlugins` and the files plugin's `Files`; later items add
+// theirs. Their files are base files. Those files import this module in turn: what they use of it at their top level
+// is Chord's (a re-export, evaluated first) or `plugin()` (declarations only at its module's top level), never another
+// name this module defines itself.
 
 import type { TableDefinition } from "@earendil-works/chord";
 import {
@@ -30,7 +30,7 @@ import { SessionId } from "./ids.ts";
 
 // Chord's root, less its definers of names (`local`, `remote`, `defineRegistry`, `defineTable`, `defineDocument`,
 // `defineJob`, `defineMessages`, `defineColumns`, `hostKind`): a plugin names what it declares through `plugin()`
-// ("Names", target §2); the base declares its own `p4.` names with Chord's definers directly. `defineFacet` is this
+// ("Names", target §2); the base declares its own `pi.` names with Chord's definers directly. `defineFacet` is this
 // module's own, `RunState` the sessions plugin's.
 export {
 	type AcceptsTable,
@@ -530,6 +530,8 @@ export {
 	type MentionWhere,
 	PartyMention,
 } from "../../../plugins/mentions/contract.ts";
+// How a source ranks a label against a query, one scale on every host (a server's search too, target §18).
+export { rankLabel } from "../../../plugins/mentions/rank.ts";
 export { MySignIn, MySignIns } from "../../../plugins/sign-in/contract.ts";
 // The things layer's shared names. Its modules import this one in turn, so this module is the entry: importing
 // one of them (`contract.ts`, `interface.ts`, `messages.ts`) before this module throws a `ReferenceError`; plugins
@@ -827,6 +829,9 @@ export {
 	MachineV1,
 	ThisDevice,
 } from "../../../plugins/environments/contract.ts";
+// The files plugin's object (target §4, "Calls naming another thing"): a machine's files as a person reaches them and
+// what it answers.
+export { FileContent, FileEntry, Files, FilesCursor, FilesPage } from "../../../plugins/files/contract.ts";
 // The home app's token.
 export { HomeApp } from "../../../plugins/home/contract.ts";
 export { type NotebookId, NotesKind, NotesView } from "../../../plugins/notes/contract.ts";
@@ -834,8 +839,10 @@ export { type InstructionsId, InstructionsKind } from "../../../plugins/prompt/c
 // The providers plugin's contract (target §7, §14): the model provider interface, its built-in kinds, a model's summary
 // and the model lists.
 export {
+	AttemptId,
 	BUILT_IN_MODEL_PROVIDERS,
 	type BuiltInModelProvider,
+	flowOf,
 	ModelId,
 	ModelInfo,
 	ModelProviderInfo,
@@ -844,9 +851,12 @@ export {
 	NewSessionModels,
 	type ProviderId,
 	ProviderRows,
-	type ProviderTypeId,
+	ProviderTypeId,
 	SessionModels,
 } from "../../../plugins/providers/contract.ts";
+// The built-in providers' pi-ai ids and names, in `BUILT_IN_MODEL_PROVIDERS`' order, and the one maker of their
+// `ProviderTypeId` (the login import maps a found key's provider to its kind).
+export { BUILT_IN_PROVIDERS, providerTypeOf } from "../../../plugins/providers/kinds.ts";
 export { FileVaultKind, VaultV1 } from "../../../plugins/secrets/contract.ts";
 // The sessions plugin's shared names (target §9, §20): the agent thing, the session workspace kind, its summary and
 // its readers' read mark, the session defaults, a conversation's run, where a session starts, the nullable choices,

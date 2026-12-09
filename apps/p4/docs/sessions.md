@@ -9,19 +9,19 @@ server and worker side.
 | --- | --- | --- |
 | server | `session.ts` the workspace kind; `agent-thing.ts` the agent thing over `store.ts`/`tables.ts`; `session-access.ts` (`SessionAccess`); `own-agent.ts` (the worker's object); `facts.ts` (row facts); `start-pass.ts`, `sweep.ts`; `defaults.ts` | – |
 | worker | `holding.ts` (what the agent holds, and the session's objects: its `Workspace` and agent thing, held as its worker; a list published only while both are live), `tools.ts` (the agents' tools: session defaults' make, read and edit, the session make), `settings.ts` (what it follows), `reporter.ts` (what it reports), `start.ts`; `agent-conversation.ts`: `AgentConversation`, one follow per conversation | – |
-| page | `web.tsx`, `session-mark.tsx`, `status.ts` (`markOf`) | `Transcript`, `SessionComposer`, `Composer`, `SenderLine`, `toolCard`, `entryRenderer`, `composerPart` (`ComposerParts`); the view `p4.transcript.session` |
+| page | `web.tsx`, `session-mark.tsx`, `status.ts` (`markOf`) | `Transcript`, `SessionComposer`, `Composer`, `SenderLine`, `toolCard`, `entryRenderer`, `composerPart` (`ComposerParts`); the view `pi.transcript.session` |
 
 The shared names come through `/v1`: `SessionWorkspace`, `AgentKind`, `ReadAt`, `SessionSummary`, `AgentConversation`,
 `MAIN_CONVERSATION`, `conversationKey`; server code gets `SessionStart` from `/v1/server`.
 
 ### The session workspace
 
-`p4.sessions.session` is a leaf workspace with `agent: true`: the things layer puts the party "this
+`pi.sessions.session` is a leaf workspace with `agent: true`: the things layer puts the party "this
 session's agent" into it in its make commit, so the agent holds the session's providers, tools and machines from the
 start. Its `making` resolves the input and names the agent thing as its **fixed thing**, made in the same commit
 (`sessions/session.ts:15-34`).
 
-- **A field the form leaves out** comes from the nearest session defaults (`p4.sessions.defaults`),
+- **A field the form leaves out** comes from the nearest session defaults (`pi.sessions.defaults`),
   read as the server. An explicit `null` stays `null`: `location: null` means a folder of its own, never "inherit".
 - **`requires`** is checked again just before the commit: a model the new session's agents are offered there, and the
   maker's Use (an agent's Work) on the start machine.
@@ -32,7 +32,7 @@ start. Its `making` resolves the input and names the agent thing as its **fixed 
 
 ### The agent thing
 
-`p4.sessions.agent` (`AgentKind`), one per session, no `make` (made with its session, fixed there). Its
+`pi.sessions.agent` (`AgentKind`), one per session, no `make` (made with its session, fixed there). Its
 ticks are the per-session rights over the agents, each at the lowest rung that has it:
 
 | Tick | For | At least | Gives |
@@ -109,7 +109,7 @@ starts a worker.
 
 ### The transcript
 
-**`AgentConversation { session, conversation }`** (`p4.sessions.agent-conversation`) on the worker,
+**`AgentConversation { session, conversation }`** (`pi.sessions.agent-conversation`) on the worker,
 served by the sessions plugin and drawn by the transcript plugin: `view` (Durable's conversation view, images as
 references, mentions' expansions emptied), `entries(query)` (earlier pages, at most 100), `image(ref)` (bytes),
 `submit({ parts, requestId })` (words and mentions), `abort()`. One local object per conversation follows Durable's
@@ -129,10 +129,12 @@ card with `toolCard(self, name, card)`.
 - `SessionComposer { session, conversation, ref? }`: the field wired to `submit` and `abort`, `ModelPicker` over A
   in its footer (the ghost look; plain text without Configure), and `check` over the mentions plugin's `Mentions` (held
   beside the feed: the same worker, never a start of its own). Renders nothing without Send. A pick and a send go out
-  at once, unordered: a send right after a pick may go to the previous model.
+  at once, unordered: a send right after a pick may go to the previous model. No model to answer (none offered here,
+  or the choice no longer offered: `useModelNotice`) is said above the field.
 - `Composer`: the field alone, its parts from `ComposerParts` (buttons beside Send and below, completions at their
   triggers; target §18). Its `draft` key (`<session>/<conversation>`) keeps the draft per person and device across page
-  loads; a stored draft the chips' schema refuses (an older shape) is dropped.
+  loads; a stored draft the chips' schema refuses (an older shape) is dropped. `state` (`{ text, live }`) is a warning
+  without a × above the field while it is given; `notice` an event with a ×.
 
 `Transcript` and `SessionComposer` hold the feed through `useHeld`: one reference between them. A plugin swaps one for
 every session view with `componentOf(Transcript, Terse, { replaces: true })` (`Components`: the declared replacement
@@ -151,7 +153,7 @@ A request id is its sender's own: a retry with the same id sends once. The serve
 hold worker objects (the route and `admitBySessionAccess` admit them; the start pass holds `SessionStart`), but an input has an
 author, so `submit` refuses them; agents' inputs go through `SessionHarness.submit` with an author of their own.
 
-**Who sent an input:** the feed records the admitted person as the input's author: Durable's entry `p4.harness.input`
+**Who sent an input:** the feed records the admitted person as the input's author: Durable's entry `pi.harness.input`
 (`INPUT_ENTRY`) with `{ author, mentions? }` (`InputAuthor`: a person, another session's agent, a subagent), and the
 model's user message starts with a sender block the harness writes. Read the author with `inputAuthor(entry)`, the
 mentions with `inputMentions(entry)` and the words with `saidParts(parts, entry)` (`/v1`), never by parsing text. The
@@ -167,7 +169,7 @@ block keeps its index), and the user row draws a chip per stored mention from it
 
 ### Read marks
 
-`ReadAt` (`p4.sessions.read-at`) is a mark per person and session: the newest answer's time they
+`ReadAt` (`pi.sessions.read-at`) is a mark per person and session: the newest answer's time they
 have seen, an answer's time being its assistant message's `timestamp` (`entry.model[0].timestamp`), the clock of the
 summary's `answeredAt`. It only rises. The session is unread while `answeredAt` is above the mark (`unread(ReadAt, ...)` in a Selection,
 `markOf(row)` on the page); a row with no stored mark is never unread.
@@ -274,17 +276,17 @@ Paths under `apps/p4/plugins/`.
   `sessions/agent-conversation.ts:31-106`.
 - The page model and rows: `transcript/conversation-model.ts:44-201`, `transcript/live-store.ts:70-150`,
   `transcript/rows.ts:85-159, 256-313`, `transcript/row-cache.ts:7-29`.
-- Extension points: `transcript/contract.web.ts:163-283`; the smallest card: `transcript/codemode-card.ts:8-12`.
-- Read marks: `transcript/shown.ts:9-69`, `transcript/session-view.tsx:61-87`, `transcript/mark-read.ts:17-28`.
+- Extension points: `transcript/contract.web.ts:169-289`; the smallest card: `transcript/codemode-card.ts:8-12`.
+- Read marks: `transcript/shown.ts:9-69`, `transcript/session-view.tsx:66-92`, `transcript/mark-read.ts:17-28`.
 
 ## Don't copy
 
 - `sessions/reporter.ts:442-448`: `pi.agent` read through a structural cast; use Durable's `AgentDoc`.
 - An inline `subscribe` for `useSyncExternalStore` (`transcript/transcript-context.ts:38-41`,
-  `transcript/session-composer.tsx:44-47`): it resubscribes every render. Keep it stable
+  `transcript/session-composer.tsx:59-62`): it resubscribes every render. Keep it stable
   (`transcript/conversation-model.ts:72-76`).
 - `sessions/holding.ts`, `transcript/list/virtual-list.tsx`: correct but dense; read to
-  understand, don't imitate. `transcript/stand-ins/` waits for Elanor components.
+  understand, don't imitate. `transcript/stand-ins/` (Markdown, Marker, Ticker) waits for Elanor components.
 
 ## Planned (target-api §9, §20)
 

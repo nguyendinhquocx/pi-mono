@@ -144,7 +144,7 @@ const APPS: readonly Mutation[] = [
 		find: 'if (asked !== undefined) return { kind: "app", app: asked, root: rootOf(asked, path) };',
 		replace: "",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'p4.admin.app@-'",
+		fails: "expected: 'pi.admin.app@-'",
 	},
 	{
 		rule: "ERNDL-1409 pickApp: `?view=` means no app",
@@ -160,7 +160,7 @@ const APPS: readonly Mutation[] = [
 		find: 'if (anchored !== undefined) return { kind: "app", app: anchored, root: row.workspace };',
 		replace: "",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'p4.coding.app@coding'",
+		fails: "expected: 'pi.coding.app@coding'",
 	},
 	{
 		rule: "ERNDL-1409 pickApp: the nearest anchored app is the deepest row",
@@ -176,7 +176,7 @@ const APPS: readonly Mutation[] = [
 		find: "if (anchored !== undefined) return",
 		replace: "if (anchored !== undefined && row.present) return",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'p4.coding.app@coding'",
+		fails: "expected: 'pi.coding.app@coding'",
 	},
 	{
 		rule: "ERNDL-1409 pickApp: an anchored `?app=` takes the nearest row of its root kind as its root",
@@ -208,7 +208,7 @@ const APPS: readonly Mutation[] = [
 		find: "const app = byId(installDefault) ?? apps.firstGlobal;",
 		replace: "const app = byId(installDefault);",
 		tests: [`${T}/test/app-order.test.ts`],
-		fails: "expected: 'p4.admin.app@-'",
+		fails: "expected: 'pi.admin.app@-'",
 	},
 	{
 		rule: "ERNDL-1409 home: the picked app is written into the address in place (in a browser)",
@@ -941,14 +941,6 @@ const PEOPLE_PAGES: readonly Mutation[] = [
 		replace: 'const member = source.person !== "" || source.person === "" ? undefined',
 		tests: [`${T}/test/locate.test.ts`],
 	},
-	{
-		rule: "ERNDL-1273 r2: Sign-ins and account leaves a modified click to the browser (in a browser)",
-		file: `${T}/person-view.tsx`,
-		find: 'onClick={(event) => followLink(event, "/me")}',
-		replace:
-			'onClick={(event) => { event.preventDefault(); followLink({ ...event, button: 0, ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, preventDefault: () => {} }, "/me"); }}',
-		tests: [`${T}/test/person-view.test.ts`],
-	},
 ];
 
 /** ERNDL-1410: whole levels through `Workspace.children`, inert ancestors, whole lists, Selections. */
@@ -1300,7 +1292,7 @@ const NAMES_1539: readonly Mutation[] = [
 		find: 'return name.slice(0, name.lastIndexOf(".")) as PluginName;',
 		replace: 'return name.slice(0, name.indexOf(".")) as PluginName;',
 		tests: [`${T}/test/contract.test.ts`],
-		fails: "p4.notes declares p4.notes.notes",
+		fails: "pi.notes declares pi.notes.notes",
 	},
 	{
 		rule: "ERNDL-1539 r1: the descendants list splits the kind names the page joined with `,`",
@@ -3769,7 +3761,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: `${T}/world.ts`,
 		find: 'const CHILDREN: ViewShape = { rows: { kind: "lines" }, depth: "here", sort: [] };',
 		replace:
-			'const CHILDREN: ViewShape = { rows: { kind: "kinds", kinds: ["p4.things.plain"] }, depth: "here", sort: [] };',
+			'const CHILDREN: ViewShape = { rows: { kind: "kinds", kinds: ["pi.things.plain"] }, depth: "here", sort: [] };',
 		tests: [WORKSPACE_OBJECT],
 	},
 	{
@@ -4935,7 +4927,7 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/make.test.ts`],
 	},
 	{
-		rule: "ERNDL-1249 r1: a fixed thing's `making` is written down as its own `p4.things.making` job",
+		rule: "ERNDL-1249 r1: a fixed thing's `making` is written down as its own `pi.things.making` job",
 		file: `${T}/make.ts`,
 		find: 'const answer = await prepare(\n\t\t\tstore,\n\t\t\tpart,\n\t\t\t"thing",\n\t\t\t(hooks) => hooks.makingThing?.({ thing: made.thing, workspace, input, by }, ctx),\n\t\t\tctx,\n\t\t);',
 		replace:

@@ -95,9 +95,19 @@ export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 export { createFitImagesExtension, fitImages } from "@earendil-works/pi-durable/images/fit";
 export { StoreStorage } from "@earendil-works/pi-durable/storage/store";
 export { createCodingTools, type ImageProcessor, imageLimits } from "@earendil-works/pi-durable/tools";
-// pi-env's client, for machine kinds' environments (This device through its daemon, remote machines); the daemons it
-// starts are found by `piEnvDaemons` (exported below).
-export { Connection, LocalExecutionEnv, RemoteExecutionEnv } from "@earendil-works/pi-env";
+// pi-env's client, for machine kinds' environments (This device through its daemon, remote machines: an SSH host's
+// connection, a Radius machine's relayed channel as a `Transport`); the daemons it starts are found by `piEnvDaemons`
+// (exported below).
+export {
+	Connection,
+	LocalExecutionEnv,
+	RemoteExecutionEnv,
+	type RemotePlatform,
+	type SshConnectOptions,
+	sshConnection,
+	type Transport,
+	type TransportEvents,
+} from "@earendil-works/pi-env";
 export { type MachineEnvironment, MachineEnvs } from "../../../plugins/environments/contract.worker.ts";
 export { againWhen } from "../../../plugins/harness/again-when.ts";
 export {
@@ -123,6 +133,7 @@ export {
 	MentionExpanders,
 	type MentionTypeWorker,
 	mentionExpander,
+	type ToolsAt,
 } from "../../../plugins/mentions/contract.worker.ts";
 export { type ThingMentionWorker, thingMention } from "../../../plugins/mentions/things-type.ts";
 // The providers plugin's request code by kind: a model provider kind's requests on the worker (target §7, §19).
@@ -214,11 +225,11 @@ export type WorkerRuntime = {
 };
 
 /** The worker's process values (`WorkerRuntime`), served by the base. */
-export const WorkerRuntime = defineRegistry<never, WorkerRuntime>("p4.worker-runtime", { version: 1 });
+export const WorkerRuntime = defineRegistry<never, WorkerRuntime>("pi.worker-runtime", { version: 1 });
 
 /**
  * Work that keeps the worker alive besides holds, calls and jobs: each plugin contributes a count, fixed or a
  * watchable (the harness: 1 while a run is active). The runner's worker facet stops the worker once every count and
  * its host's activity stayed 0 for its idle time. The composed value is the sum.
  */
-export const WorkerBusy = defineRegistry<number, number>("p4.worker-busy", { version: 1 });
+export const WorkerBusy = defineRegistry<number, number>("pi.worker-busy", { version: 1 });

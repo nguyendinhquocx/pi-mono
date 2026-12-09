@@ -43,7 +43,7 @@ import { collect } from "../things/collect.ts";
 import { transcriptPlugin } from "./plugin.ts";
 
 /** The plugin's names on the page: its component tokens. */
-const transcriptWeb = plugin("p4.transcript");
+const transcriptWeb = plugin("pi.transcript");
 
 /**
  * What a transcript shows and reports: a session's conversation, and `onShown`, called with the newest answer's time
@@ -137,6 +137,12 @@ export type ComposerProps = {
 	 * root again.
 	 */
 	readonly notice?: { readonly text: string; readonly onClose: () => void } | undefined;
+	/**
+	 * A state from the placing view (no model to answer here), shown above the field first, a warning without a ×, while
+	 * it is given; `live` when it started while the person watched (it is announced then), not when it was there as the
+	 * placing view's data arrived. Keep the same object while it shows: a new one renders the composer's root again.
+	 */
+	readonly state?: { readonly text: string; readonly live: boolean } | undefined;
 	/**
 	 * Items for the row below the field that are not sent (model pickers, figures). Memoize it: a new element renders
 	 * the composer's root again.

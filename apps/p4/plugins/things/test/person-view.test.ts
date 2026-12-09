@@ -1,4 +1,4 @@
-// The person page (`person-view.tsx`, the view `p4.things.person`) in a browser, hosted as a host's tab
+// The person page (`person-view.tsx`, the view `pi.things.person`) in a browser, hosted as a host's tab
 // shows it (the components probe's `person`, by the view order), on the real store and the World's `Locate`: anyone who
 // sees a person in Team's people sees their name and where they come from, an owner marked Owner (also on their own
 // page, once); the person themself and the owners see their details (`PersonDetails`); a guest (a Viewer by invite)
@@ -33,7 +33,7 @@ describe("a person's page on every page", { skip: BROWSER_SKIP }, () => {
 		else {
 			assert.ok(await w.gone("[data-things-person-details]"));
 			// A member or a guest is neither Leo nor an owner: no `Person` hold sent.
-			assert.ok(!(await w.holds()).some(({ contract }) => contract === "p4.things.person"));
+			assert.ok(!(await w.holds()).some(({ contract }) => contract === "pi.things.person"));
 		}
 		// Only Leo renames Leo.
 		assert.ok(await w.gone("[data-things-rename-input]"));
@@ -50,7 +50,7 @@ describe("a person's own page", { skip: BROWSER_SKIP }, () => {
 			await recordFrames(w.page);
 			await w.probe("person", { p: me });
 			await w.shows("[data-things-person-groups]");
-			const hold = (await sentHolds(w.page)).find((frame) => frame.contract === "p4.things.person");
+			const hold = (await sentHolds(w.page)).find((frame) => frame.contract === "pi.things.person");
 			assert.ok(hold !== undefined);
 			const follows = (await sentFrames(w.page)).filter((frame) => frame.kind === "follow" && frame.id === hold.id);
 			assert.deepEqual(follows, []);
@@ -114,30 +114,6 @@ describe("a person's own page", { skip: BROWSER_SKIP }, () => {
 		}
 	});
 
-	it("leaves a modified click on Sign-ins and account to the browser", async () => {
-		// Astra, ERNDL-1273 round 2: Ctrl-click navigated this tab.
-		const w = await pageWorld();
-		try {
-			await w.probe("person", { p: w.page.as.person });
-			const link = "[data-things-person-account]";
-			await w.shows(link);
-			// Read at the document after the page's handler, then cancelled there so no tab opens.
-			const prevented = await w.page.browser.evaluate(`(() => {
-				let prevented;
-				const read = (event) => { prevented = event.defaultPrevented; event.preventDefault(); };
-				document.addEventListener("click", read, { once: true });
-				document.querySelector(${JSON.stringify(link)}).dispatchEvent(
-					new MouseEvent("click", { button: 0, ctrlKey: true, bubbles: true, cancelable: true }),
-				);
-				return prevented;
-			})()`);
-			assert.equal(prevented, false);
-			assert.notEqual(await w.page.browser.evaluate("location.pathname"), "/me");
-		} finally {
-			await w.close();
-		}
-	});
-
 	it("names a person with a role from above where it comes from", async () => {
 		const w = await pageWorld({ as: "admin" });
 		try {
@@ -160,7 +136,7 @@ describe("a person's own page", { skip: BROWSER_SKIP }, () => {
 			const heading = `document.querySelector("[data-things-person] h1")?.textContent`;
 			await w.recordFrames();
 			await browser.call("Page.addScriptToEvaluateOnNewDocument", {
-				source: `window.gate.match = "p4.things.person"`,
+				source: `window.gate.match = "pi.things.person"`,
 			});
 			await w.probe("person", { p: leo });
 			await gatedFrames(w.page);

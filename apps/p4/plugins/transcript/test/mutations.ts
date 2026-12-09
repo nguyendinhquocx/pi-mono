@@ -290,14 +290,6 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${T}/test/cards.test.ts`],
 	},
 	{
-		rule: "a row's failure is no alert",
-		file: `${T}/stand-ins/notice.tsx`,
-		find: 'role={kind === "event" ? "alert" : undefined}',
-		replace: 'role={kind !== "state" ? "alert" : undefined}',
-		tests: PAGE,
-		fails: "no alert inside the transcript",
-	},
-	{
 		rule: "a fence right after a quote opens the message's own code",
 		file: `${T}/quote-text.ts`,
 		find: "if (fence === undefined && marker !== undefined) fence = marker;",
@@ -577,6 +569,22 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "const slots = props.slots ?? ALL_SLOTS;",
 		tests: [`${T}/test/composer-buttons.test.ts`],
 		fails: "no button beside Send",
+	},
+	{
+		rule: "a Markdown link to the page's own origin goes under the host's link base",
+		file: `${T}/stand-ins/markdown.tsx`,
+		find: "if (url?.origin !== location.origin) return address;",
+		replace: "return address;",
+		tests: [`${T}/test/markdown.test.ts`],
+		fails: "an own link under the link base",
+	},
+	{
+		rule: "a person's or an agent's chip in the composer fills its place in the field, its label whole",
+		file: `${T}/mention-chip.module.css`,
+		find: ".inField > * {\n\tmax-inline-size: 100%;\n}",
+		replace: "",
+		tests: [`${T}/test/mention-chip.test.ts`],
+		fails: "shows whole in the composer",
 	},
 ];
 
