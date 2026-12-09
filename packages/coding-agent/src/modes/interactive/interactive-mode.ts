@@ -5015,8 +5015,8 @@ export class InteractiveMode {
 
 	/**
 	 * Builtin Ctrl+G: open the scratchpad window without stopping the TUI. The in-flight
-	 * transaction is tracked on the instance so a second Ctrl+G is refused instead of
-	 * silently stacking windows that would fight over the same editor snapshot.
+	 * transaction is tracked on the instance so a second Ctrl+G re-shows the same window
+	 * instead of stacking windows that would fight over the same editor snapshot.
 	 */
 	private async openPromptScratchpad(
 		plan: Extract<PromptEditorPlan, { kind: "builtinScratchpad" }>,
@@ -5086,7 +5086,8 @@ export class InteractiveMode {
 			editorGeneration: this.promptEditorGeneration,
 			customEditorActive: this.editor !== this.defaultEditor,
 		};
-		const plan = planScratchpadApply(result, snapshot, current);
+		const composerIsEmpty = this.editor.getText().trim() === "";
+		const plan = planScratchpadApply(result, snapshot, current, composerIsEmpty);
 		if (plan.action === "apply") {
 			this.editor.setText(result.content ?? "");
 			// Consume succeeded: the published submit file is no longer needed as recovery.
@@ -5112,17 +5113,6 @@ export class InteractiveMode {
 
 	private bumpPromptEditorGeneration(): void {
 		this.promptEditorGeneration += 1;
-		// TEMP UAT instrumentation (remove before DONE): identify which call site
-		// bumps the generation while a scratchpad transaction is in flight.
-		try {
-			if (this.pendingScratchpad !== undefined) {
-				const stack = (new Error().stack ?? "").split("\n").slice(2, 6).join(" | ");
-				const logPath = path.join(process.env.LOCALAPPDATA ?? "", "quoc-li-prompt-scratchpad", "gen-bump.log");
-				fs.appendFileSync(logPath, `${new Date().toISOString()} gen=${this.promptEditorGeneration} ${stack}\n`);
-			}
-		} catch {
-			/* diagnostics only */
-		}
 	}
 
 	// =========================================================================

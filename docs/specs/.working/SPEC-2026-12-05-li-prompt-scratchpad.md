@@ -1,4 +1,4 @@
-# Spec: Li Prompt Scratchpad — Ctrl+G mở window riêng, TUI vẫn sống (v2.8 final — 5 vòng review, ~75 findings xử lý)
+# Spec: Li Prompt Scratchpad: Ctrl+G mở window riêng, TUI vẫn sống (v2.8-r2, UAT refinement 2026-12-09)
 
 ## Context Snapshot
 - Repo code: `D:\pcloud\workspace\code\pi-mono-li` (branch `li/stable`) + toolkit `D:\pcloud\workspace\code\python` (phase 2).
@@ -76,10 +76,10 @@ resolvePromptEditorPlan():          // chỉ khi APP_NAME === "li"
     - Esc abort restore queued text đi qua `setText` (~5129) → tăng;
     - Custom editor KHÔNG quan sát được mutation (không phát onChange chuẩn) → **fail-closed**: apply tự động bị vô hiệu, kết quả luôn vào recovery + showStatus.
     - Scratchpad-apply qua path riêng không increment (hoặc increment rồi restore snapshot — chốt khi code, invariant: apply scratchpad không khiến lần Ctrl+G sau nhầm conflict).
-  - So sánh + `setText` trong cùng bước synchronous — **không `await` giữa check và apply**. Policy bảo thủ: đổi-rồi-hoàn-vẫn coi conflict → recovery. Tests: gõ/xóa/paste, ABA rỗng-và-không-rỗng, replace custom editor, switch đi-về, Esc restore queue, `setEditorText` extension.
+  - So sánh + `setText` trong cùng bước synchronous, **không `await` giữa check và apply**. Generation mismatch là conflict, trừ khi cùng session, default editor vẫn active và composer hiện tại đang rỗng: khi đó không có unsent text để ghi đè, nên apply scratchpad draft (phổ biến sau khi user gửi prompt đã copy từ scratchpad). Nếu composer có nội dung, session đổi hoặc custom editor active thì giữ recovery. ABA vẫn conflict khi composer đang có unsent text. Tests: gõ/xóa/paste, submit làm rỗng composer, nhập prompt kế tiếp, ABA, replace custom editor, switch đi-về, Esc restore queue, `setEditorText` extension.
   - Spawn `powershell.exe -NoLogo -NoProfile -ExecutionPolicy Bypass -File wrapper.ps1 …` `stdio:"ignore"` + `windowsHide:true`; KHÔNG `ui.stop()`.
   - **try/catch/finally toàn lifecycle**: mọi failure normalize `{status:"failed", message}`; `pendingScratchpad` clear trong `finally`; `requestRender` chỉ khi UI active. Không cleanup file sau spawn trừ khi wrapper đã exit (await luôn trước finally trong flow sống).
-  - Hoàn tất (wrapper đã publish `submit-<txn>.md` + exit): Li đọc published file → check `{sessionId, editorGeneration}` khớp → apply `setText` → **Li xóa recovery file sau khi consume thành công**; conflict/failed → KHÔNG đè: showStatus "nội dung giữ tại <path>". Li chết → published file tự nhiên là recovery. Li `finally` rmSync chỉ dọn khi wrapper đã exit và consume xong.
+  - Hoàn tất (wrapper đã publish `submit-<txn>.md` + exit): Li đọc published file → so `{sessionId, editorGeneration}` → apply khi snapshot khớp; nếu generation lệch thì chỉ apply khi cùng session, default editor active và composer hiện tại rỗng; các conflict khác giữ recovery + showStatus "nội dung giữ tại <path>". **Li xóa recovery file sau khi consume thành công**. Li chết → published file tự nhiên là recovery. Li `finally` rmSync chỉ dọn khi wrapper đã exit và consume xong.
 - `handleOpenExternalEditor()`: builtin path bỏ `ui.stop()/ui.start()`; guard `pendingScratchpad` per-instance; extension dialog Ctrl+G giữ behavior cũ (out of scope v1).
 
 ## 4. Wrapper script (PowerShell state machine) (giải A-F1/F6/F9, B-F2/F3/F5/F6/F7/F8/F9/F10)
@@ -111,7 +111,7 @@ resolvePromptEditorPlan():          // chỉ khi APP_NAME === "li"
 - **Marker atomic + mapping** (giải FULL-F5): launcher ghi marker atomic (temp+rename): nội dung `normal-exit` iff micro exit code 0; `exit=<N>` iff N≠0; launcher chết trước khi ghi (X/Alt-F4) → không marker → best-effort/close path; malformed marker → RECOVERY không đoán.
 - **Publish protocol** (giải A-F1/B-F2 — thứ tự bắt buộc): khi outcome ≠ LAUNCH_FAILURE → atomic publish `prompt.md` → `<stateDir>\submit-<txn>.md` (copy vào temp unique **trong state dir** — same volume — flush/close → rename; bounded retry). Publish thành công → dọn temp scripts + xóa txn-<txn>.lock (update atomic) → exit tương ứng outcome. Publish thất bại → KHÔNG xóa gì, giữ temp, exit 6 + ghi path vào `wrapper-error-<txn>.txt`.
 - **Geometry per-session** (thống nhất 1 source + 1 writer — giải A-F2/B-F5/FULL-F2): file duy nhất `geometry-<sessionId>.ini`; **wrapper là OWNER GHI DUY NHẤT** (tracking mỗi giây + ghi lúc submit/hide-trigger; daemon KHÔNG ghi — chỉ MoveWindow/WinShow, không hide-file; rect fresh vì tracking liên tục kể cả khi ẩn). Format INI + atomic replace (temp unique same-volume + rename + flush/close) + timestamp mỗi ghi (phòng mở rộng writer sau); last-timestamp-wins. Hai transaction cùng session không xảy ra đồng thời (pendingScratchpad chặn trong instance). Restore khi lần đầu thấy window — port helpers note (bounding virtual-screen + corner fallback 24px + clamp; giới hạn bounding-box ghi rõ); **placement cascade**: EnumWindows window class prefix `quoc-li-prompt-` sống → rect giao window prompt khác → offset +32px clamp work area (hết chỗ → overlap chấp nhận); mỗi giây `GetWindowRect` giữ rect cuối (best-effort — resize ngay trước Ctrl-Q có thể mất, chấp nhận); lỗi geometry KHÔNG chặn publish.
-- **Ctrl+G cùng instance lần 2**: `pendingScratchpad` showStatus. Multi-instance: N session song song bình thường.
+- **Ctrl+G cùng instance lần 2**: nếu transaction còn sống, re-show + foreground đúng window theo class; không tạo transaction/window mới. Multi-instance: N session song song bình thường.
 
 ## 5. AHK daemon prompt — **V1 (owner chốt 2026-12-05: làm luôn, không phase 2)**
 - Daemon AHK persistent riêng hoàn toàn (`li_prompt_scratchpad.ahk`), KHÔNG share process/state với daemon note.
@@ -151,8 +151,8 @@ resolvePromptEditorPlan():          // chỉ khi APP_NAME === "li"
 ## Acceptance
 1. Ctrl+G: window riêng class `quoc-li-prompt-<txn>` mở ≤3s; **TUI render tiếp**; prompt.md khởi tạo với nội dung editor hiện có.
 2. Ctrl-S + Ctrl-Q → submit; nội dung nạp đúng; `submit-<txn>.md` + lock + temp dọn sạch sau consume.
-3. **Multi-instance**: 2+ session Ctrl+G đồng thời → window độc lập, không chồng lấn (cascade), submit đúng session; cùng instance Ctrl+G lần 2 → showStatus; stale (li+wrapper đều chết) → cleanup an toàn; **wrapper sống dù Li chết → window không bị dọn**.
-4. Conflict: submit prompt trong Li khi scratchpad mở (generation tăng) → KHÔNG ghi đè, recovery tại `submit-<txn>.md` + showStatus; ABA (rỗng→gõ→submit→rỗng) vẫn conflict → recovery.
+3. **Multi-instance**: 2+ session Ctrl+G đồng thời → window độc lập, không chồng lấn (cascade), submit đúng session; cùng instance Ctrl+G lần 2 khi window ẩn → re-show cùng window, không spawn trùng; stale (li+wrapper đều chết) → cleanup an toàn; **wrapper sống dù Li chết → window không bị dọn**.
+4. Conflict: nếu generation đổi nhưng cùng session/default editor và composer đang rỗng, Ctrl-S+Ctrl-Q nạp draft vào composer rỗng; không ghi đè unsent text. Nếu composer có nội dung, session đổi hoặc custom editor active thì KHÔNG ghi đè, giữ `submit-<txn>.md` + showStatus. ABA vẫn conflict khi composer có unsent text.
 5. Alt-v dán ảnh → markdown link **absolute** (`QUOC_MICRO_ABS_IMAGES=1`).
 6. Outcome phân biệt đúng: Ctrl-Q submit vs X/Alt-F4 best-effort vs LAUNCH_FAILURE (không bao giờ coi launch failure là submit; GUI crash/dialog biến mất không submit khi main window còn; marker phân biệt).
 7. Không micro → notepad; settings/VISUAL override thắng; builtin chỉ `APP_NAME==="li"`; failure sau launch KHÔNG tự mở notepad.
@@ -203,7 +203,7 @@ Lens: (a) Li ownership/publish protocol/snapshot generation; (b) wrapper state m
 - Terra r2 Final B (4ed31853, NEEDS REVISION → v2.5): F1 lock sessionId + UTF-8/INI parser cho AHK → mục 1; F2 toggle usable-on-current-desktop + mixed + foreground cuối 1 window → mục 5; F3 latency mâu thuẫn → mục 1 Resolve latency (tách async + đo protocol, không đạt báo owner); F4 Ctrl+T/Ctrl+W lifecycle theo marker → mục 4; F5 geometry concurrent protocol per-session + timestamp → mục Geometry; F6 gates Acceptance 10–11 + per-HWND cloak check + VDA lỗi + hotkey registration → Verify.
 
 ## User Test
-- (chưa chạy)
+- 2026-12-09: owner báo mở window chậm hơn kỳ vọng; baseline cold/warm cần đo. Submit đôi lúc không hiện sau khi paste nội dung vào Li và Enter trong khi scratchpad vẫn mở; gen-bump trace xác nhận paste + submit làm editor generation đổi, recovery được giữ nhưng lần Ctrl+G sau mở từ composer rỗng. Ctrl+Alt+; không hoạt động vì daemon status là stopped; start lại và status xác nhận PID 33208, startup vẫn tắt theo quyết định manual-start. Repair và UAT tiếp tục.
 
 ## Completion Gates
 - [x] Owner chốt Open Questions (2026-12-05)

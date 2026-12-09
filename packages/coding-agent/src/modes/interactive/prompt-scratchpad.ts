@@ -1271,12 +1271,14 @@ function errorMessage(error: unknown): string {
  * Decide what the interactive mode should do with a finished scratchpad transaction.
  * Pure so the conflict policy is unit-testable without instantiating InteractiveMode.
  * The caller must check-then-apply synchronously (no await between planScratchpadApply
- * and setText) so the generation cannot change underneath the decision.
+ * and setText) so the generation cannot change underneath the decision. The optional
+ * composer-empty proof defaults to false, so callers without live editor state fail closed.
  */
 export function planScratchpadApply(
 	result: PromptScratchpadResult,
 	snapshot: ScratchpadSnapshot,
 	current: ScratchpadSnapshot,
+	currentComposerEmpty = false,
 ): ScratchpadApplyPlan {
 	const hasRecoveryPath = result.submitPath !== undefined;
 	switch (result.outcome) {
@@ -1291,6 +1293,18 @@ export function planScratchpadApply(
 				current.sessionId !== snapshot.sessionId ||
 				current.editorGeneration !== snapshot.editorGeneration;
 			if (conflict) {
+				// A stale generation is safe to apply only when the same session/default
+				// editor is still active and has no unsent text to overwrite. This lets a
+				// user submit a copied prompt while continuing to draft in the scratchpad.
+				const canApplyToEmptyComposer =
+					currentComposerEmpty && !current.customEditorActive && current.sessionId === snapshot.sessionId;
+				if (canApplyToEmptyComposer) {
+					return {
+						action: "apply",
+						statusMessage:
+							"Composer is empty; the saved scratchpad draft was loaded, and no unsent text was overwritten.",
+					};
+				}
 				return {
 					action: "preserve",
 					statusMessage: hasRecoveryPath

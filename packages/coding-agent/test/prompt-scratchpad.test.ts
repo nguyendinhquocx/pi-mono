@@ -517,7 +517,7 @@ describe("generation counter over a real editor", () => {
 		expect(getGeneration()).toBe(before + 3);
 	});
 
-	it("bumps on submit-clear so an ABA empty->typed->submitted->empty still conflicts", () => {
+	it("applies a scratchpad draft after the prompt was submitted and the composer is empty", () => {
 		const { editor } = makeEditor();
 		editor.onChange = undefined;
 		const generation = { value: 0 };
@@ -546,7 +546,37 @@ describe("generation counter over a real editor", () => {
 			submitPath: "C:\\state\\submit-x.md",
 			message: "",
 		};
-		expect(planScratchpadApply(result, snapshotAtSpawn, current).action).toBe("preserve");
+		expect(editor.getText()).toBe("");
+		expect(planScratchpadApply(result, snapshotAtSpawn, current, editor.getText().trim() === "").action).toBe(
+			"apply",
+		);
+	});
+
+	it("preserves a new unsent prompt typed after the previous turn was submitted", () => {
+		const { editor, getGeneration } = makeEditor();
+		const snapshotAtSpawn: ScratchpadSnapshot = {
+			sessionId: "s1",
+			editorGeneration: getGeneration(),
+			customEditorActive: false,
+		};
+		editor.setText("sent prompt");
+		editor.handleInput("\r");
+		editor.setText("new unsent prompt");
+		const current: ScratchpadSnapshot = {
+			sessionId: "s1",
+			editorGeneration: getGeneration(),
+			customEditorActive: false,
+		};
+		const result: PromptScratchpadResult = {
+			status: "complete",
+			outcome: "submitted",
+			content: "scratchpad text",
+			submitPath: "C:\\state\\submit-x.md",
+			message: "",
+		};
+		expect(planScratchpadApply(result, snapshotAtSpawn, current, editor.getText().trim() === "").action).toBe(
+			"preserve",
+		);
 	});
 });
 
@@ -571,26 +601,31 @@ describe("planScratchpadApply", () => {
 		if (plan.action === "apply") expect(plan.statusMessage).toBeUndefined();
 	});
 
-	it("preserves on generation change (typed while editing)", () => {
+	it("preserves on generation change when the composer contains unsent text", () => {
 		const current = { ...base, editorGeneration: 9 };
-		const plan = planScratchpadApply(submitted(), base, current);
+		const plan = planScratchpadApply(submitted(), base, current, false);
 		expect(plan.action).toBe("preserve");
 		if (plan.action === "preserve") expect(plan.statusMessage).toContain(submitPath);
 	});
 
-	it("preserves on ABA: content identical but generation moved", () => {
+	it("applies on generation change when the same session's composer is empty", () => {
+		const current = { ...base, editorGeneration: 9 };
+		const plan = planScratchpadApply(submitted(), base, current, true);
+		expect(plan.action).toBe("apply");
+		if (plan.action === "apply") expect(plan.statusMessage).toContain("no unsent text was overwritten");
+	});
+
+	it("preserves an ABA change when there is unsent text in the composer", () => {
 		const current = { ...base, editorGeneration: base.editorGeneration + 2 };
-		const plan = planScratchpadApply(
-			submitted({ content: "" }), // editor was emptied then cleared again
-			base,
-			current,
-		);
+		const plan = planScratchpadApply(submitted({ content: "" }), base, current, false);
 		expect(plan.action).toBe("preserve");
 	});
 
-	it("preserves on session switch and on custom editors (fail-closed)", () => {
-		expect(planScratchpadApply(submitted(), base, { ...base, sessionId: "s2" }).action).toBe("preserve");
-		expect(planScratchpadApply(submitted(), base, { ...base, customEditorActive: true }).action).toBe("preserve");
+	it("preserves on session switch and on custom editors even when the composer is empty", () => {
+		expect(planScratchpadApply(submitted(), base, { ...base, sessionId: "s2" }, true).action).toBe("preserve");
+		expect(planScratchpadApply(submitted(), base, { ...base, customEditorActive: true }, true).action).toBe(
+			"preserve",
+		);
 	});
 
 	it("applies best-effort outcomes with a status note", () => {
