@@ -1,7 +1,7 @@
 # Spec: Li Prompt Scratchpad: Ctrl+G mở window riêng, TUI vẫn sống (v2.8-r2, UAT refinement 2026-12-09)
 
 ## Context Snapshot
-- Repo code: `D:\pcloud\workspace\code\pi-mono-li` (branch `li/stable`) + toolkit `D:\pcloud\workspace\code\python` (phase 2).
+- Repo code: `.` (branch `li/stable`) + toolkit `../python` (phase 2; sibling repository).
 - Hiện trạng Ctrl+G: `getExternalEditorCommand()` (settings.externalEditor → VISUAL → EDITOR → `notepad` win32 / `nano`); `handleOpenExternalEditor()` gọi `ui.stop()`, spawn editor blocking `stdio: inherit`, đọc lại file, `ui.start()`. Khi notepad mở, TUI Li đứng hình.
 - Owner dùng Scratchpad note riêng (Ctrl+Shift+;, class `quoc-micro-scratchpad`, daemon `micro_scratchpad.ahk` persistent + toggle one-shot) — KHÔNG được đụng.
 - Nền tảng micro: `micro.exe` qua shim PATH, plugin `imagepaste` (Alt-v; chỉ ép absolute khi `QUOC_MICRO_ABS_IMAGES=1`), rule Ctrl+V trong `.wezterm.lua` match foreground chứa `micro`.
@@ -25,7 +25,7 @@ Ctrl+G trong Li trên Windows (có micro + WezTerm) mở **Prompt Scratchpad ins
 - **Mỗi Ctrl+G = 1 transaction**: `txn` = 16 byte random hex (32 ký tự `[0-9a-f]` — charset an toàn cho WNDCLASS/FindWindow, entropy 128-bit; peer r3 xác nhận class ≤256 chars không vấn đề), class + workspace `quoc-li-prompt-<txn>`, lock filename **`txn-<txn>.lock`** (per-transaction, không filename chung) tạo bằng **open O_EXCL + write nội dung đầy đủ một lần** (atomic replace temp+rename CHỈ cho các update sau; không dùng cho lần tạo). EEXIST → regenerate txn.
 - State dir `%LOCALAPPDATA%\quoc-li-prompt-scratchpad\`: `txn-<txn>.lock` + `geometry-<sessionId>.ini` (duy nhất, KHÔNG có file geometry chung — FULL-F8) + `submit-<txn>.md` + `micro-exit-<txn>.txt` (marker) + `wrapper-error-<txn>.txt` + recovery.
 - **Lock 2-owner schema** — định dạng **INI** (peer r4: AHK v2 không có JSON parser built-in; IniRead/IniWrite native đã verify production), UTF-8 no-BOM:
-```ini
+```
 [txn]
 id=<32-hex>
 class=quoc-li-prompt-<txn>
@@ -63,7 +63,7 @@ resolvePromptEditorPlan():          // chỉ khi APP_NAME === "li"
 5.                                    → {kind:"command", command:"notepad"|"nano"}
 ```
 - `resolveMicro()`: **PATH-first** — duyệt PATH entries theo thứ tự biến, trong mỗi entry duyệt extension theo **PATHEXT thực tế** (missing → default `.COM;.EXE;.BAT;.CMD`), skip empty/quoted entries, case-insensitive; trả full path cụ thể; **revalidate mỗi lần Ctrl+G** (không cache). Nhánh 4 dùng chính path resolved (quote), không bare name.
-- `resolveWeztermGui()`: `WEZTERM_EXECUTABLE` là **hint** — chỉ nhận nếu file tồn tại và basename là `wezterm-gui.exe`; vắng/sai → đường cài chuẩn `C:\Program Files\WezTerm\wezterm-gui.exe`; không có → builtin không khả dụng.
+- `resolveWeztermGui()`: `WEZTERM_EXECUTABLE` là **hint** — chỉ nhận nếu file tồn tại và basename là `wezterm-gui.exe`; vắng/sai → đường cài chuẩn `%ProgramFiles%\WezTerm\wezterm-gui.exe`; không có → builtin không khả dụng.
 - Fallback semantics: detect thiếu dependency **trước launch** → command fallback; failure **sau khi launch** → báo lỗi + preserve recovery, KHÔNG tự mở notepad, KHÔNG tự ghi đè (A-F7).
 
 ## 3. Builtin flow (Li) (giải A-F1/F4/F7/F8, B-F2/F11/F12)
@@ -202,14 +202,16 @@ Lens: (a) Li ownership/publish protocol/snapshot generation; (b) wrapper state m
 - Terra last-check v2.7 (e7e1a569, NEEDS REVISION → v2.8): H1 handshake/quarantine TOCTOU → atomic-rename claim cùng tên gốc (wrapper rename fail = abort; cleanup winner quarantine-only, không kill trễ) + recovery winner chết giữa claim → mục 1; H2 RECOVERY outcome contract (exit 7, KHÔNG bao giờ auto-apply, giữ file + showStatus) + bảng outcome mở rộng exit 0/2/3/4/6/7 → mục 4; H3 geometry writer mâu thuẫn (mục Geometry + 5b.4 còn ghi daemon save/ini chung) → sửa wrapper sole-writer nhất-quan-hệ; H4 latency đo user-facing window-close→setText ≤500ms + detect→apply riêng → mục 1; M5 Acceptance 12 tách sync segment quanh await + event-loop delay Δ≤100ms + stream-giật là gate cảm quan owner → Acceptance 12; M6 generation token + HWND identity check TRƯỚC MỖI side effect kể cả sau delay (SetTimer chia bước) → mục 5. Đối chiếu 9 fix vòng trước: F1 cơ bản đủ (test mutation path khi code), F5 một phần (recovery handling đã bổ sung), F7 một phần (2 mốc đo đã chốt), F8 một phần (claim rename giải quyết race handshake), F9 một phần (token xuyên suốt đã chốt).
 - Terra r2 Final B (4ed31853, NEEDS REVISION → v2.5): F1 lock sessionId + UTF-8/INI parser cho AHK → mục 1; F2 toggle usable-on-current-desktop + mixed + foreground cuối 1 window → mục 5; F3 latency mâu thuẫn → mục 1 Resolve latency (tách async + đo protocol, không đạt báo owner); F4 Ctrl+T/Ctrl+W lifecycle theo marker → mục 4; F5 geometry concurrent protocol per-session + timestamp → mục Geometry; F6 gates Acceptance 10–11 + per-HWND cloak check + VDA lỗi + hotkey registration → Verify.
 
-## User Test
-- 2026-12-09: owner báo mở window chậm hơn kỳ vọng; baseline cold/warm cần đo. Submit đôi lúc không hiện sau khi paste nội dung vào Li và Enter trong khi scratchpad vẫn mở; gen-bump trace xác nhận paste + submit làm editor generation đổi, recovery được giữ nhưng lần Ctrl+G sau mở từ composer rỗng. Ctrl+Alt+; không hoạt động vì daemon status là stopped; start lại và status xác nhận PID 33208, startup vẫn tắt theo quyết định manual-start. Repair và UAT tiếp tục.
+## User test
+- Owner declared UAT PASS: open speed is acceptable; `Ctrl+Alt+;` works; the scratchpad draft now returns after submitting a copied prompt. No numeric open/submit timing or item-by-item measurements were supplied; this records the owner's UAT verdict, not an independent timing measurement.
+- UAT artifact: source commit `dfdfb9b3c39b17ac8e554691e42014d78fefdbd6`, build artifact `136415a25781b6b21cd313102290f8d6c7bb2824a2bb9e49a54549d62d9f0ff9`, T20 registry/canary cross-check PASS.
+- The six pre-existing unconsumed submit recovery files were preserved. The generation trace used to diagnose the lost-draft behavior remains local and is not part of the archive.
 
-## Completion Gates
+## Completion gates
 - [x] Owner chốt Open Questions (2026-12-05)
 - [x] Peer wezterm r3 phản hồi — không vặn, 2 ghi chú đã vá (2026-12-05)
 - [x] Owner chốt v2.4: hotkey daemon v1 `Ctrl+Alt+;` + geometry per-session (2026-12-05)
-- [ ] Focused tests + npm run check + toolkit pytest PASS
-- [ ] Build Li + T20 re-approve (sau owner OK build)
-- [ ] Toolkit apply + daemon start tay verify trên máy
-- [ ] Owner UAT PASS 12 mục Acceptance
+- [x] Focused tests 63/63 + `npm run check` + `tsc --noEmit` PASS; toolkit manager pytest 25/25 from implementation gate
+- [x] Li build sạch + T20 re-approve PASS for local UAT artifact
+- [x] Toolkit daemon status verified; owner enabled startup, status Startup=True and Daemon=True (PID 33208)
+- [x] Owner declared UAT PASS; push and spec archive requested
