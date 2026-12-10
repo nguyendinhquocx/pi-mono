@@ -66,13 +66,16 @@ the final path is re-verified (including inode identity) after it. Any
 failure removes only objects this bridge provably created (stat identity /
 token content): a pre-existing or swapped-in temp is never truncated or
 unlinked. There is no subscribe-only degraded mode: the record is fully
-verified before rename, so an unverified record is never the one published;
-the only remaining window is a swap after the rename (residual A2 fallback),
-compensated by the host probe below.
+verified at its temp path before rename, so rename publishes exactly the
+inode that passed verification at re-check time. The race window spans BOTH
+sides of the rename — between the final identity re-check and the rename,
+and between the rename and the host's probe (residual A2 fallback); a swap in
+either window is compensated by the host probe below, not by the rename.
 
-Remaining window, stated plainly: between the rename and the host's probe, a
-local writer who already has write access to the bridge directory could swap
-the published file. The host-side probe is the compensating layer — verify
+Remaining window, stated plainly: between the final identity re-check and
+the rename — and again between the rename and the host's probe — a local
+writer who already has write access to the bridge directory could swap the
+file. The host-side probe is the compensating layer — verify
 `pid`+`pidStartIdentity` liveness, authenticate with the token, and confirm
 `owner.status` binding fields before trusting the session. Content swapped
 after rename cannot pass auth (the token is never republished into the

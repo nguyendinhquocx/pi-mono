@@ -379,4 +379,21 @@ describe("icacls principal parsing", () => {
 	it("localized output without ACE lines yields no principals (fail-closed upstream)", () => {
 		expect(parseBridgeIcaclsPrincipals("Datei wurde erfolgreich verarbeitet: 1", dir)).toEqual([]);
 	});
+
+	it("splits every ACE on a line; a second foreign ACE is seen and rejected", () => {
+		const line = `${dir} DOMAIN\\owner:(OI)(CI)(F) DOMAIN\\attacker:(RX)`;
+		const principals = parseBridgeIcaclsPrincipals(line, dir);
+		expect(principals).toEqual(["DOMAIN\\owner", "DOMAIN\\attacker"]);
+		const allowed = new Set(["domain\\owner"]);
+		expect(principals.every((p) => isAllowedBridgeAcePrincipal(p, allowed))).toBe(false);
+	});
+
+	it("an unparseable ACE segment poisons the principal list", () => {
+		const output = [`${dir} DOMAIN\\owner:(OI)(CI)(F)`, "DOMAIN\\broken:(OI"].join("\r\n");
+		const principals = parseBridgeIcaclsPrincipals(output, dir);
+		const allowed = new Set(["domain\\owner"]);
+		// owner + broken principal + malformed sentinel: verification must reject.
+		expect(principals).toHaveLength(3);
+		expect(principals.every((p) => isAllowedBridgeAcePrincipal(p, allowed))).toBe(false);
+	});
 });

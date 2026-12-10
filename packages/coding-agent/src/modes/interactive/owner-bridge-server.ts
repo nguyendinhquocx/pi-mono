@@ -194,8 +194,12 @@ export class OwnerBridgeServer {
 	}
 	/**
 	 * Remove only discovery files this bridge still owns; a successor's files stay
-	 * untouched. Verification and unlink happen synchronously in one JS turn so a
-	 * successor publishing between the two cannot be raced (F3). Callers rotating
+	 * untouched. Verification and unlink run synchronously in one JS turn, so a
+	 * successor publishing from THIS process cannot interleave between check and
+	 * unlink (F3). A writer in another process can still swap the file between
+	 * the identity re-check and the unlink — that cross-process window is the
+	 * documented residual A2-fallback risk, narrowed but not closed by the
+	 * identity re-check. Callers rotating
 	 * the token pass the identity that WROTE the files on disk, otherwise the
 	 * post-rotation fingerprint would never match and the old advertisement would
 	 * be stranded (delta-review FINDING-1).
@@ -1252,14 +1256,47 @@ function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]
 export function parseBridgeIcaclsPrincipals(output: string, targetPath: string): string[] {
 	const principals: string[] = [];
 	for (const rawLine of output.split(/\r?\n/)) {
-		const aceAt = rawLine.indexOf(":(");
-		if (aceAt === -1) continue;
-		let principalPart = rawLine.slice(0, aceAt).trim();
-		if (principalPart.startsWith(targetPath)) principalPart = principalPart.slice(targetPath.length).trim();
-		if (principalPart) principals.push(principalPart);
+		let rest = rawLine.trim();
+		if (!rest) continue;
+		if (rest.startsWith(targetPath)) rest = rest.slice(targetPath.length).trim();
+		if (!rest) continue;
+		let sawAceOnLine = false;
+		while (rest) {
+			const aceAt = rest.indexOf(":(");
+			if (aceAt === -1) {
+				// Leftover text on a line that carried an ACE (or the target path)
+				// is an unparseable ACE segment: sentinel principal, never allowed.
+				if (sawAceOnLine || rawLine.includes(targetPath)) principals.push(BRIDGE_ACE_MALFORMED);
+				break;
+			}
+			const principal = rest.slice(0, aceAt).trim();
+			if (!principal) {
+				principals.push(BRIDGE_ACE_MALFORMED);
+				break;
+			}
+			principals.push(principal);
+			sawAceOnLine = true;
+			// Consume the rights: consecutive parenthesized groups, e.g. (OI)(CI)(F).
+			let cursor = aceAt + 1;
+			let closed = false;
+			while (rest[cursor] === "(") {
+				const close = rest.indexOf(")", cursor);
+				if (close === -1) break;
+				closed = true;
+				cursor = close + 1;
+			}
+			if (!closed) {
+				principals.push(BRIDGE_ACE_MALFORMED);
+				break;
+			}
+			rest = rest.slice(cursor).trim();
+		}
 	}
 	return principals;
 }
+
+/** Sentinel returned for unparseable ACE segments; matches no allowlist entry. */
+const BRIDGE_ACE_MALFORMED = "\u0000malformed-ace";
 
 /** Case-insensitive exact principal membership (exported for unit tests). */
 export function isAllowedBridgeAcePrincipal(principal: string, allowed: ReadonlySet<string>): boolean {
