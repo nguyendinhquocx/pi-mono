@@ -31,7 +31,7 @@ Extensions, prompt templates, and skills can add commands. The command menu in P
 | `/compact [instructions]` | Compact the current context, optionally with custom instructions |
 | `/import <path>` | Import a JSONL session, preserving its ID and working directory |
 
-`PI_SESSION_OWNER_BRIDGE=1` opts an interactive TUI into the loopback-only owner bridge and strict writer-lease enforcement. `/handoff` manages a transfer; a successor claim is consumed before its `AgentSession` starts.
+Interactive TUIs run the loopback-only owner bridge by default (strict writer-lease enforcement included) and publish owner-bridge v2 discovery for the local host; `LI_NO_OWNER_BRIDGE=1` opts out. See [Owner Bridge Protocol](owner-bridge-protocol.md). `/handoff` manages a transfer; a successor claim is consumed before its `AgentSession` starts.
 
 ## Export and share
 

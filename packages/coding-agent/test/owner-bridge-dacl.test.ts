@@ -1,0 +1,238 @@
+/**
+ * Owner bridge discovery publish hardening — SPEC-2026-12-07 A2 fallback
+ * (parent-approved 2026-12-10). The specified handle-based GetSecurityInfo
+ * primitive is not available in Node without a native FFI dependency, so this
+ * suite pins the fail-closed properties actually implemented: no-symlink /
+ * no-reparse publish targets, ownership-verified cleanup only, concurrent
+ * startup cannot clobber a live token, and any publish-step failure results
+ * in NO discovery publication. The residual swap TOCTOU race is documented in
+ * docs/owner-bridge-protocol.md and is NOT claimed as A2-complete here.
+ */
+import { createHash } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { createConnection, type Socket } from "node:net";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { afterEach, describe, expect, it } from "vitest";
+import type { AgentSessionEvent, SubmitUserTurnInput, SubmitUserTurnResult } from "../src/core/agent-session.ts";
+import { canonicalTranscriptIdentity } from "../src/core/session-open-lease.ts";
+import {
+	OwnerBridgeServer,
+	type OwnerBridgeSession,
+	type OwnerBridgeStatus,
+} from "../src/modes/interactive/owner-bridge-server.ts";
+
+class PublishFakeSession implements OwnerBridgeSession {
+	readonly pathHash: string;
+	private readonly sessionFile: string;
+	private readonly sessionId: string;
+	constructor(sessionFile: string, sessionId: string) {
+		this.sessionFile = sessionFile;
+		this.sessionId = sessionId;
+		this.pathHash = canonicalTranscriptIdentity(sessionFile).pathHash;
+	}
+	getSessionId(): string {
+		return this.sessionId;
+	}
+	getSessionFile(): string {
+		return this.sessionFile;
+	}
+	isPersisted(): boolean {
+		return true;
+	}
+	getOwnerStatus(): OwnerBridgeStatus {
+		return {
+			protocolVersion: 2,
+			strict: true,
+			ownerKind: "tui",
+			leaseId: "lease-1",
+			ownerEpoch: 1,
+			writerState: "idle",
+			pid: process.pid,
+			sessionId: this.sessionId,
+			pathHash: this.pathHash,
+			isOwner: true,
+			idleForHandoff: true,
+			pendingWork: {},
+			uiPendingCount: 0,
+		};
+	}
+	subscribe(_listener: (event: AgentSessionEvent) => void): () => void {
+		return () => {};
+	}
+	beginSessionHandoff() {
+		return { ok: false as const, code: "writer_conflict", message: "fake" };
+	}
+	cancelSessionHandoff() {
+		return { ok: true as const };
+	}
+	async confirmSessionHandoffClaim() {
+		return { ok: false as const, code: "writer_conflict", message: "fake" };
+	}
+	async submitUserTurn(_input: SubmitUserTurnInput): Promise<SubmitUserTurnResult> {
+		return { admissionState: "scheduled", pendingWork: {} };
+	}
+	signalAbort(): void {}
+	async waitForIdle(): Promise<void> {}
+}
+
+const roots: string[] = [];
+
+afterEach(() => {
+	while (roots.length > 0) rmSync(roots.pop()!, { recursive: true, force: true });
+});
+
+function makeAgentDir(): { agentDir: string; sessionFile: string; bridgeDir: string } {
+	const agentDir = mkdtempSync(join(tmpdir(), "pi-bridge-dacl-"));
+	roots.push(agentDir);
+	const sessionFile = join(agentDir, "session.jsonl");
+	writeFileSync(sessionFile, "", "utf8");
+	return { agentDir, sessionFile, bridgeDir: join(agentDir, "owner-bridge") };
+}
+
+async function tryAuth(port: number, token: string): Promise<Record<string, unknown>> {
+	const socket: Socket = createConnection(port, "127.0.0.1");
+	socket.setEncoding("utf8");
+	try {
+		await new Promise<void>((resolve, reject) => {
+			socket.once("connect", resolve);
+			socket.once("error", reject);
+		});
+		const linePromise = new Promise<Record<string, unknown>>((resolve, reject) => {
+			let buffer = "";
+			const timer = setTimeout(() => reject(new Error("auth timeout")), 3000);
+			socket.on("data", (chunk: string) => {
+				buffer += chunk;
+				const idx = buffer.indexOf("\n");
+				if (idx !== -1) {
+					clearTimeout(timer);
+					resolve(JSON.parse(buffer.slice(0, idx)) as Record<string, unknown>);
+				}
+			});
+		});
+		socket.write(`${JSON.stringify({ type: "auth", token })}\n`);
+		return await linePromise;
+	} finally {
+		socket.destroy();
+	}
+}
+
+describe("owner bridge discovery publish (fail-closed)", () => {
+	it("publishes verifiable discovery: token file matches the advertisement fingerprint", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		const server = new OwnerBridgeServer(agentDir);
+		await server.start(session);
+		try {
+			const advertisement = JSON.parse(readFileSync(join(bridgeDir, `${session.pathHash}.json`), "utf8")) as Record<
+				string,
+				unknown
+			>;
+			const token = readFileSync(join(bridgeDir, `${session.pathHash}.token`), "utf8").trim();
+			expect(token.length).toBeGreaterThan(0);
+			expect(advertisement.tokenFingerprint).toBe(
+				createHash("sha256").update(token, "utf8").digest("hex").slice(0, 32),
+			);
+			expect(advertisement.pid).toBe(process.pid);
+			expect(advertisement.protocolVersion).toBe(2);
+			const auth = await tryAuth(advertisement.port as number, token);
+			expect(auth.success).toBe(true);
+		} finally {
+			await server.close();
+		}
+		// Owned discovery is removed on close.
+		expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+		expect(existsSync(join(bridgeDir, `${session.pathHash}.token`))).toBe(false);
+	});
+
+	it("close never deletes a foreign discovery file (ownership is proven by pid + fingerprint, not pid alone)", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		const server = new OwnerBridgeServer(agentDir);
+		await server.start(session);
+		const discoveryPath = join(bridgeDir, `${session.pathHash}.json`);
+		const foreign = `${JSON.stringify({ pid: process.pid, tokenFingerprint: "foreign-owner" })}\n`;
+		writeFileSync(discoveryPath, foreign, "utf8");
+		await server.close();
+		expect(readFileSync(discoveryPath, "utf8")).toBe(foreign);
+	});
+
+	it("a symlinked bridge directory receives no publication", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		const targetDir = join(agentDir, "elsewhere");
+		mkdirSync(targetDir, { recursive: true });
+		symlinkSync(targetDir, bridgeDir, "junction");
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		const server = new OwnerBridgeServer(agentDir);
+		await server.start(session);
+		try {
+			expect(existsSync(join(targetDir, `${session.pathHash}.json`))).toBe(false);
+			expect(existsSync(join(targetDir, `${session.pathHash}.token`))).toBe(false);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("a symlinked token path blocks publication and the link target is untouched", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		mkdirSync(bridgeDir, { recursive: true });
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		const victim = join(agentDir, "victim.txt");
+		writeFileSync(victim, "do-not-touch", "utf8");
+		symlinkSync(victim, join(bridgeDir, `${session.pathHash}.token`));
+		const server = new OwnerBridgeServer(agentDir);
+		await server.start(session);
+		try {
+			expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+			expect(readFileSync(victim, "utf8")).toBe("do-not-touch");
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("concurrent startup for the same session cannot clobber the live token", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		const sessionA = new PublishFakeSession(sessionFile, "session-1");
+		const sessionB = new PublishFakeSession(sessionFile, "session-1");
+		const serverA = new OwnerBridgeServer(agentDir);
+		await serverA.start(sessionA);
+		const serverB = new OwnerBridgeServer(agentDir);
+		await serverB.start(sessionB);
+		try {
+			const tokenOnDisk = readFileSync(join(bridgeDir, `${sessionA.pathHash}.token`), "utf8").trim();
+			const advertisement = JSON.parse(readFileSync(join(bridgeDir, `${sessionA.pathHash}.json`), "utf8")) as Record<
+				string,
+				unknown
+			>;
+			expect(advertisement.tokenFingerprint).toBe(
+				createHash("sha256").update(tokenOnDisk, "utf8").digest("hex").slice(0, 32),
+			);
+			expect(advertisement.port).toBe(serverA.getPort());
+			// Server B published nothing: its socket still answers auth, but with the
+			// on-disk (server A) token it must reject because B rotated its own token.
+			const authB = await tryAuth(serverB.getPort()!, tokenOnDisk);
+			expect(authB.success).toBe(false);
+		} finally {
+			await serverA.close();
+			await serverB.close();
+		}
+	});
+
+	it.skipIf(process.platform !== "win32")(
+		"windows DACL restriction failure (no current-user identity) publishes nothing",
+		async () => {
+			const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+			const session = new PublishFakeSession(sessionFile, "session-1");
+			const saved = process.env.USERNAME;
+			delete process.env.USERNAME;
+			const server = new OwnerBridgeServer(agentDir);
+			try {
+				await server.start(session);
+				expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+			} finally {
+				if (saved !== undefined) process.env.USERNAME = saved;
+				await server.close();
+			}
+		},
+	);
+});

@@ -173,6 +173,10 @@
           "path": "session-format.md"
         },
         {
+          "title": "Owner Bridge Protocol",
+          "path": "owner-bridge-protocol.md"
+        },
+        {
           "title": "Compaction and Branch Summaries",
           "path": "compaction.md"
         },

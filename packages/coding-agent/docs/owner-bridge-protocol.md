@@ -1,0 +1,259 @@
+# Owner Bridge Protocol v2
+
+Byte-level contract between the interactive Li TUI (the single writer of a
+session) and one local host client. Authority:
+`SPEC-2026-12-07-li-prompt-injection` rev6, section A. Implementation:
+`src/modes/interactive/owner-bridge-server.ts`.
+
+## Transport
+
+- TCP on `127.0.0.1`, ephemeral port, one exclusive authenticated client.
+- Framing: UTF-8 JSON, exactly one object per line, `\n` terminated.
+  A trailing `\r` before `\n` is stripped on read. Frames may be fragmented
+  or coalesced arbitrarily; the receiver reassembles by line.
+- A line longer than 1 MiB (1048576 bytes) destroys the socket immediately,
+  with no response. Every in-flight request on that connection becomes
+  `unknown` for the client; the client must not retry it blindly.
+- Unauthenticated sockets sit in a pending pool of 4 with a 5 s auth timeout;
+  a 5th pending socket gets `client_limit`. A second correctly authenticated
+  socket while a client is active also gets `client_limit`.
+
+## Discovery (host -> bridge rendezvous)
+
+The bridge publishes two files under `<agentDir>/owner-bridge/`:
+
+- `<pathHash>.token` — 64 lowercase hex chars (32 random bytes) plus `\n`.
+- `<pathHash>.json` — one JSON object plus `\n`, exact shape:
+
+```
+{"pid":12345,"port":49152,"tokenFingerprint":"<32 hex>","sessionId":"<uuid>","writerState":"idle","protocolVersion":2,"generation":1,"pidStartIdentity":"2026-12-10T08:00:00.000000Z","attachmentStoreDir":"C:\\Users\\x\\.pi\\agent\\owner-bridge-attachments"}
+```
+
+| Field | Type | Meaning |
+|---|---|---|
+| `pid` | number | TUI process id |
+| `port` | number | loopback TCP port |
+| `tokenFingerprint` | string | first 32 hex chars of `sha256(token)`; proves file ownership without exposing the token |
+| `sessionId` | string | canonical session id |
+| `writerState` | string | `idle` \| `running` \| `handoff-pending` at publish time (display hint only) |
+| `protocolVersion` | number | `2` (breaking: v1 subscribers are refused) |
+| `generation` | number | fence generation; starts at 1 on first publish, +1 synchronously at every session rotate and at close, before any await |
+| `pidStartIdentity` | string | OS process-start identity of the TUI pid: Windows UTC `…Z` form, Linux `linux-v1:{bootId}:{startTicks}`, otherwise `UNKNOWN` |
+| `attachmentStoreDir` | string | absolute directory the host copies prompt images into (see Images) |
+
+`pathHash` is the lowercase hex SHA-256 of the canonical transcript identity
+(realpath, normalized separators, Windows case-folded), exported as
+`canonicalTranscriptIdentity` from the package entry.
+
+Unpersisted sessions publish nothing; they are indistinguishable from "no
+bridge" to the host.
+
+### Publish rules and the A2 deviation (read this)
+
+Publishing is fail-closed. The bridge directory must be a real directory
+(not a symlink/reparse point), owner-only on POSIX (`chmod 0700` verified) or
+ACL-restricted to the current user on Windows (`icacls /inheritance:r
+/grant:r <user>:(OI)(CI)F`). Token and advertisement paths must not be
+symlinks. The token file is created with `wx` (never truncated/overwritten),
+the advertisement is written to a temp file in the same directory and renamed
+over the target, then both files are read back and verified (token content,
+pid, fingerprint, generation, protocol version). Any failure removes only
+objects this bridge created and publishes nothing: no discovery means no
+consumer, and there is no subscribe-only degraded mode.
+
+Cleanup on rotate/close/exit removes a discovery file only when its content
+proves ownership (`pid` equals this process AND `tokenFingerprint` matches
+the token that wrote it, or the token file content equals that token). A
+foreign owner's files are never deleted, and nothing is ever deleted by pid
+alone. Verification and unlink run synchronously in one JS turn.
+
+Deviation from spec A2 (owner-approved fallback, 2026-12-10): the specified
+handle-based primitive — open with `FILE_FLAG_OPEN_REPARSE_POINT`, verify the
+DACL via `GetSecurityInfo` on the live handle, publish through the held
+handle — is not available from Node's standard library, and this repo carries
+no native FFI dependency to reach advapi32. The implementation above is
+path-scoped hardening instead. Residual risk, stated plainly: between the
+`lstat` checks and the `writeFile`/`rename` syscalls, a local attacker who
+can write the bridge directory in the window could swap a path component
+(symlink/reparse) so the token or advertisement lands elsewhere; the
+read-back verification detects content mismatch afterwards but cannot undo a
+write to a swapped target. The pre-existing directory ACL restriction is what
+keeps other users out; same-user malware is out of scope for this bridge.
+Closing the residual requires a native dependency (e.g. koffi) calling
+`CreateFile` + `GetSecurityInfo` on real handles — an owner decision, not yet
+made. Do not represent the current state as A2-complete.
+
+## Authentication
+
+First frame from a socket must be:
+
+```
+{"type":"auth","token":"<64 hex>"}
+```
+
+Success (once, upon taking the single client slot):
+
+```
+{"type":"auth_result","success":true,"sessionId":"<uuid>","ownerEpoch":1}
+```
+
+Failure destroys the socket after:
+
+```
+{"type":"auth_result","success":false,"error":{"code":"auth_failed","message":"owner bridge authentication failed"}}
+```
+
+or `client_limit` when the slot/pending pool is taken. Token comparison is
+constant-time. A session rotate ends the active client socket and rotates
+the token: credentials never survive a session change.
+
+## Requests and responses
+
+All post-auth frames are requests; every response is:
+
+```
+{"type":"response","id":"<requestId>","method":"<type>","success":true,"data":{...}}
+{"type":"response","id":"<requestId>","method":"<type>","success":false,"error":{"code":"<code>","message":"..."}}
+```
+
+`id` is echoed only when the request carried a string `id`.
+
+### `owner.prompt`
+
+Request (all fields required unless noted):
+
+```
+{"type":"owner.prompt","id":"<clientMessageId>","mode":"prompt","text":"hello","source":"remote-inject","binding":{"sessionId":"<uuid>","pathHash":"<64 hex>","leaseId":"<32 hex>","ownerEpoch":1,"generation":1},"images":[{"path":"<abs path in attachmentStoreDir>","sha256":"<64 hex>","mime":"image/png","size":12345}]}
+```
+
+- `id`: non-empty string; it is the dedupe request id.
+- `mode`: `prompt` | `steer` | `followUp`.
+- `text`: string; its UTF-8 length must fit the 1 MiB line limit.
+- `source`: exactly `remote-inject`.
+- `binding`: all five fields, `ownerEpoch`/`generation` non-negative integers.
+  The binding is revalidated live (lease registry read, never a cache) before
+  processing and again synchronously at the admission commit.
+- `images`: optional, at most 4 refs (see Images).
+
+Success `data`:
+
+```
+{"admissionState":"scheduled","pendingWork":{"agent_run":true}}
+```
+
+`admissionState` is exactly one of:
+
+| Value | Meaning |
+|---|---|
+| `scheduled` | idle at commit: preflight passed, run start committed. Highest wire state — there is no `started`. |
+| `steered` | running at commit, mode `steer`: queued into the active run. |
+| `followUp-queued` | running at commit, mode `followUp`: queued after the run. |
+| `handled` | an extension input hook consumed the turn; terminal, nothing entered the transcript as a user message. |
+| `pending` | dedupe only: an identical request is in flight; no admission happened for this frame. |
+
+Mode mapping is decided by the bridge at commit from the real run state:
+idle admits every mode as `scheduled`; running maps `prompt` to the `busy`
+error, `steer` to `steered`, `followUp` to `followUp-queued`.
+
+Slash policy is bridge-authoritative on the final post-hook, pre-expansion
+text: any text starting with `/` (registered extension command, `/skill:`,
+prompt template, unknown slash, or hook-transformed into one) is refused
+`slash_not_supported` before any mutation. The host may prefilter as an
+optimization but must never decide.
+
+### `owner.abort`
+
+```
+{"type":"owner.abort","id":"<clientMessageId>","source":"remote-inject","binding":{...}}
+```
+
+The fence is rechecked and the abort signaled in one synchronous segment;
+only then is this sent:
+
+```
+{"type":"response","id":"<clientMessageId>","method":"owner.abort","success":true,"data":{"accepted":true}}
+```
+
+`accepted` means the signal was sent to the captured session generation. It
+never claims the run stopped. Waiting for idle happens after the ack and can
+never modify it. A stale binding is refused before the signal, so an old
+abort can never affect a successor session.
+
+### Retained v1 methods
+
+`owner.subscribe` (requires `protocolVersion: 2`, else `protocol_mismatch`;
+success data is the owner status plus `resync_required:true`),
+`owner.status`, `owner.handoff.begin`, `owner.handoff.cancel`,
+`owner.handoff.claim` keep their v1 shapes. Subscriber event frames
+(`owner_event`, `owner_epoch_changed`) are unchanged.
+
+## Error codes
+
+`busy`, `slash_not_supported`, `generation_stale`, `not_owner`,
+`handoff_pending`, `locked`, `compaction_rejected`, `protocol_mismatch`,
+`invalid_request`, `owner_unavailable`, `rate_limited`.
+
+- `generation_stale`: generation or session changed before commit (definitive;
+  re-read discovery and use a fresh binding — never retry the same binding).
+- `not_owner`: same session/generation, but lease id, owner epoch, path hash
+  or ownership no longer matches (definitive).
+- `aborted_before_start`: documented extension code. An abort signaled during
+  preflight blocks the commit; the turn never starts and never enters the
+  transcript. Hosts must treat it as terminal.
+- Session-internal `reentrant_not_supported` is mapped to `invalid_request`
+  on the wire (message preserved).
+
+## Dedupe state machine
+
+Key: `{sessionId}:${requestId}`. Fingerprint: hex SHA-256 of JSON
+`{method, mode, text, binding, images}`.
+
+- miss → in-flight (pinned until settle, no TTL) → `admitted(result)` kept
+  for 10 minutes, or `failed(code)` kept for 60 s.
+- duplicate in-flight, same fingerprint → success `admissionState:"pending"`.
+- duplicate admitted/failed, same fingerprint → the cached ack/error.
+- same id, different fingerprint → `invalid_request`.
+- cache cap 512 entries; expired entries prune first, then oldest
+  non-in-flight; a cache full of in-flight entries refuses new work with
+  `rate_limited` (fail-closed).
+
+Binding validation and the fence run before dedupe lookup: a duplicate
+carrying a stale binding is refused `generation_stale`, not served the cache.
+
+## Rate limit
+
+At most 10 `owner.prompt` + `owner.abort` frames per connection per rolling
+10 s window; excess frames get `rate_limited` and are not processed.
+
+## Images (rev6)
+
+Raw bytes never cross the bridge. The host copies every image into
+`attachmentStoreDir` (advertised) and sends refs only. Before admission the
+bridge verifies, per ref: path is not a symlink; canonical (realpath) path is
+strictly inside the store; declared `mime` starts with `image/`; declared
+`size` equals the bytes read through an open fd (fstat identity checked
+before/after) and is at most 10485760 bytes (10 MiB); `sha256` of the bytes
+equals the declared digest. Verified bytes become
+`{type:"image", data:<base64>, mimeType:<declared mime>}` in the turn.
+Any mismatch is a definitive `invalid_request` before commit: no admission,
+no transcript entry, no `unknown` state. At most 4 images per turn.
+
+## Lifecycle
+
+- Bridge on/off: default-on for interactive sessions; opt out with
+  `LI_NO_OWNER_BRIDGE=1`. A handoff-claim runtime always bridges.
+- Session switch/rotate: generation +1 synchronously, token rotated, old
+  client socket ended, old discovery removed only if still owned, new
+  discovery published. In-flight requests on the ended socket surface to the
+  host as `unknown`.
+- Close: generation +1, clients destroyed, owned discovery removed, port
+  released.
+
+## Consumer obligations (host)
+
+- Treat `scheduled` as the strongest claim available; never display `started`.
+- `unknown` is terminal: keep the draft, warn, never auto-retry.
+- Re-read discovery after `generation_stale`; never reuse a binding across a
+  rotate, a reconnect, or a process restart.
+- The bridge is exclusive to one host client by design; other consumers wait
+  for `client_limit` backoff.

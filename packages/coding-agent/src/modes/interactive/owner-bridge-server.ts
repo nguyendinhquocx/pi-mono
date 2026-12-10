@@ -1,16 +1,68 @@
-/** Loopback JSONL owner bridge shared by the interactive TUI and local host clients. */
+/**
+ * Loopback JSONL owner bridge v2 (SPEC-2026-12-07 A1/A2): the interactive TUI
+ * is the single writer; the local host forwards prompt/abort injections here.
+ * Wire format is byte-level specified in `docs/owner-bridge-protocol.md`.
+ * Discovery publish is fail-closed (see #publishDiscovery): when the bridge
+ * directory cannot be proven private, nothing is published and there is no
+ * consumer — there is no subscribe-only degraded mode.
+ */
+import { spawnSync } from "node:child_process";
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
-import { readFileSync, unlinkSync } from "node:fs";
+import {
+	chmodSync,
+	closeSync,
+	fstatSync,
+	lstatSync,
+	openSync,
+	readFileSync,
+	realpathSync,
+	statSync,
+	unlinkSync,
+} from "node:fs";
 import { mkdir, rename, writeFile } from "node:fs/promises";
 import { createServer, type Server, type Socket } from "node:net";
-import { join } from "node:path";
-import type { AgentSessionEvent } from "../../core/agent-session.ts";
-import { canonicalTranscriptIdentity } from "../../core/session-open-lease.ts";
+import { join, resolve, sep } from "node:path";
+import type { ImageContent } from "@earendil-works/pi-ai/compat";
+import {
+	AdmissionError,
+	type AgentSessionEvent,
+	type SubmitUserTurnInput,
+	type SubmitUserTurnResult,
+} from "../../core/agent-session.ts";
+import {
+	canonicalTranscriptIdentity,
+	createDefaultProcessInventory,
+	type ProcessInventory,
+} from "../../core/session-open-lease.ts";
 import { OWNER_PROTOCOL_VERSION } from "../../core/session-owner-protocol.ts";
 import { toJsonEvent } from "../json-event.ts";
 
 const MAX_LINE_BYTES = 1024 * 1024;
 const AUTH_TIMEOUT_MS = 5_000;
+const MAX_TEXT_BYTES = 1024 * 1024;
+const MAX_IMAGES_PER_TURN = 4;
+const MAX_IMAGE_BYTES = 10 * 1024 * 1024;
+const RATE_LIMIT_MAX = 10;
+const RATE_LIMIT_WINDOW_MS = 10_000;
+const DEDUPE_MAX_ENTRIES = 512;
+const DEDUPE_FAILED_TTL_MS = 60_000;
+const DEDUPE_UNKNOWN_WINDOW_MS = 10 * 60_000;
+
+/** Error codes the wire may carry (SPEC shared language) plus the documented `aborted_before_start` extension. */
+const WIRE_ERROR_CODES = new Set([
+	"busy",
+	"slash_not_supported",
+	"generation_stale",
+	"handoff_pending",
+	"locked",
+	"compaction_rejected",
+	"protocol_mismatch",
+	"invalid_request",
+	"owner_unavailable",
+	"rate_limited",
+	"not_owner",
+	"aborted_before_start",
+]);
 
 export interface OwnerBridgeStatus {
 	protocolVersion: number;
@@ -42,6 +94,10 @@ export interface OwnerBridgeSession {
 		token: string;
 		sessionId: string;
 	}): Promise<{ ok: true; ownerEpoch: number; ownerPid: number } | { ok: false; code: string; message: string }>;
+	submitUserTurn(input: SubmitUserTurnInput): Promise<SubmitUserTurnResult>;
+	/** Synchronous abort signal (no awaits); the bridge abort ack lane sends `{accepted:true}` right after this returns. */
+	signalAbort(): void;
+	waitForIdle(): Promise<void>;
 	onOwnerStateChanged?(): void;
 }
 
@@ -51,7 +107,35 @@ interface BridgeAdvertisement {
 	tokenFingerprint: string;
 	sessionId: string;
 	writerState: string;
+	protocolVersion: number;
+	generation: number;
+	pidStartIdentity: string;
+	attachmentStoreDir: string;
 }
+
+/** Binding a host request must match live bridge state at the commit point. */
+interface OwnerRequestBinding {
+	sessionId: string;
+	pathHash: string;
+	leaseId: string;
+	ownerEpoch: number;
+	generation: number;
+}
+
+interface BridgeImageRef {
+	path: string;
+	sha256: string;
+	mime: string;
+	size: number;
+}
+
+type DedupeEntry = {
+	fingerprint: string;
+	state: "in-flight" | "admitted" | "failed";
+	updatedAt: number;
+	result?: { admissionState: string; pendingWork?: Record<string, number | boolean> };
+	error?: { code: string; message: string };
+};
 
 const STATUS_CACHE_TTL_MS = 200;
 const MAX_PENDING_AUTH_SOCKETS = 4;
@@ -74,6 +158,12 @@ export class OwnerBridgeServer {
 	private advertisedPath: string | undefined;
 	private tokenPath: string | undefined;
 	private port: number | undefined;
+	/** Fence generation; bumped synchronously at rotate/close start, before any await. */
+	private generation = 0;
+	private readonly attachmentStoreDir: string;
+	private readonly pidStartIdentity: string;
+	private readonly dedupe = new Map<string, DedupeEntry>();
+	private readonly rateWindows = new WeakMap<Socket, number[]>();
 	/** True when the discovery file on disk still belongs to THIS bridge process and the given token epoch. */
 	#discoveryIsOurs(tokenFingerprint: string): boolean {
 		const advertisedPath = this.advertisedPath;
@@ -127,9 +217,16 @@ export class OwnerBridgeServer {
 		this.#removeOwnedDiscoverySync();
 	};
 
-	constructor(agentDir: string) {
+	constructor(agentDir: string, options?: { attachmentStoreDir?: string; processInventory?: ProcessInventory }) {
 		this.tokenFingerprint = createHash("sha256").update(this.token, "utf8").digest("hex").slice(0, 32);
 		this.bridgeDir = join(agentDir, "owner-bridge");
+		this.attachmentStoreDir = resolve(options?.attachmentStoreDir ?? join(agentDir, "owner-bridge-attachments"));
+		const inventory = options?.processInventory ?? createDefaultProcessInventory();
+		try {
+			this.pidStartIdentity = inventory.getProcessStartUtc(process.pid) ?? "UNKNOWN";
+		} catch {
+			this.pidStartIdentity = "UNKNOWN";
+		}
 		process.on("exit", this.processExitHandler);
 	}
 
@@ -158,6 +255,9 @@ export class OwnerBridgeServer {
 
 	/** Move the live event subscription and discovery record to a replaced session. */
 	async updateSession(session: OwnerBridgeSession): Promise<void> {
+		// Fence generation bumps synchronously at rotate start, before any await,
+		// so an in-flight request from the previous session fails its commit fence.
+		this.generation++;
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.session = session;
@@ -176,27 +276,127 @@ export class OwnerBridgeServer {
 		this.token = randomBytes(32).toString("hex");
 		this.tokenFingerprint = createHash("sha256").update(this.token, "utf8").digest("hex").slice(0, 32);
 		this.#removeOwnedDiscoverySync(previousToken, previousFingerprint);
+		await this.#publishDiscovery(session);
+		this.unsubscribe = session.subscribe((event) => this.publishEvent(event));
+	}
+
+	/**
+	 * Fail-closed discovery publish (A2 fallback — see docs/owner-bridge-protocol.md
+	 * for the exact residual race): bridge dir must be a real, non-symlink,
+	 * ACL-restricted directory; token and advertisement are written inside it
+	 * (token with `wx`, advertisement via temp+rename) and read back and
+	 * verified (pid, token fingerprint, generation, protocol version) before
+	 * the publish counts. Any failure removes only objects this bridge created
+	 * and publishes nothing — no discovery means no consumer.
+	 */
+	async #publishDiscovery(session: OwnerBridgeSession): Promise<boolean> {
 		const sessionFile = session.isPersisted() ? session.getSessionFile() : undefined;
-		if (!sessionFile || this.port === undefined) return;
+		if (!sessionFile || this.port === undefined) return false;
 		const pathHash = canonicalTranscriptIdentity(sessionFile).pathHash;
 		this.advertisedPath = join(this.bridgeDir, `${pathHash}.json`);
 		this.tokenPath = join(this.bridgeDir, `${pathHash}.token`);
-		const advertisement: BridgeAdvertisement = {
-			pid: process.pid,
-			port: this.port,
-			tokenFingerprint: this.tokenFingerprint,
-			sessionId: session.getSessionId(),
-			writerState: session.getOwnerStatus().writerState ?? "idle",
-		};
 		const temporaryPath = `${this.advertisedPath}.${process.pid}.tmp`;
-		await writeFile(this.tokenPath, `${this.token}\n`, { encoding: "utf8", mode: 0o600 });
-		await writeFile(temporaryPath, `${JSON.stringify(advertisement)}\n`, { encoding: "utf8", mode: 0o600 });
-		await rename(temporaryPath, this.advertisedPath);
-		this.unsubscribe = session.subscribe((event) => this.publishEvent(event));
+		try {
+			await mkdir(this.bridgeDir, { recursive: true, mode: 0o700 });
+			if (!this.#verifyBridgeDir()) return false;
+			if (this.#isSymlink(this.tokenPath) || this.#isSymlink(this.advertisedPath)) return false;
+			const advertisement: BridgeAdvertisement = {
+				pid: process.pid,
+				port: this.port,
+				tokenFingerprint: this.tokenFingerprint,
+				sessionId: session.getSessionId(),
+				writerState: session.getOwnerStatus().writerState ?? "idle",
+				protocolVersion: OWNER_PROTOCOL_VERSION,
+				generation: this.generation,
+				pidStartIdentity: this.pidStartIdentity,
+				attachmentStoreDir: this.attachmentStoreDir,
+			};
+			await writeFile(this.tokenPath, `${this.token}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+			await writeFile(temporaryPath, `${JSON.stringify(advertisement)}\n`, { encoding: "utf8", mode: 0o600 });
+			await rename(temporaryPath, this.advertisedPath);
+			if (!this.#verifyPublishedDiscovery(advertisement)) {
+				this.#removeOwnedDiscoverySync();
+				return false;
+			}
+			return true;
+		} catch {
+			try {
+				unlinkSync(temporaryPath);
+			} catch {}
+			return false;
+		}
+	}
+
+	#isSymlink(path: string): boolean {
+		try {
+			return lstatSync(path).isSymbolicLink();
+		} catch {
+			return false;
+		}
+	}
+
+	/** Bridge dir must exist post-mkdir, not be a symlink/reparse, and be owner-only. */
+	#verifyBridgeDir(): boolean {
+		try {
+			const stat = lstatSync(this.bridgeDir);
+			if (stat.isSymbolicLink() || !stat.isDirectory()) return false;
+		} catch {
+			return false;
+		}
+		if (process.platform === "win32") return this.#restrictBridgeDirWindows();
+		try {
+			chmodSync(this.bridgeDir, 0o700);
+			return (statSync(this.bridgeDir).mode & 0o077) === 0;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * Windows: strip inherited ACEs and grant the current user full control on
+	 * the bridge dir (the token file inherits this DACL). Fails closed when the
+	 * current user identity or icacls is unavailable. Node exposes no
+	 * handle-based ACL API, so this is path-scoped hardening, not the A2
+	 * handle primitive — residual TOCTOU is documented in the protocol doc.
+	 */
+	#restrictBridgeDirWindows(): boolean {
+		const username = process.env.USERNAME;
+		if (!username) return false;
+		const userDomain = process.env.USERDOMAIN;
+		const grantee = userDomain ? `${userDomain}\\${username}` : username;
+		try {
+			const run = spawnSync("icacls.exe", [this.bridgeDir, "/inheritance:r", "/grant:r", `${grantee}:(OI)(CI)F`], {
+				windowsHide: true,
+				timeout: 15_000,
+			});
+			return run.status === 0 && !run.error;
+		} catch {
+			return false;
+		}
+	}
+
+	#verifyPublishedDiscovery(expected: BridgeAdvertisement): boolean {
+		try {
+			if (!this.advertisedPath || !this.tokenPath) return false;
+			if (readFileSync(this.tokenPath, "utf8").trim() !== this.token) return false;
+			const advertisement = JSON.parse(readFileSync(this.advertisedPath, "utf8")) as Partial<BridgeAdvertisement>;
+			return (
+				advertisement.pid === expected.pid &&
+				advertisement.port === expected.port &&
+				advertisement.tokenFingerprint === expected.tokenFingerprint &&
+				advertisement.protocolVersion === expected.protocolVersion &&
+				advertisement.generation === expected.generation &&
+				advertisement.attachmentStoreDir === expected.attachmentStoreDir
+			);
+		} catch {
+			return false;
+		}
 	}
 
 	/** Close clients, listeners, discovery metadata, and the ephemeral token file. */
 	async close(): Promise<void> {
+		// Invalidate every outstanding binding synchronously before teardown.
+		this.generation++;
 		this.unsubscribe?.();
 		this.unsubscribe = undefined;
 		this.activeClient?.destroy();
@@ -404,11 +604,376 @@ export class OwnerBridgeServer {
 				);
 				return;
 			}
+			case "owner.prompt": {
+				await this.#handleOwnerPrompt(socket, parsed);
+				return;
+			}
+			case "owner.abort": {
+				this.#handleOwnerAbort(socket, parsed);
+				return;
+			}
 			default:
 				this.writeResponse(socket, parsed.id, parsed.type, false, undefined, {
 					code: "unknown_method",
 					message: `unsupported owner bridge method: ${parsed.type}`,
 				});
+		}
+	}
+
+	/**
+	 * `owner.prompt` (A1): strict schema → live binding fence → dedupe state
+	 * machine → attachment-store image verification → `submitUserTurn` with a
+	 * synchronous commit fence. The ack `admissionState` never exceeds
+	 * `scheduled`; there is no `started` wire state.
+	 */
+	async #handleOwnerPrompt(socket: Socket, parsed: Record<string, unknown>): Promise<void> {
+		const id = parsed.id;
+		const fail = (code: string, message: string): void =>
+			this.writeResponse(socket, id, "owner.prompt", false, undefined, { code, message });
+		if (!this.#consumeRateLimit(socket)) {
+			fail("rate_limited", "owner bridge rate limit exceeded (10 requests per 10s per connection)");
+			return;
+		}
+		const session = this.session;
+		if (!session) {
+			fail("owner_unavailable", "owner session is unavailable");
+			return;
+		}
+		if (typeof id !== "string" || id.length === 0) {
+			fail("invalid_request", "id (requestId) is required");
+			return;
+		}
+		const mode = parsed.mode;
+		if (mode !== "prompt" && mode !== "steer" && mode !== "followUp") {
+			fail("invalid_request", "mode must be prompt, steer or followUp");
+			return;
+		}
+		const text = parsed.text;
+		if (typeof text !== "string" || Buffer.byteLength(text, "utf8") > MAX_TEXT_BYTES) {
+			fail("invalid_request", "text must be a string within the 1 MiB line limit");
+			return;
+		}
+		if (parsed.source !== "remote-inject") {
+			fail("invalid_request", "source must be remote-inject");
+			return;
+		}
+		const binding = this.#parseBinding(parsed.binding);
+		if (!binding) {
+			fail("invalid_request", "binding {sessionId, pathHash, leaseId, ownerEpoch, generation} is required");
+			return;
+		}
+		let imageRefs: BridgeImageRef[] | undefined;
+		if (parsed.images !== undefined) {
+			imageRefs = this.#parseImageRefs(parsed.images);
+			if (!imageRefs) {
+				fail(
+					"invalid_request",
+					"images must be an array of at most 4 {path, sha256, mime, size} refs (image/*, <=10 MiB each)",
+				);
+				return;
+			}
+		}
+		const refusal = this.#bindingRefusal(binding, session);
+		if (refusal) {
+			fail(refusal.code, refusal.message);
+			return;
+		}
+		const key = `${session.getSessionId()}:${id}`;
+		const fingerprint = createHash("sha256")
+			.update(JSON.stringify({ method: "owner.prompt", mode, text, binding, images: imageRefs ?? [] }), "utf8")
+			.digest("hex");
+		const existing = this.dedupe.get(key);
+		if (existing) {
+			if (existing.fingerprint !== fingerprint) {
+				fail("invalid_request", "requestId was already used with a different payload");
+				return;
+			}
+			if (existing.state === "in-flight") {
+				this.writeResponse(socket, id, "owner.prompt", true, { admissionState: "pending" });
+				return;
+			}
+			if (existing.state === "admitted" && existing.result) {
+				this.writeResponse(socket, id, "owner.prompt", true, existing.result);
+				return;
+			}
+			if (existing.state === "failed" && existing.error) {
+				if (Date.now() - existing.updatedAt <= DEDUPE_FAILED_TTL_MS) {
+					fail(existing.error.code, existing.error.message);
+					return;
+				}
+				this.dedupe.delete(key);
+			}
+		}
+		if (!this.#dedupeAdmit(key, fingerprint)) {
+			fail("rate_limited", "owner bridge dedupe cache is full of in-flight requests");
+			return;
+		}
+		let contents: ImageContent[] | undefined;
+		if (imageRefs) {
+			try {
+				contents = this.#verifyAttachmentImages(imageRefs);
+			} catch (error) {
+				const message = error instanceof Error ? error.message : String(error);
+				this.#dedupeFail(key, fingerprint, "invalid_request", message);
+				fail("invalid_request", message);
+				return;
+			}
+		}
+		try {
+			const result = await session.submitUserTurn({
+				text,
+				mode,
+				...(contents ? { images: contents } : {}),
+				admissionFence: () => this.#bindingIsCurrent(binding, session),
+			});
+			const data = { admissionState: result.admissionState, pendingWork: result.pendingWork };
+			this.dedupe.set(key, { fingerprint, state: "admitted", updatedAt: Date.now(), result: data });
+			this.writeResponse(socket, id, "owner.prompt", true, data);
+		} catch (error) {
+			const code = error instanceof AdmissionError ? mapAdmissionCode(error.code) : "owner_unavailable";
+			const message = error instanceof Error ? error.message : String(error);
+			this.#dedupeFail(key, fingerprint, code, message);
+			fail(code, message);
+		}
+	}
+
+	/**
+	 * `owner.abort` (A1/F3): entirely synchronous fence-check + signal segment —
+	 * no await between the final binding check and `signalAbort()`. The ack
+	 * `{accepted:true}` is sent right after the signal; `waitForIdle()` settles
+	 * detached and can never rewrite the sent response.
+	 */
+	#handleOwnerAbort(socket: Socket, parsed: Record<string, unknown>): void {
+		const id = parsed.id;
+		const fail = (code: string, message: string): void =>
+			this.writeResponse(socket, id, "owner.abort", false, undefined, { code, message });
+		if (!this.#consumeRateLimit(socket)) {
+			fail("rate_limited", "owner bridge rate limit exceeded (10 requests per 10s per connection)");
+			return;
+		}
+		const session = this.session;
+		if (!session) {
+			fail("owner_unavailable", "owner session is unavailable");
+			return;
+		}
+		if (typeof id !== "string" || id.length === 0) {
+			fail("invalid_request", "id (requestId) is required");
+			return;
+		}
+		if (parsed.source !== "remote-inject") {
+			fail("invalid_request", "source must be remote-inject");
+			return;
+		}
+		const binding = this.#parseBinding(parsed.binding);
+		if (!binding) {
+			fail("invalid_request", "binding {sessionId, pathHash, leaseId, ownerEpoch, generation} is required");
+			return;
+		}
+		const refusal = this.#bindingRefusal(binding, session);
+		if (refusal) {
+			fail(refusal.code, refusal.message);
+			return;
+		}
+		const key = `abort:${session.getSessionId()}:${id}`;
+		const fingerprint = createHash("sha256")
+			.update(JSON.stringify({ method: "owner.abort", binding }), "utf8")
+			.digest("hex");
+		const existing = this.dedupe.get(key);
+		if (existing) {
+			if (existing.fingerprint !== fingerprint) {
+				fail("invalid_request", "requestId was already used with a different payload");
+				return;
+			}
+			if (existing.state === "admitted") {
+				this.writeResponse(socket, id, "owner.abort", true, { accepted: true });
+				return;
+			}
+			if (existing.state === "failed" && existing.error && Date.now() - existing.updatedAt <= DEDUPE_FAILED_TTL_MS) {
+				fail(existing.error.code, existing.error.message);
+				return;
+			}
+			this.dedupe.delete(key);
+		}
+		if (!this.#dedupeAdmit(key, fingerprint)) {
+			fail("rate_limited", "owner bridge dedupe cache is full of in-flight requests");
+			return;
+		}
+		// Sync segment: re-check the live fence and signal in the same turn.
+		if (!this.#bindingIsCurrent(binding, session)) {
+			const message = "owner generation changed before the abort signal";
+			this.#dedupeFail(key, fingerprint, "generation_stale", message);
+			fail("generation_stale", message);
+			return;
+		}
+		session.signalAbort();
+		this.dedupe.set(key, {
+			fingerprint,
+			state: "admitted",
+			updatedAt: Date.now(),
+			result: { admissionState: "accepted" },
+		});
+		this.writeResponse(socket, id, "owner.abort", true, { accepted: true });
+		void session.waitForIdle().then(
+			() => {},
+			() => {},
+		);
+	}
+
+	#parseBinding(raw: unknown): OwnerRequestBinding | undefined {
+		if (!isRecord(raw)) return undefined;
+		const { sessionId, pathHash, leaseId, ownerEpoch, generation } = raw;
+		if (typeof sessionId !== "string" || sessionId.length === 0) return undefined;
+		if (typeof pathHash !== "string" || pathHash.length === 0) return undefined;
+		if (typeof leaseId !== "string" || leaseId.length === 0) return undefined;
+		if (typeof ownerEpoch !== "number" || !Number.isInteger(ownerEpoch) || ownerEpoch < 0) return undefined;
+		if (typeof generation !== "number" || !Number.isInteger(generation) || generation < 0) return undefined;
+		return { sessionId, pathHash, leaseId, ownerEpoch, generation };
+	}
+
+	#parseImageRefs(raw: unknown): BridgeImageRef[] | undefined {
+		if (!Array.isArray(raw) || raw.length > MAX_IMAGES_PER_TURN) return undefined;
+		const refs: BridgeImageRef[] = [];
+		for (const entry of raw) {
+			if (!isRecord(entry)) return undefined;
+			const { path, sha256, mime, size } = entry;
+			if (typeof path !== "string" || path.length === 0) return undefined;
+			if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return undefined;
+			if (typeof mime !== "string" || mime.length === 0 || mime.length > 128 || !mime.startsWith("image/"))
+				return undefined;
+			if (typeof size !== "number" || !Number.isInteger(size) || size < 0 || size > MAX_IMAGE_BYTES)
+				return undefined;
+			refs.push({ path, sha256, mime, size });
+		}
+		return refs;
+	}
+
+	/**
+	 * Verify attachment refs against the host-configured store before any
+	 * admission: no-follow lstat, canonical path inside the store, size and
+	 * sha256 read through an open fd with before/after fstat identity.
+	 * Throws with a definitive message; the caller maps it to invalid_request.
+	 */
+	#verifyAttachmentImages(refs: BridgeImageRef[]): ImageContent[] {
+		let storeReal: string;
+		try {
+			storeReal = realpathSync(this.attachmentStoreDir);
+		} catch {
+			throw new Error("attachment store is unavailable");
+		}
+		const storePrefix = storeReal.endsWith(sep) ? storeReal : storeReal + sep;
+		const contents: ImageContent[] = [];
+		for (const ref of refs) {
+			let lst: ReturnType<typeof lstatSync>;
+			try {
+				lst = lstatSync(ref.path);
+			} catch {
+				throw new Error(`image attachment not found: ${ref.path}`);
+			}
+			if (lst.isSymbolicLink()) throw new Error(`image attachment path is a symbolic link: ${ref.path}`);
+			if (!lst.isFile()) throw new Error(`image attachment is not a file: ${ref.path}`);
+			let canonical: string;
+			try {
+				canonical = realpathSync(ref.path);
+			} catch {
+				throw new Error(`image attachment not found: ${ref.path}`);
+			}
+			const inside =
+				process.platform === "win32"
+					? canonical.toLowerCase().startsWith(storePrefix.toLowerCase())
+					: canonical.startsWith(storePrefix);
+			if (!inside) throw new Error(`image attachment is outside the attachment store: ${ref.path}`);
+			const fd = openSync(canonical, "r");
+			let bytes: Buffer;
+			try {
+				const before = fstatSync(fd);
+				if (!before.isFile() || before.size !== ref.size) {
+					throw new Error(`image attachment size mismatch: ${ref.path}`);
+				}
+				bytes = readFileSync(fd);
+				const after = fstatSync(fd);
+				if (after.size !== before.size || after.mtimeMs !== before.mtimeMs || after.ino !== before.ino) {
+					throw new Error(`image attachment changed while reading: ${ref.path}`);
+				}
+			} finally {
+				closeSync(fd);
+			}
+			if (bytes.length !== ref.size) throw new Error(`image attachment size mismatch: ${ref.path}`);
+			const digest = createHash("sha256").update(bytes).digest("hex");
+			if (digest !== ref.sha256) throw new Error(`image attachment sha256 mismatch: ${ref.path}`);
+			contents.push({ type: "image", data: bytes.toString("base64"), mimeType: ref.mime });
+		}
+		return contents;
+	}
+
+	/** Live fence predicate: same session object, same generation, ownership revalidated from the lease registry (never the publish cache). */
+	#bindingIsCurrent(binding: OwnerRequestBinding, session: OwnerBridgeSession): boolean {
+		return this.#bindingRefusal(binding, session) === undefined;
+	}
+
+	#bindingRefusal(
+		binding: OwnerRequestBinding,
+		session: OwnerBridgeSession,
+	): { code: string; message: string } | undefined {
+		if (this.session !== session || this.generation !== binding.generation) {
+			return {
+				code: "generation_stale",
+				message: "owner generation changed; re-read the discovery record and retry with a fresh binding",
+			};
+		}
+		const status = session.getOwnerStatus();
+		if (status.sessionId !== binding.sessionId) {
+			return {
+				code: "generation_stale",
+				message: "owner generation changed; re-read the discovery record and retry with a fresh binding",
+			};
+		}
+		if (
+			!status.isOwner ||
+			status.leaseId !== binding.leaseId ||
+			status.ownerEpoch !== binding.ownerEpoch ||
+			status.pathHash !== binding.pathHash
+		) {
+			return { code: "not_owner", message: "session ownership changed (lease or owner epoch mismatch)" };
+		}
+		return undefined;
+	}
+
+	#consumeRateLimit(socket: Socket): boolean {
+		const now = Date.now();
+		const window = (this.rateWindows.get(socket) ?? []).filter((t) => now - t < RATE_LIMIT_WINDOW_MS);
+		if (window.length >= RATE_LIMIT_MAX) {
+			this.rateWindows.set(socket, window);
+			return false;
+		}
+		window.push(now);
+		this.rateWindows.set(socket, window);
+		return true;
+	}
+
+	#dedupeAdmit(key: string, fingerprint: string): boolean {
+		this.#pruneDedupe();
+		if (this.dedupe.size >= DEDUPE_MAX_ENTRIES) {
+			for (const [entryKey, entry] of this.dedupe) {
+				if (entry.state === "in-flight") continue;
+				this.dedupe.delete(entryKey);
+				if (this.dedupe.size < DEDUPE_MAX_ENTRIES) break;
+			}
+		}
+		if (this.dedupe.size >= DEDUPE_MAX_ENTRIES) return false;
+		this.dedupe.set(key, { fingerprint, state: "in-flight", updatedAt: Date.now() });
+		return true;
+	}
+
+	#dedupeFail(key: string, fingerprint: string, code: string, message: string): void {
+		this.dedupe.set(key, { fingerprint, state: "failed", updatedAt: Date.now(), error: { code, message } });
+	}
+
+	#pruneDedupe(): void {
+		const now = Date.now();
+		for (const [key, entry] of this.dedupe) {
+			if (entry.state === "failed" && now - entry.updatedAt > DEDUPE_FAILED_TTL_MS) this.dedupe.delete(key);
+			else if (entry.state === "admitted" && now - entry.updatedAt > DEDUPE_UNKNOWN_WINDOW_MS)
+				this.dedupe.delete(key);
 		}
 	}
 
@@ -475,4 +1040,10 @@ function sameToken(expected: string, supplied: string): boolean {
 	const left = Buffer.from(expected, "utf8");
 	const right = Buffer.from(supplied, "utf8");
 	return left.length === right.length && timingSafeEqual(left, right);
+}
+
+/** Map an AdmissionError code onto the wire set; extensions documented in owner-bridge-protocol.md. */
+function mapAdmissionCode(code: string): string {
+	if (code === "reentrant_not_supported") return "invalid_request";
+	return WIRE_ERROR_CODES.has(code) ? code : "owner_unavailable";
 }

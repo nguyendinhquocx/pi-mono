@@ -13,6 +13,8 @@ export {
 	VERSION,
 } from "./config.ts";
 export {
+	AdmissionError,
+	type AdmissionState,
 	AgentSession,
 	type AgentSessionConfig,
 	type AgentSessionEvent,
@@ -22,6 +24,9 @@ export {
 	type PromptOptions,
 	parseSkillBlock,
 	type SessionStats,
+	type SubmitUserTurnInput,
+	type SubmitUserTurnMode,
+	type SubmitUserTurnResult,
 } from "./core/agent-session.ts";
 export { readStoredCredential } from "./core/auth-storage.ts";
 export type { CacheWarmingDecision, CacheWarmingStatus } from "./core/cache-warmer.ts";
@@ -311,6 +316,15 @@ export {
 	sessionEntryToContextMessages,
 	type ThinkingLevelChangeEntry,
 } from "./core/session-manager.ts";
+export {
+	type CanonicalTranscriptIdentity,
+	canonicalTranscriptIdentity,
+} from "./core/session-open-lease.ts";
+export {
+	checkOwnerProtocolVersion,
+	OWNER_PROTOCOL_VERSION,
+	OwnerProtocolMismatchError,
+} from "./core/session-owner-protocol.ts";
 export {
 	type CacheWarmingMode,
 	type CompactionModelOverride,

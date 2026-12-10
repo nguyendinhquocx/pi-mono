@@ -692,7 +692,9 @@ describe("session owner handoff (two real processes)", () => {
 				});
 			privateSession._preparePrompt = async () => undefined;
 			const preflightPrompt = session.prompt("in-flight admission");
-			await Promise.resolve();
+			// The admission gate awaits once before the guard seam; wait until the
+			// stubbed guard is actually entered instead of assuming one microtask.
+			while (finishGuardWait === undefined) await Promise.resolve();
 			const racedBegin = session.beginSessionHandoff();
 			expect(racedBegin).toMatchObject({
 				ok: false,

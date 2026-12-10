@@ -23,7 +23,7 @@
  *   A dialog waiting for user response is NOT idle.
  */
 
-export const OWNER_PROTOCOL_VERSION = 1;
+export const OWNER_PROTOCOL_VERSION = 2;
 /** How often a strict owner refreshes its lease heartbeat while running (ms). */
 export const OWNER_HEARTBEAT_INTERVAL_MS = 15_000;
 

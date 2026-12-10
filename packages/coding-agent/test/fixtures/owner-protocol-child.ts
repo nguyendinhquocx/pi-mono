@@ -116,6 +116,14 @@ class FixtureBridgeSession implements OwnerBridgeSession {
 	emit(event: AgentSessionEvent): void {
 		for (const listener of this.listeners) listener(event);
 	}
+
+	submitUserTurn(): Promise<never> {
+		return Promise.reject(new Error("fixture bridge session does not accept turns"));
+	}
+
+	signalAbort(): void {}
+
+	async waitForIdle(): Promise<void> {}
 }
 
 function openRegistry(agentDir: string): SessionOpenLeaseRegistry {

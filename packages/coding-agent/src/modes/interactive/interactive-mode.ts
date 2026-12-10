@@ -2312,6 +2312,9 @@ export class InteractiveMode {
 			beginSessionHandoff: () => session.beginSessionHandoff(),
 			cancelSessionHandoff: () => session.cancelSessionHandoff(),
 			confirmSessionHandoffClaim: (input) => session.confirmSessionHandoffClaim(input),
+			submitUserTurn: (input) => session.submitUserTurn(input),
+			signalAbort: () => session.signalAbort(),
+			waitForIdle: () => session.waitForIdle(),
 			onOwnerStateChanged: () => this.showOwnerStatus(session),
 		};
 	}

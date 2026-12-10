@@ -725,8 +725,12 @@ export async function main(args: string[], options?: MainOptions) {
 		console.error(chalk.red("Error: PI_SESSION_OWNER_CLAIM cannot be used with help or model-list commands"));
 		process.exit(1);
 	}
+	// Owner bridge is default-on for interactive sessions (SPEC-2026-12-07 Q1/A4):
+	// strict ownership applies to the whole interactive workflow unless the
+	// owner opts out with LI_NO_OWNER_BRIDGE=1. A handoff-claim runtime always
+	// bridges so the RPC-claim path keeps its behavior.
 	const ownerBridgeEnabled =
-		interactiveCommand && (isTruthyEnvFlag(process.env.PI_SESSION_OWNER_BRIDGE) || handoffClaimRequested);
+		interactiveCommand && (!isTruthyEnvFlag(process.env.LI_NO_OWNER_BRIDGE) || handoffClaimRequested);
 	let interactiveHandoffClaim: ReturnType<typeof claimSessionHandoffFromEnv>;
 	const ownerProtocolStrict = ownerBridgeEnabled || handoffClaimRequested || resolveOwnerStrictMode();
 	const shouldTakeOverStdout = appMode !== "interactive" && !isPlainRuntimeMetadataCommand(parsed);
