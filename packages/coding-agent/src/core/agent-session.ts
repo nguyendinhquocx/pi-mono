@@ -954,10 +954,29 @@ export class AgentSession {
 	private _promptAdmissionCount = 0;
 	private readonly _promptAdmissionTokens = new Set<symbol>();
 	private readonly _promptAdmissionContext = new AsyncLocalStorage<symbol>();
-	/** Shared per-session admission gate (SPEC-2026-12-07 A0): one preflight→commit at a time. */
-	private _admissionGateTail: Promise<void> = Promise.resolve();
-	private _admissionReservation: AdmissionGateReservation | undefined;
-	private readonly _admissionGateContext = new AsyncLocalStorage<symbol>();
+	/**
+	 * Shared admission gate (SPEC-2026-12-07 A0): one preflight→commit at a
+	 * time for the remote-inject lane. `submitUserTurn` is exclusive — it waits
+	 * for every in-flight local preflight and any prior submit. Local
+	 * `prompt()` calls keep their historical concurrency (several local
+	 * preflights may overlap, #9154) but wait while a submit reservation is
+	 * active, so a local keypress can never commit inside a remote preflight.
+	 * A nested call awaited from inside preflight on the same session is
+	 * rejected `reentrant_not_supported` immediately instead of deadlocking.
+	 */
+	private _admissionGateIdleWaiters: Array<() => void> = [];
+	private _admissionSubmitReservation: AdmissionGateReservation | undefined;
+	private readonly _localAdmissionReservations = new Set<symbol>();
+	/**
+	 * Await-chain marker for reentrancy: `preflight` (input hooks) rejects a
+	 * nested same-session admission; `command` (extension command handlers)
+	 * treats a nested call as a fresh request — handlers routinely
+	 * fire-and-forget a prompt and then inspect admission state.
+	 */
+	private readonly _admissionGateContext = new AsyncLocalStorage<{
+		token: symbol;
+		kind: "preflight" | "command";
+	}>();
 	/** Bumped synchronously by signalAbort(); a commit whose captured epoch differs is aborted_before_start. */
 	private _admissionAbortEpoch = 0;
 	/** In-flight steer/followUp admissions; beginSessionHandoff must refuse while > 0. */
@@ -3338,18 +3357,24 @@ export class AgentSession {
 	}
 
 	/**
-	 * Acquire the shared admission gate (per-session FIFO mutex). Resolves when
-	 * this caller owns preflight→commit; the reservation captures the abort
-	 * epoch at reserve time for the commit check.
+	 * Acquire admission-gate rights for one preflight→commit (see the gate
+	 * fields for the local/submit exclusivity split). The reservation captures
+	 * the abort epoch at reserve time for the commit check, and release is
+	 * idempotent (commit points release early; the finally path is a no-op).
 	 */
-	private async _acquireAdmissionGate(): Promise<AdmissionGateReservation> {
-		let releaseGate!: () => void;
-		const acquired = new Promise<void>((resolve) => {
-			releaseGate = resolve;
-		});
-		const previous = this._admissionGateTail;
-		this._admissionGateTail = previous.then(() => acquired);
-		await previous;
+	private async _acquireAdmissionGate(exclusive: boolean, ignoreToken?: symbol): Promise<AdmissionGateReservation> {
+		if (exclusive) {
+			while (
+				this._admissionSubmitReservation ||
+				[...this._localAdmissionReservations].some((token) => token !== ignoreToken)
+			) {
+				await this._waitForAdmissionGateIdle();
+			}
+		} else {
+			while (this._admissionSubmitReservation && this._admissionSubmitReservation.token !== ignoreToken) {
+				await this._waitForAdmissionGateIdle();
+			}
+		}
 		const reservation: AdmissionGateReservation = {
 			token: Symbol("admission-gate"),
 			abortEpoch: this._admissionAbortEpoch,
@@ -3359,11 +3384,27 @@ export class AgentSession {
 		reservation.release = () => {
 			if (released) return;
 			released = true;
-			if (this._admissionReservation === reservation) this._admissionReservation = undefined;
-			releaseGate();
+			if (exclusive) {
+				if (this._admissionSubmitReservation === reservation) this._admissionSubmitReservation = undefined;
+			} else {
+				this._localAdmissionReservations.delete(reservation.token);
+			}
+			this._notifyAdmissionGateIdle();
 		};
-		this._admissionReservation = reservation;
+		if (exclusive) this._admissionSubmitReservation = reservation;
+		else this._localAdmissionReservations.add(reservation.token);
 		return reservation;
+	}
+
+	private _waitForAdmissionGateIdle(): Promise<void> {
+		return new Promise<void>((resolve) => {
+			this._admissionGateIdleWaiters.push(resolve);
+		});
+	}
+
+	private _notifyAdmissionGateIdle(): void {
+		const waiters = this._admissionGateIdleWaiters.splice(0);
+		for (const resolve of waiters) resolve();
 	}
 
 	/** Synchronous commit fence for the remote-inject lane: generation fence + abort epoch. */
@@ -3469,8 +3510,12 @@ export class AgentSession {
 		onAdmissionComplete?: () => void,
 		admission?: AdmissionCallContext,
 	): Promise<void> {
-		const activeGateToken = this._admissionGateContext.getStore();
-		if (activeGateToken !== undefined && this._admissionReservation?.token === activeGateToken) {
+		const gateContext = this._admissionGateContext.getStore();
+		const gateTokenActive =
+			gateContext !== undefined &&
+			(this._admissionSubmitReservation?.token === gateContext.token ||
+				this._localAdmissionReservations.has(gateContext.token));
+		if (gateContext?.kind === "preflight" && gateTokenActive) {
 			throw new AdmissionError(
 				"reentrant_not_supported",
 				"Nested prompt() on the same session from within a prompt preflight hook is not supported; send after the outer prompt settles.",
@@ -3482,7 +3527,10 @@ export class AgentSession {
 		this._promptAdmissionCount++;
 		this._promptAdmissionTokens.add(promptAdmissionToken);
 		let admissionDeferred = false;
-		const gate = await this._acquireAdmissionGate();
+		const gate = await this._acquireAdmissionGate(
+			admission !== undefined,
+			gateContext?.kind === "command" ? gateContext.token : undefined,
+		);
 		try {
 			this._throwIfSessionDataLocked();
 			await this._ensureSessionAccessGuard();
@@ -3516,7 +3564,9 @@ export class AgentSession {
 			// Extension commands manage their own LLM interaction via pi.sendMessage()
 			if (expandPromptTemplates && text.startsWith("/") && !admission) {
 				const handled = await this._promptAdmissionContext.run(promptAdmissionToken, () =>
-					this._admissionGateContext.run(gate.token, () => this._tryExecuteExtensionCommand(text)),
+					this._admissionGateContext.run({ token: gate.token, kind: "command" }, () =>
+						this._tryExecuteExtensionCommand(text),
+					),
 				);
 				if (handled) {
 					const deliveryRecord = deliveryId !== undefined ? this._externalDeliveries.get(deliveryId) : undefined;
@@ -3548,7 +3598,7 @@ export class AgentSession {
 			let trigger: BeforeAgentStartTrigger | undefined;
 			try {
 				trigger = await this._admissionGateContext.run(
-					gate.token,
+					{ token: gate.token, kind: "preflight" },
 					async () => await this._preparePrompt(text, options, deliveryId),
 				);
 			} finally {

@@ -226,6 +226,29 @@ describe("admission gate barrier", () => {
 		await waitForIdle(session);
 	}, 15000);
 
+	it("a second local prompt can finish preflight (handled) while a first local preflight hangs", async () => {
+		// Local prompt() concurrency is preserved (#9154): only the submit lane
+		// is exclusive. The second prompt's hook handles it immediately.
+		const gate = deferred();
+		const hookEntered = deferred();
+		const harness = await createHarness({
+			inputHandler: async (event) => {
+				if (event.text === "waiting-local") {
+					hookEntered.resolve();
+					await gate.promise;
+					return { action: "handled" };
+				}
+				return { action: "handled" };
+			},
+		});
+		const waiting = harness.session.prompt("waiting-local");
+		await hookEntered.promise;
+		await harness.session.prompt("handled-immediately");
+		gate.resolve();
+		await waiting;
+		expect(harness.runStarts).toBe(0);
+	}, 15000);
+
 	it("bridge steer during a hanging local preflight queues exactly one entry after commit", async () => {
 		const gate = deferred();
 		const hookEntered = deferred();
