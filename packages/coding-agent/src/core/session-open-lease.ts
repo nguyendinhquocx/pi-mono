@@ -70,6 +70,51 @@ export function formatLeaseHolderSummary(holders: ForeignLeaseHolder[]): string 
 /** Sentinel for a process-start identity that could not be proven. */
 export const PROCESS_START_UNKNOWN = "UNKNOWN";
 
+/**
+ * Versioned Linux process-start identity (SPEC-2026-12-07 A3):
+ * `linux-v1:{bootId}:{startTicks}`. `bootId` comes from
+ * `/proc/sys/kernel/random/boot_id`; `startTicks` is field 22 (starttime,
+ * clock ticks since boot) of `/proc/<pid>/stat`. The pair survives PID reuse
+ * (different startTicks) and reboot (different bootId) detection, unlike a
+ * bare PID or a wall-clock timestamp.
+ */
+export const LINUX_PROCESS_START_PREFIX = "linux-v1:";
+
+export function formatLinuxProcessStartIdentity(bootId: string, startTicks: string): string {
+	return `${LINUX_PROCESS_START_PREFIX}${bootId}:${startTicks}`;
+}
+
+export function parseLinuxProcessStartIdentity(value: string): { bootId: string; startTicks: string } | null {
+	if (!value.startsWith(LINUX_PROCESS_START_PREFIX)) return null;
+	const rest = value.slice(LINUX_PROCESS_START_PREFIX.length);
+	const separator = rest.lastIndexOf(":");
+	if (separator <= 0) return null;
+	const bootId = rest.slice(0, separator);
+	const startTicks = rest.slice(separator + 1);
+	if (!/^[^\s:]+$/.test(bootId) || !/^\d+$/.test(startTicks)) return null;
+	return { bootId, startTicks };
+}
+
+export function isLinuxProcessStartIdentity(value: string): boolean {
+	return parseLinuxProcessStartIdentity(value) !== null;
+}
+
+/**
+ * Parse field 22 (starttime) from `/proc/<pid>/stat` content. `comm` (field 2)
+ * may contain spaces and parentheses, so fields are anchored after the LAST
+ * `)`; the remainder starts at field 3 (state), making starttime index 19.
+ */
+export function parseLinuxProcStatStartTicks(statContent: string): string | null {
+	const closeParen = statContent.lastIndexOf(")");
+	if (closeParen === -1) return null;
+	const fields = statContent
+		.slice(closeParen + 1)
+		.trim()
+		.split(/\s+/);
+	const startTicks = fields[19];
+	return startTicks !== undefined && /^\d+$/.test(startTicks) ? startTicks : null;
+}
+
 export const LEASE_CLAIM_PHASES = [
 	"acquired",
 	"backup_created",
@@ -253,8 +298,73 @@ function formatProcessStartUtc(date: Date, micros: string): string {
 	);
 }
 
-/** Default inventory backed by a Windows CIM query, cached per PID. */
+/** Injectable /proc read seam for the Linux process inventory (tests use a fake). */
+export interface LinuxProcReader {
+	readBootId(): string;
+	readStat(pid: number): string;
+}
+
+function defaultLinuxProcReader(): LinuxProcReader {
+	return {
+		readBootId: () => readFileSync("/proc/sys/kernel/random/boot_id", "utf8").trim(),
+		readStat: (pid) => readFileSync(`/proc/${pid}/stat`, "utf8"),
+	};
+}
+
+function isEnoent(error: unknown): boolean {
+	return (error as NodeJS.ErrnoException)?.code === "ENOENT";
+}
+
+/**
+ * Linux process inventory (A3): identity = `{bootId, startTicks}`.
+ * Classification: ENOENT (vanished mid-read, retried once) ⇒ dead;
+ * permission-denied / parse failure ⇒ unknown ⇒ alive (fail-closed, never a
+ * death proof); different bootId (reboot) or different startTicks (PID reuse)
+ * ⇒ dead. A non-Linux recorded identity (legacy UNKNOWN / Windows format) is
+ * never migrated blindly: it stays unknown ⇒ alive.
+ */
+export function createLinuxProcessInventory(reader: LinuxProcReader = defaultLinuxProcReader()): ProcessInventory {
+	const readIdentity = (pid: number): string | null => {
+		const bootId = reader.readBootId().trim();
+		if (!/^[^\s:]+$/.test(bootId)) return null;
+		const startTicks = parseLinuxProcStatStartTicks(reader.readStat(pid));
+		if (startTicks === null) return null;
+		return formatLinuxProcessStartIdentity(bootId, startTicks);
+	};
+	return {
+		getProcessStartUtc(pid: number): string | null {
+			try {
+				return readIdentity(pid);
+			} catch {
+				return null;
+			}
+		},
+		isProcessAlive(pid: number, startUtc: string): boolean {
+			if (startUtc === PROCESS_START_UNKNOWN) return true; // cannot prove death
+			const expected = parseLinuxProcessStartIdentity(startUtc);
+			if (!expected) return true; // foreign-format identity: no blind migration, stay alive
+			let current: string | null;
+			try {
+				current = readIdentity(pid);
+			} catch (error) {
+				if (!isEnoent(error)) return true; // permission/io failure is not a death proof
+				try {
+					current = readIdentity(pid); // process may have vanished mid-read; retry once
+				} catch (retryError) {
+					return !isEnoent(retryError);
+				}
+			}
+			if (current === null) return true; // parse failure: unknown, not a death proof
+			const actual = parseLinuxProcessStartIdentity(current);
+			if (!actual) return true;
+			return actual.bootId === expected.bootId && actual.startTicks === expected.startTicks;
+		},
+	};
+}
+
+/** Default inventory backed by the OS process table, cached per PID on Windows. */
 export function createDefaultProcessInventory(): ProcessInventory {
+	if (process.platform === "linux") return createLinuxProcessInventory();
 	const status = new Map<number, "alive" | "dead" | "unknown">();
 	return {
 		getProcessStartUtc(pid: number): string | null {
@@ -590,7 +700,9 @@ function parseT20Receipt(raw: string): { ok: true; receipt: T20PromotionReceipt 
 }
 
 function isProcessStartIdentity(value: string): boolean {
-	return value === PROCESS_START_UNKNOWN || normalizeProcessStartUtc(value) === value;
+	return (
+		value === PROCESS_START_UNKNOWN || isLinuxProcessStartIdentity(value) || normalizeProcessStartUtc(value) === value
+	);
 }
 
 export function parseRegistryFile(value: unknown): LeaseRegistryFile | null {

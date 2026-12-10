@@ -485,6 +485,63 @@ export interface ExtensionBindings {
 export type QueuedInputDisposition = "handled" | "queued";
 export type PromptDisposition = QueuedInputDisposition | "started";
 
+/** Admission modes for {@link AgentSession.submitUserTurn} (remote-inject lane). */
+export type SubmitUserTurnMode = "prompt" | "steer" | "followUp";
+
+/**
+ * Final admission outcome of a submitted turn. `scheduled` is the strongest
+ * wire state: preflight passed and the atomic commit marked the run/queue
+ * entry. There is deliberately no "started" wire state.
+ */
+export type AdmissionState = "scheduled" | "steered" | "followUp-queued" | "handled";
+
+export interface SubmitUserTurnInput {
+	text: string;
+	mode: SubmitUserTurnMode;
+	images?: ImageContent[];
+	/**
+	 * Synchronous live-read fence checked at the admission commit point (same
+	 * sync block as the mutation). Return false when the caller's binding /
+	 * generation is stale; the turn is then rejected `generation_stale`
+	 * before any mutation.
+	 */
+	admissionFence?: () => boolean;
+}
+
+export interface SubmitUserTurnResult {
+	admissionState: AdmissionState;
+	pendingWork: Record<string, number | boolean>;
+}
+
+/** Typed admission refusal for the submitUserTurn lane; `code` is the wire error code. */
+export class AdmissionError extends Error {
+	readonly code: string;
+	constructor(code: string, message: string) {
+		super(message);
+		this.name = "AdmissionError";
+		this.code = code;
+	}
+}
+
+/** @internal Admission-gate options threaded through the prompt path by submitUserTurn. */
+export interface PromptAdmissionGateOptions {
+	mode: SubmitUserTurnMode;
+	rejectSlash: boolean;
+}
+
+interface AdmissionGateReservation {
+	token: symbol;
+	abortEpoch: number;
+	release: () => void;
+}
+
+interface AdmissionCallContext {
+	mode: SubmitUserTurnMode;
+	fence?: () => boolean;
+	settledPromise?: Promise<void>;
+	resolveSettled?: () => void;
+}
+
 /** Options for AgentSession.prompt() */
 export interface PromptOptions {
 	/** Whether to dispatch extension commands and expand skill commands and prompt templates (default: true) */
@@ -497,6 +554,8 @@ export interface PromptOptions {
 	source?: InputSource;
 	/** Internal hook used by RPC mode to observe how an accepted prompt was dispatched. Not called if the prompt is rejected. */
 	preflightResult?: (disposition: PromptDisposition) => void;
+	/** @internal Admission-gate state for submitUserTurn; not part of the public prompt() contract. */
+	admissionGate?: PromptAdmissionGateOptions;
 }
 
 /** Options for model/thinking mutations. */
@@ -895,6 +954,12 @@ export class AgentSession {
 	private _promptAdmissionCount = 0;
 	private readonly _promptAdmissionTokens = new Set<symbol>();
 	private readonly _promptAdmissionContext = new AsyncLocalStorage<symbol>();
+	/** Shared per-session admission gate (SPEC-2026-12-07 A0): one preflight→commit at a time. */
+	private _admissionGateTail: Promise<void> = Promise.resolve();
+	private _admissionReservation: AdmissionGateReservation | undefined;
+	private readonly _admissionGateContext = new AsyncLocalStorage<symbol>();
+	/** Bumped synchronously by signalAbort(); a commit whose captured epoch differs is aborted_before_start. */
+	private _admissionAbortEpoch = 0;
 	/** In-flight steer/followUp admissions; beginSessionHandoff must refuse while > 0. */
 	private _queueAdmissionCount = 0;
 	private _handoffAdmissionLocked = false;
@@ -3273,9 +3338,128 @@ export class AgentSession {
 	}
 
 	/**
+	 * Acquire the shared admission gate (per-session FIFO mutex). Resolves when
+	 * this caller owns preflight→commit; the reservation captures the abort
+	 * epoch at reserve time for the commit check.
+	 */
+	private async _acquireAdmissionGate(): Promise<AdmissionGateReservation> {
+		let releaseGate!: () => void;
+		const acquired = new Promise<void>((resolve) => {
+			releaseGate = resolve;
+		});
+		const previous = this._admissionGateTail;
+		this._admissionGateTail = previous.then(() => acquired);
+		await previous;
+		const reservation: AdmissionGateReservation = {
+			token: Symbol("admission-gate"),
+			abortEpoch: this._admissionAbortEpoch,
+			release: () => {},
+		};
+		let released = false;
+		reservation.release = () => {
+			if (released) return;
+			released = true;
+			if (this._admissionReservation === reservation) this._admissionReservation = undefined;
+			releaseGate();
+		};
+		this._admissionReservation = reservation;
+		return reservation;
+	}
+
+	/** Synchronous commit fence for the remote-inject lane: generation fence + abort epoch. */
+	private _throwIfAdmissionStale(admission: AdmissionCallContext, gate: AdmissionGateReservation): void {
+		if (admission.fence && !admission.fence()) {
+			throw new AdmissionError("generation_stale", "Owner generation changed before the turn committed.");
+		}
+		if (gate.abortEpoch !== this._admissionAbortEpoch) {
+			throw new AdmissionError(
+				"aborted_before_start",
+				"Abort was signaled before the turn committed; the turn was not started.",
+			);
+		}
+	}
+
+	/**
+	 * Synchronous abort signal primitive (no awaits): bumps the admission abort
+	 * epoch and signals retry/compaction/branch-summary/agent abort. The bridge
+	 * abort lane acks right after this returns; `waitForIdle()` settles apart.
+	 */
+	signalAbort(): void {
+		this._admissionAbortEpoch++;
+		if (this._isAgentRunActive) {
+			this._agentRunAbortRequested = true;
+		}
+		this.abortRetry();
+		this.abortCompaction();
+		this.abortBranchSummary();
+		if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
+		this.agent.abort();
+	}
+
+	/**
+	 * Submit a user turn through the shared admission gate without awaiting the
+	 * run (remote-inject lane, SPEC-2026-12-07 A0/A1). Resolves at the admission
+	 * commit with the final `admissionState`; the run/queue entry continues in
+	 * the background. Throws {@link AdmissionError} with a wire code for every
+	 * definitive refusal (busy, slash, stale, locked, compaction, reentrant,
+	 * aborted-before-start).
+	 */
+	async submitUserTurn(input: SubmitUserTurnInput): Promise<SubmitUserTurnResult> {
+		if (this._sessionDataAdmissionLocked) {
+			throw new AdmissionError("locked", "Session data is locked for an in-place refresh.");
+		}
+		if (this._handoffAdmissionLocked || this._detachedOwnerLease) {
+			throw new AdmissionError("handoff_pending", "Session handoff is pending; admission is frozen.");
+		}
+		let disposition: PromptDisposition | undefined;
+		const admission: AdmissionCallContext = { mode: input.mode, fence: input.admissionFence };
+		try {
+			await this._promptWithRunMode(
+				input.text,
+				{
+					images: input.images,
+					// The session InputSource union has no remote-inject value; the wire
+					// source stays bridge-level and hooks see the loopback lane as "rpc".
+					source: "rpc",
+					streamingBehavior: input.mode === "prompt" ? undefined : input.mode,
+					expandPromptTemplates: true,
+					preflightResult: (next) => {
+						disposition = next;
+					},
+					admissionGate: { mode: input.mode, rejectSlash: true },
+				},
+				"ack-start",
+				undefined,
+				undefined,
+				admission,
+			);
+		} catch (error) {
+			if (error instanceof SessionDataLockedError) {
+				throw new AdmissionError("locked", error.message);
+			}
+			throw error;
+		}
+		if (admission.settledPromise) await admission.settledPromise;
+		const admissionState: AdmissionState =
+			disposition === "started"
+				? "scheduled"
+				: disposition === "queued"
+					? input.mode === "steer"
+						? "steered"
+						: "followUp-queued"
+					: "handled";
+		return { admissionState, pendingWork: this._pendingSessionWorkDetails() };
+	}
+
+	/**
 	 * Prompt admission shared by the public `prompt()` and the deferred compaction queue drain.
 	 * `ack-start` resolves once the admitted run has started instead of when it completes, so
 	 * the drain can keep queueing further items into the now-active run.
+	 *
+	 * Every call passes the shared per-session admission gate (A0): reservation →
+	 * preflight (held) → commit (released before the run is awaited). A nested call
+	 * awaited from inside preflight on the same session is rejected
+	 * `reentrant_not_supported` immediately instead of deadlocking on the gate.
 	 */
 	private async _promptWithRunMode(
 		text: string,
@@ -3283,31 +3467,56 @@ export class AgentSession {
 		runMode: "await-run" | "ack-start",
 		deliveryId?: number,
 		onAdmissionComplete?: () => void,
+		admission?: AdmissionCallContext,
 	): Promise<void> {
+		const activeGateToken = this._admissionGateContext.getStore();
+		if (activeGateToken !== undefined && this._admissionReservation?.token === activeGateToken) {
+			throw new AdmissionError(
+				"reentrant_not_supported",
+				"Nested prompt() on the same session from within a prompt preflight hook is not supported; send after the outer prompt settles.",
+			);
+		}
 		// Reserve admission before the first await; otherwise a handoff can pass its
 		// idle check while this prompt is still validating the cached owner guard.
 		const promptAdmissionToken = Symbol("prompt-admission");
 		this._promptAdmissionCount++;
 		this._promptAdmissionTokens.add(promptAdmissionToken);
 		let admissionDeferred = false;
+		const gate = await this._acquireAdmissionGate();
 		try {
 			this._throwIfSessionDataLocked();
 			await this._ensureSessionAccessGuard();
 			this._throwIfSessionDataLocked();
 			if (this._isEmittingAgentSettled) {
 				admissionDeferred = true;
-				this._deferredSettledActions.push(
-					async () => await this._promptWithRunMode(text, options, "await-run", deliveryId, onAdmissionComplete),
-				);
+				if (admission && !admission.settledPromise) {
+					admission.settledPromise = new Promise<void>((resolve) => {
+						admission.resolveSettled = resolve;
+					});
+				}
+				this._deferredSettledActions.push(async () => {
+					try {
+						await this._promptWithRunMode(
+							text,
+							options,
+							admission ? runMode : "await-run",
+							deliveryId,
+							onAdmissionComplete,
+							admission,
+						);
+					} finally {
+						admission?.resolveSettled?.();
+					}
+				});
 				return;
 			}
 			const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 			const preflightResult = options?.preflightResult;
 			// Handle extension commands first (execute immediately, even during streaming)
 			// Extension commands manage their own LLM interaction via pi.sendMessage()
-			if (expandPromptTemplates && text.startsWith("/")) {
+			if (expandPromptTemplates && text.startsWith("/") && !admission) {
 				const handled = await this._promptAdmissionContext.run(promptAdmissionToken, () =>
-					this._tryExecuteExtensionCommand(text),
+					this._admissionGateContext.run(gate.token, () => this._tryExecuteExtensionCommand(text)),
 				);
 				if (handled) {
 					const deliveryRecord = deliveryId !== undefined ? this._externalDeliveries.get(deliveryId) : undefined;
@@ -3322,6 +3531,12 @@ export class AgentSession {
 			}
 
 			if (this._compactionAbortController !== undefined || this._branchSummaryAbortController !== undefined) {
+				if (admission) {
+					throw new AdmissionError(
+						"compaction_rejected",
+						"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
+					);
+				}
 				throw new Error(
 					"Cannot submit a prompt while compaction is in progress. Wait for compaction to finish and retry.",
 				);
@@ -3332,12 +3547,20 @@ export class AgentSession {
 			this._promptPreflightCount++;
 			let trigger: BeforeAgentStartTrigger | undefined;
 			try {
-				trigger = await this._preparePrompt(text, options, deliveryId);
+				trigger = await this._admissionGateContext.run(
+					gate.token,
+					async () => await this._preparePrompt(text, options, deliveryId),
+				);
 			} finally {
 				this._promptPreflightCount--;
 				onAdmissionComplete?.();
 			}
 			if (trigger) {
+				// Admission commit fence: synchronous checks in the same turn as the
+				// start call below — no await or external callback between the final
+				// check and the mutation (A0/A1). `_startRun` marks the run active
+				// synchronously, so the gate is released right after invoking it.
+				if (admission) this._throwIfAdmissionStale(admission, gate);
 				if (
 					deliveryId !== undefined &&
 					this._abortRecoveryPending &&
@@ -3360,20 +3583,25 @@ export class AgentSession {
 					return;
 				}
 				if (runMode === "ack-start") {
-					await this._startDeferredRun(
+					const started = this._startDeferredRun(
 						trigger,
 						() => preflightResult?.("started"),
 						deliveryId !== undefined ? { epochInitiatingId: deliveryId } : undefined,
 					);
+					gate.release();
+					await started;
 				} else {
-					await this._startRun(
+					const running = this._startRun(
 						trigger,
 						() => preflightResult?.("started"),
 						deliveryId !== undefined ? { epochInitiatingId: deliveryId } : undefined,
 					);
+					gate.release();
+					await running;
 				}
 			}
 		} finally {
+			gate.release();
 			this._promptAdmissionTokens.delete(promptAdmissionToken);
 			this._promptAdmissionCount--;
 			if (!admissionDeferred) onAdmissionComplete?.();
@@ -3409,6 +3637,15 @@ export class AgentSession {
 			return undefined;
 		}
 		const { text: currentText, images: currentImages } = processedInput;
+		// Remote-inject lane: the bridge is the slash authority on the post-hook,
+		// pre-expansion text. Any leading "/" (registered command, /skill:,
+		// template, unknown slash) is refused before expansion and mutation.
+		if (options?.admissionGate?.rejectSlash && currentText.startsWith("/")) {
+			throw new AdmissionError(
+				"slash_not_supported",
+				`Slash commands are not supported on the remote-inject lane: ${currentText.slice(0, 40)}`,
+			);
+		}
 		const deliveryRecord = deliveryId !== undefined ? this._externalDeliveries.get(deliveryId) : undefined;
 		if (deliveryRecord) {
 			deliveryRecord.state = "accepted";
@@ -3426,10 +3663,28 @@ export class AgentSession {
 			deliveryRecord.text = expandedText;
 			deliveryRecord.images = currentImages;
 		}
+		// Belt-and-suspenders for the remote-inject lane: expansion must never
+		// produce a registered extension command either.
+		if (options?.admissionGate?.rejectSlash && expandedText.startsWith("/")) {
+			const spaceIndex = expandedText.indexOf(" ");
+			const commandName = spaceIndex === -1 ? expandedText.slice(1) : expandedText.slice(1, spaceIndex);
+			if (this._extensionRunner.getCommand(commandName)) {
+				throw new AdmissionError(
+					"slash_not_supported",
+					`Slash commands are not supported on the remote-inject lane: /${commandName}`,
+				);
+			}
+		}
 
 		// If streaming, queue via steer() or followUp() based on option
 		if (this.isStreaming) {
 			if (!options?.streamingBehavior) {
+				if (options?.admissionGate) {
+					throw new AdmissionError(
+						"busy",
+						"Session is running; prompt mode cannot start a parallel run. Use steer or followUp mode.",
+					);
+				}
 				throw new Error(
 					"Agent is already processing. Specify streamingBehavior ('steer' or 'followUp') to queue the message.",
 				);
@@ -3626,7 +3881,6 @@ export class AgentSession {
 	private async _queueSteer(text: string, images?: ImageContent[], deliveryId?: number): Promise<void> {
 		this._steeringMessages.push(text);
 		this._steeringDeliveryIds.push(deliveryId);
-		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
@@ -3635,6 +3889,9 @@ export class AgentSession {
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this._tagQueuedDelivery(message, deliveryId);
 		this.agent.steer(message);
+		// Queue-update is emitted only after the mutation completes, so a
+		// synchronous listener cannot re-enter or rotate mid-commit (A0).
+		this._emitQueueUpdate();
 	}
 
 	/**
@@ -3643,7 +3900,6 @@ export class AgentSession {
 	private async _queueFollowUp(text: string, images?: ImageContent[], deliveryId?: number): Promise<void> {
 		this._followUpMessages.push(text);
 		this._followUpDeliveryIds.push(deliveryId);
-		this._emitQueueUpdate();
 		const content: (TextContent | ImageContent)[] = [{ type: "text", text }];
 		if (images) {
 			content.push(...images);
@@ -3652,6 +3908,8 @@ export class AgentSession {
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this._tagQueuedDelivery(message, deliveryId);
 		this.agent.followUp(message);
+		// Queue-update is emitted only after the mutation completes (A0).
+		this._emitQueueUpdate();
 	}
 
 	/** Link an enqueued message object to its external delivery record, if one exists. */
@@ -4072,19 +4330,12 @@ export class AgentSession {
 		// (content preserved for the next real user prompt) instead of starting another request.
 		const escapeDemoteArmed = recoverExternalDeliveries && (this._abortRecoveryPending || this._recoveryBatchActive);
 		if (escapeDemoteArmed) this._escapeDemotePending = true;
-		if (this._isAgentRunActive) {
-			this._agentRunAbortRequested = true;
-			if (recoverExternalDeliveries) {
-				// Open the recovery window now: callbacks arriving between the abort request and the
-				// recovery batch freeze are still received/owned and join the batch.
-				this._abortRecoveryPending = true;
-			}
+		if (recoverExternalDeliveries && this._isAgentRunActive) {
+			// Open the recovery window now: callbacks arriving between the abort request and the
+			// recovery batch freeze are still received/owned and join the batch.
+			this._abortRecoveryPending = true;
 		}
-		this.abortRetry();
-		this.abortCompaction();
-		this.abortBranchSummary();
-		if (this._isBeforeSettle) this._abortDuringBeforeSettle = true;
-		this.agent.abort();
+		this.signalAbort();
 		await this.waitForIdle();
 	}
 
