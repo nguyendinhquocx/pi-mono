@@ -714,21 +714,43 @@ describe("submitUserTurn commit fences", () => {
 		expect(harness.runStarts).toBe(1);
 	}, 30000);
 
-	it("prepare failure after the scheduled ack still emits agent_settled exactly once", async () => {
+	it("prepare failure after the scheduled ack emits agent_settled with the error message, exactly once", async () => {
 		const harness = await createHarness({});
 		const { session } = harness;
 		(session as unknown as { _prepareRun: () => Promise<never> })._prepareRun = async () => {
 			throw new Error("prepare boom");
 		};
-		let settledCount = 0;
+		const settledEvents: Array<{ aborted: boolean; error?: string }> = [];
 		session.subscribe((event) => {
-			if (event.type === "agent_settled") settledCount++;
+			if (event.type === "agent_settled") settledEvents.push(event);
 		});
 		const result = await session.submitUserTurn({ text: "prepare-fails", mode: "prompt" });
 		expect(result.admissionState).toBe("scheduled");
 		await waitForIdle(session);
-		expect(settledCount).toBe(1);
+		expect(settledEvents).toHaveLength(1);
+		expect(settledEvents[0].error).toBe("prepare boom");
 		expect(harness.runStarts).toBe(0);
+		// Ordinary settle keeps the original shape: no error field.
+		delete (session as unknown as { _prepareRun?: unknown })._prepareRun;
+		await session.prompt("normal-after");
+		await waitForIdle(session);
+		expect(settledEvents).toHaveLength(2);
+		expect(settledEvents[1].error).toBeUndefined();
+	}, 20000);
+
+	it("a throwing settle listener does not starve later listeners", async () => {
+		const harness = await createHarness({});
+		const { session } = harness;
+		const received: string[] = [];
+		session.subscribe((event) => {
+			if (event.type === "agent_settled") throw new Error("first listener boom");
+		});
+		session.subscribe((event) => {
+			if (event.type === "agent_settled") received.push("second-listener");
+		});
+		await session.prompt("settle-isolation");
+		await waitForIdle(session);
+		expect(received).toEqual(["second-listener"]);
 	}, 20000);
 
 	it("queue_update fires only after the queue mutation is visible", async () => {

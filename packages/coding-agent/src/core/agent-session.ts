@@ -262,7 +262,7 @@ export type AgentSessionEvent =
 			messages: AgentMessage[];
 			willRetry: boolean;
 	  }
-	| { type: "agent_settled"; aborted: boolean }
+	| { type: "agent_settled"; aborted: boolean; error?: string }
 	| {
 			type: "queue_update";
 			steering: readonly string[];
@@ -1715,15 +1715,28 @@ export class AgentSession {
 		resolve();
 	}
 
-	private async _emitAgentSettled(): Promise<void> {
+	private async _emitAgentSettled(errorMessage?: string): Promise<void> {
 		this._cacheWarmer?.onAgentSettled();
 		this._isAgentRunActive = false;
 		this._recoveryBatchActive = false;
 		this._isEmittingAgentSettled = true;
 		try {
 			const aborted = this._agentRunAbortRequested;
-			await this._extensionRunner.emit({ type: "agent_settled", aborted });
-			this._emit({ type: "agent_settled", aborted });
+			const event = {
+				type: "agent_settled" as const,
+				aborted,
+				...(errorMessage !== undefined ? { error: errorMessage } : {}),
+			};
+			await this._extensionRunner.emit(event);
+			// Per-listener isolation: one throwing observer must not starve later
+			// listeners (the bridge subscriber included) of the settle signal.
+			for (const listener of this._eventListeners) {
+				try {
+					listener(event);
+				} catch (error) {
+					this._reportCompactionObserverError("agent_settled_listener", error);
+				}
+			}
 		} catch (error) {
 			// Observer failures must never skip the deferred drain below: deferred
 			// admissions are owed a settle, not an orphaned promise.
@@ -3025,7 +3038,7 @@ export class AgentSession {
 				// settle exactly once so acked clients are never left waiting on a
 				// completion signal, and deferred admissions behind this run drain.
 				try {
-					await this._emitAgentSettled();
+					await this._emitAgentSettled(error instanceof Error ? error.message : String(error));
 				} catch {
 					// Settle observers are isolated inside _emitAgentSettled; never
 					// mask the original preparation failure.

@@ -1161,6 +1161,8 @@ export interface AgentSettledEvent {
 	type: "agent_settled";
 	/** Whether the run ended because it was aborted, for example with Escape. */
 	aborted: boolean;
+	/** Optional additive field: preparation failure message when the run committed but failed before the provider call. Absent on ordinary settles. */
+	error?: string;
 }
 
 export type UIPromptKind = "select" | "confirm" | "input" | "editor" | "custom";
