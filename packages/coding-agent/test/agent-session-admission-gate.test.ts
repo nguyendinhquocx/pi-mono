@@ -90,6 +90,7 @@ async function createHarness(options: {
 	streamMode?: StreamMode;
 	inputHandler?: (event: { text: string }) => Promise<InputEventResult | undefined> | InputEventResult | undefined;
 	settledHandler?: () => void | Promise<void>;
+	beforeAgentStartHandler?: () => void | Promise<void>;
 	registerTestCommand?: boolean;
 	commandRuns?: string[];
 }): Promise<Harness> {
@@ -149,6 +150,14 @@ async function createHarness(options: {
 		const handler = options.settledHandler;
 		factories.push((pi) => {
 			pi.on("agent_settled", async () => {
+				await handler();
+			});
+		});
+	}
+	if (options.beforeAgentStartHandler) {
+		const handler = options.beforeAgentStartHandler;
+		factories.push((pi) => {
+			pi.on("before_agent_start", async () => {
 				await handler();
 			});
 		});
@@ -310,8 +319,12 @@ describe("admission gate reentrancy", () => {
 		expect(nestedError).toBeInstanceOf(AdmissionError);
 		expect((nestedError as AdmissionError).code).toBe("reentrant_not_supported");
 		expect(harness.runStarts).toBe(1);
+		// G1: the rejected nested acquire must not leak admission accounting.
+		expect(harness.session.getOwnerStatus().pendingWork.prompt_admission).toBe(false);
+		const after = await harness.session.submitUserTurn({ text: "after-reject", mode: "prompt" });
+		expect(after.admissionState).toBe("scheduled");
 		await waitForIdle(harness.session);
-	}, 15000);
+	}, 20000);
 
 	it("hook awaiting a nested prompt() on the same session also rejects reentrant_not_supported", async () => {
 		let nestedError: unknown;
@@ -366,6 +379,30 @@ describe("admission gate reentrancy", () => {
 		const outcome = harness.seenUserTexts.find((text) => text.startsWith("spawn"));
 		expect(outcome === "spawn:scheduled" || outcome === "spawn:steered").toBe(true);
 	}, 15000);
+
+	it("fire-and-forget spawn inside a >6s hook expires at the bounded deadline without leaking admission", async () => {
+		const harness = await createHarness({
+			inputHandler: async (event) => {
+				if (event.text === "outer-slow") {
+					void harness.session
+						.submitUserTurn({ text: "spawned-slow", mode: "steer" })
+						.then((result) => harness.seenUserTexts.push(`spawn:${result.admissionState}`))
+						.catch((error: unknown) =>
+							harness.seenUserTexts.push(`spawn-error:${(error as AdmissionError).code}`),
+						);
+					await delay(7000);
+				}
+			},
+		});
+		await harness.session.prompt("outer-slow");
+		await waitFor(() => harness.seenUserTexts.some((text) => text.startsWith("spawn")));
+		const outcome = harness.seenUserTexts.find((text) => text.startsWith("spawn"));
+		expect(outcome).toBe("spawn-error:reentrant_not_supported");
+		expect(harness.session.getOwnerStatus().pendingWork.prompt_admission).toBe(false);
+		const after = await harness.session.submitUserTurn({ text: "after-deadline", mode: "prompt" });
+		expect(after.admissionState).toBe("scheduled");
+		await waitForIdle(harness.session);
+	}, 30000);
 
 	it("fire-and-forget submit scheduled after the outer prompt settles is a fresh request", async () => {
 		const harness = await createHarness({
@@ -545,6 +582,111 @@ describe("submitUserTurn commit fences", () => {
 		await waitFor(() => recorded !== undefined);
 		expect(recorded).toBe("err:generation_stale");
 	}, 15000);
+
+	it("agent_settled handler awaiting a deferred submit expires bounded instead of hanging", async () => {
+		let recorded: string | undefined;
+		const harness = await createHarness({
+			settledHandler: async () => {
+				try {
+					const result = await harness.session.submitUserTurn({ text: "settled-await", mode: "prompt" });
+					recorded = `ok:${result.admissionState}`;
+				} catch (error) {
+					recorded = `err:${(error as AdmissionError).code}`;
+				}
+			},
+		});
+		await harness.session.prompt("trigger-settle");
+		expect(recorded).toBe("err:reentrant_not_supported");
+		// The timed-out deferred admission must not start a run during drain.
+		await waitForIdle(harness.session);
+		expect(harness.runStarts).toBe(1);
+	}, 30000);
+
+	it("a throwing agent_settled listener does not orphan deferred admissions", async () => {
+		let recorded: string | undefined;
+		const harness = await createHarness({
+			settledHandler: () => {
+				void harness.session
+					.submitUserTurn({ text: "deferred-ok", mode: "prompt" })
+					.then((result) => {
+						recorded = `ok:${result.admissionState}`;
+					})
+					.catch((error: unknown) => {
+						recorded = `err:${(error as AdmissionError).code}`;
+					});
+			},
+		});
+		harness.session.subscribe((event) => {
+			if (event.type === "agent_settled") throw new Error("listener boom");
+		});
+		await harness.session.prompt("trigger-settle");
+		await waitFor(() => recorded !== undefined);
+		expect(recorded).toBe("ok:scheduled");
+	}, 20000);
+
+	it("queue_update observer throws do not fail committed steer/followUp enqueues", async () => {
+		const harness = await createHarness({ streamMode: "hang" });
+		const { session } = harness;
+		const unsubscribe = session.subscribe((event) => {
+			if (event.type === "queue_update") throw new Error("observer boom");
+		});
+		const running = session.prompt("long-run");
+		await waitFor(() => session.isStreaming);
+		const steered = await session.submitUserTurn({ text: "steer-once", mode: "steer" });
+		expect(steered.admissionState).toBe("steered");
+		expect(session.getSteeringMessages()).toEqual(["steer-once"]);
+		const queued = await session.submitUserTurn({ text: "follow-once", mode: "followUp" });
+		expect(queued.admissionState).toBe("followUp-queued");
+		expect(session.getFollowUpMessages()).toEqual(["follow-once"]);
+		unsubscribe();
+		session.signalAbort();
+		session.clearQueue();
+		await running.catch(() => {});
+	}, 20000);
+
+	it("signalAbort with a stale fence throws before epoch bump or signal", async () => {
+		const harness = await createHarness({ streamMode: "hang" });
+		const { session } = harness;
+		const running = session.prompt("long-run");
+		await waitFor(() => session.isStreaming);
+		expect(() => session.signalAbort(() => false)).toThrow(AdmissionError);
+		try {
+			session.signalAbort(() => false);
+		} catch (error) {
+			expect((error as AdmissionError).code).toBe("generation_stale");
+		}
+		expect(session.isStreaming).toBe(true); // signal never reached the run
+		// Epoch untouched: a later submit still commits normally.
+		const steered = await session.submitUserTurn({ text: "still-alive", mode: "steer" });
+		expect(steered.admissionState).toBe("steered");
+		session.signalAbort();
+		session.clearQueue();
+		await running.catch(() => {});
+	}, 20000);
+
+	it("submit acks scheduled at commit without waiting for run preparation", async () => {
+		const gate = deferred();
+		const entered = deferred();
+		const harness = await createHarness({
+			beforeAgentStartHandler: async () => {
+				entered.resolve();
+				await gate.promise;
+			},
+		});
+		const pending = harness.session.submitUserTurn({ text: "prepare-gated", mode: "prompt" });
+		pending.catch(() => {});
+		await entered.promise;
+		// Preparation is still blocked inside before_agent_start, yet the ack
+		// must already be definitive: commit happened synchronously before it.
+		const raced = await Promise.race([
+			pending.then((result) => `acked:${result.admissionState}`),
+			delay(1000).then(() => "still-waiting"),
+		]);
+		expect(raced).toBe("acked:scheduled");
+		gate.resolve();
+		await waitForIdle(harness.session);
+		expect(harness.runStarts).toBe(1);
+	}, 20000);
 
 	it("queue_update fires only after the queue mutation is visible", async () => {
 		const harness = await createHarness({ streamMode: "hang" });

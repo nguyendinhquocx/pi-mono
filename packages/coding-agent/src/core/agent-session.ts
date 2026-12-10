@@ -970,16 +970,18 @@ export class AgentSession {
 	 * `prompt()` calls keep their historical concurrency (several local
 	 * preflights may overlap, #9154) but wait while a submit reservation is
 	 * active, so a local keypress can never commit inside a remote preflight.
-	 * A nested call awaited from inside preflight on the same session is
-	 * rejected `reentrant_not_supported` immediately instead of deadlocking.
+	 * A nested call from inside an input-hook preflight waits bounded (6 s) for
+	 * the outer preflight to settle: fire-and-forget spawns then proceed as
+	 * fresh requests, while awaited nesting — which can never settle — expires
+	 * into `reentrant_not_supported` instead of deadlocking.
 	 */
 	private _admissionGateIdleWaiters: Array<() => void> = [];
 	private _admissionSubmitReservation: AdmissionGateReservation | undefined;
 	private readonly _localAdmissionReservations = new Set<symbol>();
 	/**
-	 * Await-chain marker for reentrancy: `preflight` (input hooks) rejects a
-	 * nested same-session admission; `command` (extension command handlers)
-	 * treats a nested call as a fresh request — handlers routinely
+	 * Await-chain marker for reentrancy: `preflight` (input hooks) applies the
+	 * bounded nested wait described above; `command` (extension command
+	 * handlers) treats a nested call as a fresh request — handlers routinely
 	 * fire-and-forget a prompt and then inspect admission state.
 	 */
 	private readonly _admissionGateContext = new AsyncLocalStorage<{
@@ -1721,6 +1723,10 @@ export class AgentSession {
 			const aborted = this._agentRunAbortRequested;
 			await this._extensionRunner.emit({ type: "agent_settled", aborted });
 			this._emit({ type: "agent_settled", aborted });
+		} catch (error) {
+			// Observer failures must never skip the deferred drain below: deferred
+			// admissions are owed a settle, not an orphaned promise.
+			this._reportCompactionObserverError("agent_settled_listener", error);
 		} finally {
 			this._isEmittingAgentSettled = false;
 		}
@@ -3465,7 +3471,12 @@ export class AgentSession {
 	 * epoch and signals retry/compaction/branch-summary/agent abort. The bridge
 	 * abort lane acks right after this returns; `waitForIdle()` settles apart.
 	 */
-	signalAbort(): void {
+	signalAbort(fence?: () => boolean): void {
+		// Live fence check inside the primitive itself: a stale caller throws
+		// before the epoch bump or any signal reaches the session.
+		if (fence && !fence()) {
+			throw new AdmissionError("generation_stale", "Owner generation changed before the abort signal.");
+		}
 		this._admissionAbortEpoch++;
 		if (this._isAgentRunActive) {
 			this._agentRunAbortRequested = true;
@@ -3547,8 +3558,9 @@ export class AgentSession {
 	 *
 	 * Every call passes the shared per-session admission gate (A0): reservation →
 	 * preflight (held) → commit (released before the run is awaited). A nested call
-	 * awaited from inside preflight on the same session is rejected
-	 * `reentrant_not_supported` immediately instead of deadlocking on the gate.
+	 * from inside an input preflight hook waits bounded for the outer preflight to
+	 * settle: fire-and-forget spawns proceed as fresh requests once it does, while
+	 * awaited nesting (which can never settle) expires into `reentrant_not_supported`.
 	 */
 	private async _promptWithRunMode(
 		text: string,
@@ -3572,16 +3584,20 @@ export class AgentSession {
 				: undefined;
 		// Reserve admission before the first await; otherwise a handoff can pass its
 		// idle check while this prompt is still validating the cached owner guard.
+		// The acquire stays inside the try so a bounded-wait rejection cannot leak
+		// the admission count/token.
 		const promptAdmissionToken = Symbol("prompt-admission");
 		this._promptAdmissionCount++;
 		this._promptAdmissionTokens.add(promptAdmissionToken);
 		let admissionDeferred = false;
-		const gate = await this._acquireAdmissionGate(
-			admission !== undefined,
-			gateContext?.kind === "command" ? gateContext.token : undefined,
-			nestedGate,
-		);
+		let gate: AdmissionGateReservation | undefined;
 		try {
+			gate = await this._acquireAdmissionGate(
+				admission !== undefined,
+				gateContext?.kind === "command" ? gateContext.token : undefined,
+				nestedGate,
+			);
+			const admissionGate = gate;
 			this._throwIfSessionDataLocked();
 			await this._ensureSessionAccessGuard();
 			this._throwIfSessionDataLocked();
@@ -3590,18 +3606,32 @@ export class AgentSession {
 				if (admission && !admission.settledPromise) {
 					admission.settledPromise = new Promise<void>((resolve) => {
 						admission.resolveSettled = resolve;
+						// Bounded wait: a settled-listener awaiting this submit would
+						// otherwise hang forever, because the drain runs only after
+						// the emit completes. On expiry the deferred action is
+						// skipped (settledError set) and the caller rejects.
+						const timer = setTimeout(() => {
+							admission.settledError ??= new AdmissionError(
+								"reentrant_not_supported",
+								"Admission deferred behind agent_settled did not drain within the bounded wait.",
+							);
+							resolve();
+						}, ADMISSION_NESTED_DEADLINE_MS);
+						timer.unref?.();
 					});
 				}
 				this._deferredSettledActions.push(async () => {
 					try {
-						await this._promptWithRunMode(
-							text,
-							options,
-							admission ? runMode : "await-run",
-							deliveryId,
-							onAdmissionComplete,
-							admission,
-						);
+						if (!admission?.settledError) {
+							await this._promptWithRunMode(
+								text,
+								options,
+								admission ? runMode : "await-run",
+								deliveryId,
+								onAdmissionComplete,
+								admission,
+							);
+						}
 					} catch (error) {
 						if (admission) admission.settledError = error;
 					} finally {
@@ -3616,7 +3646,7 @@ export class AgentSession {
 			// Extension commands manage their own LLM interaction via pi.sendMessage()
 			if (expandPromptTemplates && text.startsWith("/") && !admission) {
 				const handled = await this._promptAdmissionContext.run(promptAdmissionToken, () =>
-					this._admissionGateContext.run({ token: gate.token, kind: "command" }, () =>
+					this._admissionGateContext.run({ token: admissionGate.token, kind: "command" }, () =>
 						this._tryExecuteExtensionCommand(text),
 					),
 				);
@@ -3650,13 +3680,13 @@ export class AgentSession {
 			let trigger: BeforeAgentStartTrigger | undefined;
 			try {
 				trigger = await this._admissionGateContext.run(
-					{ token: gate.token, kind: "preflight" },
+					{ token: admissionGate.token, kind: "preflight" },
 					async () =>
 						await this._preparePrompt(
 							text,
 							options,
 							deliveryId,
-							admission ? () => this._throwIfAdmissionStale(admission, gate) : undefined,
+							admission ? () => this._throwIfAdmissionStale(admission, admissionGate) : undefined,
 						),
 				);
 			} finally {
@@ -3668,7 +3698,7 @@ export class AgentSession {
 				// start call below — no await or external callback between the final
 				// check and the mutation (A0/A1). `_startRun` marks the run active
 				// synchronously, so the gate is released right after invoking it.
-				if (admission) this._throwIfAdmissionStale(admission, gate);
+				if (admission) this._throwIfAdmissionStale(admission, admissionGate);
 				if (
 					deliveryId !== undefined &&
 					this._abortRecoveryPending &&
@@ -3693,23 +3723,32 @@ export class AgentSession {
 				if (runMode === "ack-start") {
 					const started = this._startDeferredRun(
 						trigger,
-						() => preflightResult?.("started"),
+						admission ? () => {} : () => preflightResult?.("started"),
 						deliveryId !== undefined ? { epochInitiatingId: deliveryId } : undefined,
 					);
-					gate.release();
-					await started;
+					admissionGate.release();
+					if (admission) {
+						// Ack at the synchronous commit (B1): _startRun's sync prefix has
+						// already marked the run active. Prepare failures after this
+						// point belong to the run's event/settle stream, never to a
+						// definitive ack error, and are never replayed.
+						preflightResult?.("started");
+						void started.catch(() => {});
+					} else {
+						await started;
+					}
 				} else {
 					const running = this._startRun(
 						trigger,
 						() => preflightResult?.("started"),
 						deliveryId !== undefined ? { epochInitiatingId: deliveryId } : undefined,
 					);
-					gate.release();
+					admissionGate.release();
 					await running;
 				}
 			}
 		} finally {
-			gate.release();
+			gate?.release();
 			this._promptAdmissionTokens.delete(promptAdmissionToken);
 			this._promptAdmissionCount--;
 			if (!admissionDeferred) onAdmissionComplete?.();
@@ -4002,8 +4041,14 @@ export class AgentSession {
 		this._tagQueuedDelivery(message, deliveryId);
 		this.agent.steer(message);
 		// Queue-update is emitted only after the mutation completes, so a
-		// synchronous listener cannot re-enter or rotate mid-commit (A0).
-		this._emitQueueUpdate();
+		// synchronous listener cannot re-enter or rotate mid-commit (A0). The
+		// enqueue is already committed: an observer throw is reported, never
+		// allowed to convert a queued mutation into a definitive failure.
+		try {
+			this._emitQueueUpdate();
+		} catch (error) {
+			this._reportCompactionObserverError("queue_update_listener", error);
+		}
 	}
 
 	/**
@@ -4020,8 +4065,13 @@ export class AgentSession {
 		if (images?.length) this._queuedMessagesWithImages.add(message);
 		this._tagQueuedDelivery(message, deliveryId);
 		this.agent.followUp(message);
-		// Queue-update is emitted only after the mutation completes (A0).
-		this._emitQueueUpdate();
+		// Queue-update is emitted only after the mutation completes (A0); observer
+		// errors are isolated from the already-committed enqueue.
+		try {
+			this._emitQueueUpdate();
+		} catch (error) {
+			this._reportCompactionObserverError("queue_update_listener", error);
+		}
 	}
 
 	/** Link an enqueued message object to its external delivery record, if one exists. */
