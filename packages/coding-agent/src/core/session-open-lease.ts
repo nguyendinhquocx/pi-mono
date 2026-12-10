@@ -324,6 +324,10 @@ function isEnoent(error: unknown): boolean {
  * never migrated blindly: it stays unknown ⇒ alive.
  */
 export function createLinuxProcessInventory(reader: LinuxProcReader = defaultLinuxProcReader()): ProcessInventory {
+	// Own process start identity is immutable for this process's lifetime:
+	// cache the first successful read (per-prompt/heartbeat checks then cost
+	// no /proc reads). Failures are never cached; other PIDs always re-read.
+	let selfIdentity: string | null = null;
 	const readIdentity = (pid: number): string | null => {
 		const bootId = reader.readBootId().trim();
 		if (!/^[^\s:]+$/.test(bootId)) return null;
@@ -334,7 +338,10 @@ export function createLinuxProcessInventory(reader: LinuxProcReader = defaultLin
 	return {
 		getProcessStartUtc(pid: number): string | null {
 			try {
-				return readIdentity(pid);
+				if (pid === process.pid && selfIdentity !== null) return selfIdentity;
+				const identity = readIdentity(pid);
+				if (identity !== null && pid === process.pid) selfIdentity = identity;
+				return identity;
 			} catch {
 				return null;
 			}
@@ -375,8 +382,18 @@ export function createLinuxProcessInventory(reader: LinuxProcReader = defaultLin
 export function createDefaultProcessInventory(): ProcessInventory {
 	if (process.platform === "linux") return createLinuxProcessInventory();
 	const status = new Map<number, "alive" | "dead" | "unknown">();
+	// Own process start identity is immutable while this process lives (its
+	// PID cannot be reused underneath it): cache the first successful CIM
+	// read so per-prompt guard checks, heartbeats and bridge status checks
+	// cost no PowerShell spawn. Failures stay uncached; foreign PIDs always
+	// re-query (death-proof semantics unchanged).
+	let selfStartUtc: string | null = null;
 	return {
 		getProcessStartUtc(pid: number): string | null {
+			if (pid === process.pid && selfStartUtc !== null) {
+				status.set(pid, "alive");
+				return selfStartUtc;
+			}
 			let result: string | null = null;
 			status.set(pid, "unknown");
 			if (process.platform === "win32") {
@@ -403,6 +420,7 @@ export function createDefaultProcessInventory(): ProcessInventory {
 							if (normalized !== PROCESS_START_UNKNOWN) {
 								status.set(pid, "alive");
 								result = normalized;
+								if (pid === process.pid) selfStartUtc = normalized;
 							}
 						}
 					}
