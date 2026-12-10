@@ -16,6 +16,7 @@ import { Editor, type EditorTheme, type TUI } from "@earendil-works/pi-tui";
 import { describe, expect, it } from "vitest";
 import {
 	buildLauncherScript,
+	buildShowScratchpadScript,
 	buildWrapperScript,
 	cleanupStaleTxnLocks,
 	createTxnLockExclusive,
@@ -388,6 +389,21 @@ describe("launcher script", () => {
 		// MICRO_CONFIG_HOME is set only when the wrapper's seed sentinel exists.
 		expect(script).toContain("$cfg = Join-Path (Split-Path -Parent $PromptPath) 'micro-config'");
 		expect(script).toContain("if (Test-Path (Join-Path $cfg '.seed-ok')) { $env:MICRO_CONFIG_HOME = $cfg }");
+		// BOM-less .ps1 files are read as ANSI by PowerShell 5.1: body must stay ASCII.
+		expect(/^[\x00-\x7F]*$/u.test(script)).toBe(true);
+	});
+
+	it("re-show script earns foreground rights instead of a plain SetForegroundWindow (UAT 2026-12-10)", () => {
+		const script = buildShowScratchpadScript();
+		// A plain SetForegroundWindow from a freshly spawned PowerShell is denied by the
+		// foreground lock: the window becomes visible but stays behind the Li window.
+		// The script must attach to the foreground thread input queue, tap Alt via
+		// keybd_event, and only then activate — and restore iconic windows properly.
+		expect(script).toContain("AttachThreadInput");
+		expect(script).toContain("keybd_event(0x12");
+		expect(script).toContain("BringWindowToTop");
+		expect(script).toContain("IsIconic($hwnd)) { [void][QLShow.N]::ShowWindow($hwnd, 9) }");
+		expect(script).toContain("[void][QLShow.N]::SetForegroundWindow($hwnd)");
 		// BOM-less .ps1 files are read as ANSI by PowerShell 5.1: body must stay ASCII.
 		expect(/^[\x00-\x7F]*$/u.test(script)).toBe(true);
 	});
