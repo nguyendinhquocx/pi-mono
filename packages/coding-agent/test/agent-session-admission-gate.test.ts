@@ -89,6 +89,7 @@ afterEach(() => {
 async function createHarness(options: {
 	streamMode?: StreamMode;
 	inputHandler?: (event: { text: string }) => Promise<InputEventResult | undefined> | InputEventResult | undefined;
+	settledHandler?: () => void | Promise<void>;
 	registerTestCommand?: boolean;
 	commandRuns?: string[];
 }): Promise<Harness> {
@@ -142,6 +143,14 @@ async function createHarness(options: {
 		const handler = options.inputHandler;
 		factories.push((pi) => {
 			pi.on("input", async (event) => handler(event));
+		});
+	}
+	if (options.settledHandler) {
+		const handler = options.settledHandler;
+		factories.push((pi) => {
+			pi.on("agent_settled", async () => {
+				await handler();
+			});
 		});
 	}
 	if (options.registerTestCommand) {
@@ -295,7 +304,7 @@ describe("admission gate reentrancy", () => {
 				}
 			},
 		});
-		const watchdog = delay(4000).then(() => "deadlocked" as const);
+		const watchdog = delay(12000).then(() => "deadlocked" as const);
 		const outcome = await Promise.race([harness.session.prompt("outer").then(() => "done" as const), watchdog]);
 		expect(outcome).toBe("done");
 		expect(nestedError).toBeInstanceOf(AdmissionError);
@@ -335,6 +344,27 @@ describe("admission gate reentrancy", () => {
 		await harness.session.prompt("outer");
 		expect(nestedResult?.admissionState).toBe("scheduled");
 		await waitForIdle(other.session);
+	}, 15000);
+
+	it("fire-and-forget submit spawned inside a hook before settle proceeds as a fresh request once the outer settles", async () => {
+		const harness = await createHarness({
+			inputHandler: async (event) => {
+				if (event.text === "outer") {
+					void harness.session
+						.submitUserTurn({ text: "spawned-early", mode: "steer" })
+						.then((result) => harness.seenUserTexts.push(`spawn:${result.admissionState}`))
+						.catch((error: unknown) =>
+							harness.seenUserTexts.push(`spawn-error:${(error as AdmissionError).code}`),
+						);
+				}
+			},
+		});
+		await harness.session.prompt("outer");
+		// Fresh-request outcome: scheduled if the outer run already settled, steered if still active.
+		// The regression being pinned is rejection as reentrant_not_supported.
+		await waitFor(() => harness.seenUserTexts.some((text) => text.startsWith("spawn")));
+		const outcome = harness.seenUserTexts.find((text) => text.startsWith("spawn"));
+		expect(outcome === "spawn:scheduled" || outcome === "spawn:steered").toBe(true);
 	}, 15000);
 
 	it("fire-and-forget submit scheduled after the outer prompt settles is a fresh request", async () => {
@@ -441,20 +471,100 @@ describe("submitUserTurn commit fences", () => {
 		expect(harness.runStarts).toBe(0);
 	}, 15000);
 
+	it("steer commit is fenced: generation flip during preflight rejects and nothing queues", async () => {
+		const gate = deferred();
+		const hookEntered = deferred();
+		let generationCurrent = true;
+		const harness = await createHarness({
+			streamMode: "hang",
+			inputHandler: async (event) => {
+				if (event.text === "steer-me") {
+					hookEntered.resolve();
+					await gate.promise;
+				}
+			},
+		});
+		const running = harness.session.prompt("long-run");
+		await waitFor(() => harness.session.isStreaming);
+		const pending = harness.session.submitUserTurn({
+			text: "steer-me",
+			mode: "steer",
+			admissionFence: () => generationCurrent,
+		});
+		pending.catch(() => {});
+		await hookEntered.promise;
+		generationCurrent = false;
+		gate.resolve();
+		await expect(pending).rejects.toMatchObject({ code: "generation_stale" });
+		expect(harness.session.getSteeringMessages()).toEqual([]);
+		harness.session.signalAbort();
+		harness.session.clearQueue();
+		await running.catch(() => {});
+	}, 15000);
+
+	it("steer commit honors the abort epoch: abort during preflight blocks the enqueue", async () => {
+		const gate = deferred();
+		const hookEntered = deferred();
+		const harness = await createHarness({
+			streamMode: "hang",
+			inputHandler: async (event) => {
+				if (event.text === "steer-abort") {
+					hookEntered.resolve();
+					await gate.promise;
+				}
+			},
+		});
+		const running = harness.session.prompt("long-run");
+		await waitFor(() => harness.session.isStreaming);
+		const pending = harness.session.submitUserTurn({ text: "steer-abort", mode: "steer" });
+		pending.catch(() => {});
+		await hookEntered.promise;
+		harness.session.signalAbort();
+		gate.resolve();
+		await expect(pending).rejects.toMatchObject({ code: "aborted_before_start" });
+		expect(harness.session.getSteeringMessages()).toEqual([]);
+		harness.session.clearQueue();
+		await running.catch(() => {});
+	}, 15000);
+
+	it("a submit deferred behind agent_settled surfaces its admission error instead of a fake handled", async () => {
+		let recorded: string | undefined;
+		const harness = await createHarness({
+			settledHandler: () => {
+				void harness.session
+					.submitUserTurn({ text: "deferred-stale", mode: "prompt", admissionFence: () => false })
+					.then((result) => {
+						recorded = `ok:${result.admissionState}`;
+					})
+					.catch((error: unknown) => {
+						recorded = `err:${(error as AdmissionError).code}`;
+					});
+			},
+		});
+		await harness.session.prompt("trigger-settle");
+		await waitFor(() => recorded !== undefined);
+		expect(recorded).toBe("err:generation_stale");
+	}, 15000);
+
 	it("queue_update fires only after the queue mutation is visible", async () => {
 		const harness = await createHarness({ streamMode: "hang" });
 		const { session } = harness;
-		const snapshots: string[][] = [];
+		const snapshots: Array<{ steering: string[]; agentQueued: boolean }> = [];
 		session.subscribe((event) => {
 			if (event.type === "queue_update") {
-				snapshots.push([...session.getSteeringMessages()]);
+				snapshots.push({
+					steering: [...session.getSteeringMessages()],
+					agentQueued: session.agent.hasQueuedMessages(),
+				});
 			}
 		});
 		const running = session.prompt("long-run");
 		await waitFor(() => session.isStreaming);
 		await session.submitUserTurn({ text: "ordered-steer", mode: "steer" });
 		expect(snapshots.length).toBeGreaterThan(0);
-		expect(snapshots[0]).toContain("ordered-steer");
+		expect(snapshots[0].steering).toContain("ordered-steer");
+		// Emit happens after BOTH mutations: the agent queue already holds the message.
+		expect(snapshots[0].agentQueued).toBe(true);
 		session.signalAbort();
 		session.clearQueue();
 		await running.catch(() => {});

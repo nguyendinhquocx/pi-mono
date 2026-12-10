@@ -540,7 +540,16 @@ interface AdmissionCallContext {
 	fence?: () => boolean;
 	settledPromise?: Promise<void>;
 	resolveSettled?: () => void;
+	settledError?: unknown;
 }
+
+/**
+ * Bounded wait for a nested admission issued from inside a preflight hook.
+ * Awaited nesting can never settle (the outer hook waits on it), so the wait
+ * expires into `reentrant_not_supported`; a fire-and-forget spawn lets the
+ * outer preflight settle first and then proceeds as a fresh request.
+ */
+const ADMISSION_NESTED_DEADLINE_MS = 6_000;
 
 /** Options for AgentSession.prompt() */
 export interface PromptOptions {
@@ -3362,17 +3371,44 @@ export class AgentSession {
 	 * the abort epoch at reserve time for the commit check, and release is
 	 * idempotent (commit points release early; the finally path is a no-op).
 	 */
-	private async _acquireAdmissionGate(exclusive: boolean, ignoreToken?: symbol): Promise<AdmissionGateReservation> {
+	private async _acquireAdmissionGate(
+		exclusive: boolean,
+		ignoreToken?: symbol,
+		nestedGate?: { token: symbol; deadlineMs: number },
+	): Promise<AdmissionGateReservation> {
+		const waitIdle = async (): Promise<void> => {
+			if (!nestedGate) {
+				await this._waitForAdmissionGateIdle();
+				return;
+			}
+			const remaining = nestedGate.deadlineMs - Date.now();
+			if (remaining <= 0) {
+				throw new AdmissionError(
+					"reentrant_not_supported",
+					"Nested prompt() on the same session from within a prompt preflight hook is not supported; send after the outer prompt settles.",
+				);
+			}
+			await Promise.race([
+				this._waitForAdmissionGateIdle(),
+				new Promise<void>((resolve) => {
+					const timer = setTimeout(resolve, remaining);
+					timer.unref?.();
+				}),
+			]);
+		};
+		if (nestedGate) {
+			while (this._isAdmissionTokenActive(nestedGate.token)) await waitIdle();
+		}
 		if (exclusive) {
 			while (
 				this._admissionSubmitReservation ||
 				[...this._localAdmissionReservations].some((token) => token !== ignoreToken)
 			) {
-				await this._waitForAdmissionGateIdle();
+				await waitIdle();
 			}
 		} else {
 			while (this._admissionSubmitReservation && this._admissionSubmitReservation.token !== ignoreToken) {
-				await this._waitForAdmissionGateIdle();
+				await waitIdle();
 			}
 		}
 		const reservation: AdmissionGateReservation = {
@@ -3394,6 +3430,10 @@ export class AgentSession {
 		if (exclusive) this._admissionSubmitReservation = reservation;
 		else this._localAdmissionReservations.add(reservation.token);
 		return reservation;
+	}
+
+	private _isAdmissionTokenActive(token: symbol): boolean {
+		return this._admissionSubmitReservation?.token === token || this._localAdmissionReservations.has(token);
 	}
 
 	private _waitForAdmissionGateIdle(): Promise<void> {
@@ -3481,6 +3521,14 @@ export class AgentSession {
 			throw error;
 		}
 		if (admission.settledPromise) await admission.settledPromise;
+		if (admission.settledError) {
+			const error = admission.settledError;
+			if (error instanceof SessionDataLockedError) throw new AdmissionError("locked", error.message);
+			throw error;
+		}
+		if (disposition === undefined) {
+			throw new AdmissionError("owner_unavailable", "admission produced no disposition");
+		}
 		const admissionState: AdmissionState =
 			disposition === "started"
 				? "scheduled"
@@ -3515,12 +3563,13 @@ export class AgentSession {
 			gateContext !== undefined &&
 			(this._admissionSubmitReservation?.token === gateContext.token ||
 				this._localAdmissionReservations.has(gateContext.token));
-		if (gateContext?.kind === "preflight" && gateTokenActive) {
-			throw new AdmissionError(
-				"reentrant_not_supported",
-				"Nested prompt() on the same session from within a prompt preflight hook is not supported; send after the outer prompt settles.",
-			);
-		}
+		// A nested call awaited from an input hook can never settle (deadlock);
+		// a fire-and-forget spawn lets the outer preflight settle first. Wait
+		// bounded for the outer reservation to release, then proceed as fresh.
+		const nestedGate =
+			gateContext?.kind === "preflight" && gateTokenActive
+				? { token: gateContext.token, deadlineMs: Date.now() + ADMISSION_NESTED_DEADLINE_MS }
+				: undefined;
 		// Reserve admission before the first await; otherwise a handoff can pass its
 		// idle check while this prompt is still validating the cached owner guard.
 		const promptAdmissionToken = Symbol("prompt-admission");
@@ -3530,6 +3579,7 @@ export class AgentSession {
 		const gate = await this._acquireAdmissionGate(
 			admission !== undefined,
 			gateContext?.kind === "command" ? gateContext.token : undefined,
+			nestedGate,
 		);
 		try {
 			this._throwIfSessionDataLocked();
@@ -3552,6 +3602,8 @@ export class AgentSession {
 							onAdmissionComplete,
 							admission,
 						);
+					} catch (error) {
+						if (admission) admission.settledError = error;
 					} finally {
 						admission?.resolveSettled?.();
 					}
@@ -3599,7 +3651,13 @@ export class AgentSession {
 			try {
 				trigger = await this._admissionGateContext.run(
 					{ token: gate.token, kind: "preflight" },
-					async () => await this._preparePrompt(text, options, deliveryId),
+					async () =>
+						await this._preparePrompt(
+							text,
+							options,
+							deliveryId,
+							admission ? () => this._throwIfAdmissionStale(admission, gate) : undefined,
+						),
 				);
 			} finally {
 				this._promptPreflightCount--;
@@ -3666,6 +3724,7 @@ export class AgentSession {
 		text: string,
 		options?: PromptOptions,
 		deliveryId?: number,
+		admissionCommitCheck?: () => void,
 	): Promise<BeforeAgentStartTrigger | undefined> {
 		const expandPromptTemplates = options?.expandPromptTemplates ?? true;
 		const preflightResult = options?.preflightResult;
@@ -3753,6 +3812,9 @@ export class AgentSession {
 				}
 				return { messageType: "user", prompt: expandedText, images: currentImages };
 			}
+			// Admission commit fence for the streaming queue mutation: synchronous
+			// check immediately before enqueue, same discipline as the idle start.
+			admissionCommitCheck?.();
 			if (options.streamingBehavior === "followUp") {
 				await this._queueFollowUp(expandedText, currentImages, deliveryId);
 			} else {

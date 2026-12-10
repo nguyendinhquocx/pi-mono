@@ -52,14 +52,17 @@ bridge" to the host.
 
 Publishing is fail-closed. The bridge directory must be a real directory
 (not a symlink/reparse point), owner-only on POSIX (`chmod 0700` verified) or
-ACL-restricted to the current user on Windows (`icacls /inheritance:r
-/grant:r <user>:(OI)(CI)F`). Token and advertisement paths must not be
-symlinks. The token file is created with `wx` (never truncated/overwritten),
-the advertisement is written to a temp file in the same directory and renamed
-over the target, then both files are read back and verified (token content,
-pid, fingerprint, generation, protocol version). Any failure removes only
-objects this bridge created and publishes nothing: no discovery means no
-consumer, and there is no subscribe-only degraded mode.
+ACL-restricted on Windows: inherited ACEs are stripped, the current user is
+granted full control, and the resulting DACL is then enumerated — any
+remaining ACE for another principal (explicit grants survive
+`/inheritance:r`) fails the publish. Token and advertisement paths must not
+be symlinks. The token file is created with `wx` (never truncated/
+overwritten), the advertisement is written to a temp file in the same
+directory and renamed over the target, then both files are read back and
+verified (token content, pid, fingerprint, generation, protocol version).
+Any failure removes only objects this bridge created (proven by token
+content / discovery fingerprint) and publishes nothing: no discovery means
+no consumer, and there is no subscribe-only degraded mode.
 
 Cleanup on rotate/close/exit removes a discovery file only when its content
 proves ownership (`pid` equals this process AND `tokenFingerprint` matches
@@ -213,9 +216,10 @@ Key: `{sessionId}:${requestId}`. Fingerprint: hex SHA-256 of JSON
 - duplicate in-flight, same fingerprint → success `admissionState:"pending"`.
 - duplicate admitted/failed, same fingerprint → the cached ack/error.
 - same id, different fingerprint → `invalid_request`.
-- cache cap 512 entries; expired entries prune first, then oldest
-  non-in-flight; a cache full of in-flight entries refuses new work with
-  `rate_limited` (fail-closed).
+- cache cap 512 entries; expired entries prune first. A cache still full of
+  unexpired (or in-flight) entries refuses new work with `rate_limited`
+  (fail-closed) — unexpired entries are never evicted to make room, so the
+  10-minute unknown window and 60 s failed TTL always hold.
 
 Binding validation and the fence run before dedupe lookup: a duplicate
 carrying a stale binding is refused `generation_stale`, not served the cache.
@@ -233,7 +237,10 @@ bridge verifies, per ref: path is not a symlink; canonical (realpath) path is
 strictly inside the store; declared `mime` starts with `image/`; declared
 `size` equals the bytes read through an open fd (fstat identity checked
 before/after) and is at most 10485760 bytes (10 MiB); `sha256` of the bytes
-equals the declared digest. Verified bytes become
+equals the declared digest. On POSIX the fd is opened with `O_NOFOLLOW`;
+on Windows there is no stdlib no-follow open, so the canonical-prefix +
+fstat-identity checks are the available barrier (same residual class as the
+publish path). Verified bytes become
 `{type:"image", data:<base64>, mimeType:<declared mime>}` in the turn.
 Any mismatch is a definitive `invalid_request` before commit: no admission,
 no transcript entry, no `unknown` state. At most 4 images per turn.

@@ -8,6 +8,7 @@
  * in NO discovery publication. The residual swap TOCTOU race is documented in
  * docs/owner-bridge-protocol.md and is NOT claimed as A2-complete here.
  */
+import { spawnSync } from "node:child_process";
 import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { createConnection, type Socket } from "node:net";
@@ -156,6 +157,41 @@ describe("owner bridge discovery publish (fail-closed)", () => {
 		await server.close();
 		expect(readFileSync(discoveryPath, "utf8")).toBe(foreign);
 	});
+
+	it("a failure after token creation cleans up the token and publishes nothing", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		mkdirSync(bridgeDir, { recursive: true });
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		// Occupy the temp advertisement path with a directory so the temp write
+		// fails after the token file was already created.
+		mkdirSync(join(bridgeDir, `${session.pathHash}.json.${process.pid}.tmp`));
+		const server = new OwnerBridgeServer(agentDir);
+		await server.start(session);
+		try {
+			expect(existsSync(join(bridgeDir, `${session.pathHash}.token`))).toBe(false);
+			expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+		} finally {
+			await server.close();
+		}
+	});
+
+	it.skipIf(process.platform !== "win32")(
+		"windows explicit ACE for another principal fails closed despite the owner grant",
+		async () => {
+			const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+			mkdirSync(bridgeDir, { recursive: true });
+			const grant = spawnSync("icacls.exe", [bridgeDir, "/grant:r", "Everyone:(RX)"], { windowsHide: true });
+			if (grant.status !== 0) return; // environment cannot set ACLs; nothing to assert
+			const session = new PublishFakeSession(sessionFile, "session-1");
+			const server = new OwnerBridgeServer(agentDir);
+			try {
+				await server.start(session);
+				expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+			} finally {
+				await server.close();
+			}
+		},
+	);
 
 	it("a symlinked bridge directory receives no publication", async () => {
 		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();

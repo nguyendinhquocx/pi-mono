@@ -11,6 +11,7 @@ import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
 	chmodSync,
 	closeSync,
+	constants,
 	fstatSync,
 	lstatSync,
 	openSync,
@@ -323,6 +324,11 @@ export class OwnerBridgeServer {
 			try {
 				unlinkSync(temporaryPath);
 			} catch {}
+			// Publish failed part-way: remove only objects this bridge provably
+			// created (token content / discovery fingerprint match) so a later
+			// start is not blocked by our own leftovers and nothing half-published
+			// remains discoverable.
+			this.#removeOwnedDiscoverySync();
 			return false;
 		}
 	}
@@ -369,7 +375,26 @@ export class OwnerBridgeServer {
 				windowsHide: true,
 				timeout: 15_000,
 			});
-			return run.status === 0 && !run.error;
+			if (run.status !== 0 || run.error) return false;
+			// /grant:r replaces only the named principal; explicit ACEs for other
+			// principals survive /inheritance:r. Enumerate the resulting DACL and
+			// fail closed unless every ACE belongs to the current user (icacls
+			// prints DOMAIN\\user even when USERDOMAIN env is unset, so compare the
+			// user segment) or to built-in SYSTEM/Administrators.
+			const inspect = spawnSync("icacls.exe", [this.bridgeDir], { windowsHide: true, timeout: 15_000 });
+			if (inspect.status !== 0 || inspect.error) return false;
+			const builtin = new Set(["nt authority\\system", "builtin\\administrators"]);
+			let sawAce = false;
+			for (const rawLine of inspect.stdout.toString("utf8").split(/\r?\n/)) {
+				const aceAt = rawLine.indexOf(":(");
+				if (aceAt === -1) continue;
+				sawAce = true;
+				const principal = rawLine.slice(0, aceAt).trim().toLowerCase();
+				if (builtin.has(principal)) continue;
+				const principalUser = principal.split("\\").pop();
+				if (principalUser !== username.toLowerCase()) return false;
+			}
+			return sawAce;
 		} catch {
 			return false;
 		}
@@ -431,17 +456,20 @@ export class OwnerBridgeServer {
 		authTimeout.unref?.();
 		socket.on("data", (chunk: string) => {
 			input += chunk;
-			if (Buffer.byteLength(input, "utf8") > MAX_LINE_BYTES) {
-				socket.destroy();
-				return;
-			}
 			let newline = input.indexOf("\n");
 			while (newline !== -1) {
 				const line = input.slice(0, newline).replace(/\r$/, "");
 				input = input.slice(newline + 1);
+				// The 1 MiB cap applies per line, not to the coalesced buffer: two
+				// valid frames in one chunk must both be processed.
+				if (Buffer.byteLength(line, "utf8") > MAX_LINE_BYTES) {
+					socket.destroy();
+					return;
+				}
 				if (line.length > 0) void this.handleLine(socket, line, authTimeout).catch(() => socket.destroy());
 				newline = input.indexOf("\n");
 			}
+			if (Buffer.byteLength(input, "utf8") > MAX_LINE_BYTES) socket.destroy();
 		});
 		socket.on("close", () => {
 			clearTimeout(authTimeout);
@@ -657,6 +685,10 @@ export class OwnerBridgeServer {
 			fail("invalid_request", "source must be remote-inject");
 			return;
 		}
+		if (!hasOnlyKeys(parsed, ["type", "id", "mode", "text", "source", "binding", "images"])) {
+			fail("invalid_request", "owner.prompt frame contains unknown fields");
+			return;
+		}
 		const binding = this.#parseBinding(parsed.binding);
 		if (!binding) {
 			fail("invalid_request", "binding {sessionId, pathHash, leaseId, ownerEpoch, generation} is required");
@@ -764,6 +796,10 @@ export class OwnerBridgeServer {
 			fail("invalid_request", "source must be remote-inject");
 			return;
 		}
+		if (!hasOnlyKeys(parsed, ["type", "id", "source", "binding"])) {
+			fail("invalid_request", "owner.abort frame contains unknown fields");
+			return;
+		}
 		const binding = this.#parseBinding(parsed.binding);
 		if (!binding) {
 			fail("invalid_request", "binding {sessionId, pathHash, leaseId, ownerEpoch, generation} is required");
@@ -805,7 +841,15 @@ export class OwnerBridgeServer {
 			fail("generation_stale", message);
 			return;
 		}
-		session.signalAbort();
+		try {
+			session.signalAbort();
+		} catch (error) {
+			const code = error instanceof AdmissionError ? mapAdmissionCode(error.code) : "owner_unavailable";
+			const message = error instanceof Error ? error.message : String(error);
+			this.#dedupeFail(key, fingerprint, code, message);
+			fail(code, message);
+			return;
+		}
 		this.dedupe.set(key, {
 			fingerprint,
 			state: "admitted",
@@ -821,6 +865,7 @@ export class OwnerBridgeServer {
 
 	#parseBinding(raw: unknown): OwnerRequestBinding | undefined {
 		if (!isRecord(raw)) return undefined;
+		if (!hasOnlyKeys(raw, ["sessionId", "pathHash", "leaseId", "ownerEpoch", "generation"])) return undefined;
 		const { sessionId, pathHash, leaseId, ownerEpoch, generation } = raw;
 		if (typeof sessionId !== "string" || sessionId.length === 0) return undefined;
 		if (typeof pathHash !== "string" || pathHash.length === 0) return undefined;
@@ -835,6 +880,7 @@ export class OwnerBridgeServer {
 		const refs: BridgeImageRef[] = [];
 		for (const entry of raw) {
 			if (!isRecord(entry)) return undefined;
+			if (!hasOnlyKeys(entry, ["path", "sha256", "mime", "size"])) return undefined;
 			const { path, sha256, mime, size } = entry;
 			if (typeof path !== "string" || path.length === 0) return undefined;
 			if (typeof sha256 !== "string" || !/^[a-f0-9]{64}$/.test(sha256)) return undefined;
@@ -882,7 +928,10 @@ export class OwnerBridgeServer {
 					? canonical.toLowerCase().startsWith(storePrefix.toLowerCase())
 					: canonical.startsWith(storePrefix);
 			if (!inside) throw new Error(`image attachment is outside the attachment store: ${ref.path}`);
-			const fd = openSync(canonical, "r");
+			const fd = openSync(
+				canonical,
+				process.platform === "win32" ? "r" : constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0),
+			);
 			let bytes: Buffer;
 			try {
 				const before = fstatSync(fd);
@@ -952,13 +1001,9 @@ export class OwnerBridgeServer {
 
 	#dedupeAdmit(key: string, fingerprint: string): boolean {
 		this.#pruneDedupe();
-		if (this.dedupe.size >= DEDUPE_MAX_ENTRIES) {
-			for (const [entryKey, entry] of this.dedupe) {
-				if (entry.state === "in-flight") continue;
-				this.dedupe.delete(entryKey);
-				if (this.dedupe.size < DEDUPE_MAX_ENTRIES) break;
-			}
-		}
+		// Fail-closed at capacity: unexpired admitted/failed entries are never
+		// evicted to make room (that would break the 10-minute unknown window
+		// and the 60 s failed TTL); only expired entries prune above.
 		if (this.dedupe.size >= DEDUPE_MAX_ENTRIES) return false;
 		this.dedupe.set(key, { fingerprint, state: "in-flight", updatedAt: Date.now() });
 		return true;
@@ -1034,6 +1079,12 @@ export class OwnerBridgeServer {
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);
+}
+
+/** Strict wire schema: any key outside the allowlist rejects the whole frame. */
+function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
+	const allowedSet = new Set(allowed);
+	return Object.keys(record).every((key) => allowedSet.has(key));
 }
 
 function sameToken(expected: string, supplied: string): boolean {

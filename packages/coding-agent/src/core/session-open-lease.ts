@@ -343,21 +343,30 @@ export function createLinuxProcessInventory(reader: LinuxProcReader = defaultLin
 			if (startUtc === PROCESS_START_UNKNOWN) return true; // cannot prove death
 			const expected = parseLinuxProcessStartIdentity(startUtc);
 			if (!expected) return true; // foreign-format identity: no blind migration, stay alive
-			let current: string | null;
+			// Boot-id read failures (including ENOENT from a missing /proc or a
+			// different mount namespace) prove nothing about the process: unknown.
+			let bootId: string;
 			try {
-				current = readIdentity(pid);
+				bootId = reader.readBootId().trim();
+			} catch {
+				return true;
+			}
+			if (!/^[^\s:]+$/.test(bootId)) return true;
+			if (bootId !== expected.bootId) return false; // reboot: recorded boot is gone
+			let statContent: string;
+			try {
+				statContent = reader.readStat(pid);
 			} catch (error) {
 				if (!isEnoent(error)) return true; // permission/io failure is not a death proof
 				try {
-					current = readIdentity(pid); // process may have vanished mid-read; retry once
+					statContent = reader.readStat(pid); // process may have vanished mid-read; retry once
 				} catch (retryError) {
 					return !isEnoent(retryError);
 				}
 			}
-			if (current === null) return true; // parse failure: unknown, not a death proof
-			const actual = parseLinuxProcessStartIdentity(current);
-			if (!actual) return true;
-			return actual.bootId === expected.bootId && actual.startTicks === expected.startTicks;
+			const startTicks = parseLinuxProcStatStartTicks(statContent);
+			if (startTicks === null) return true; // parse failure: unknown, not a death proof
+			return startTicks === expected.startTicks;
 		},
 	};
 }

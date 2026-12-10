@@ -108,6 +108,18 @@ describe("linux inventory classification", () => {
 		expect(reads).toBe(2);
 	});
 
+	it("boot-id read ENOENT (missing /proc or namespace) is unknown => alive, not dead", () => {
+		const inventory = createLinuxProcessInventory(
+			fakeReader({
+				readBootId: () => {
+					throw enoent();
+				},
+			}),
+		);
+		expect(inventory.isProcessAlive(123, identity)).toBe(true);
+		expect(inventory.getProcessStartUtc(123)).toBeNull();
+	});
+
 	it("permission-denied and parse failure are unknown => alive (no death proof)", () => {
 		const denied = createLinuxProcessInventory(
 			fakeReader({

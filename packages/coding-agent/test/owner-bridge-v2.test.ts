@@ -526,6 +526,82 @@ describe("owner bridge v2", () => {
 		expect(aborted.error?.code).toBe("aborted_before_start");
 	});
 
+	it("strict schema rejects unknown fields at frame, binding and abort level", async () => {
+		client = await connectAuthed(session);
+		const extra = await client.request(promptFrame("strict-1", { data: "raw-bytes" }));
+		expect(extra.error?.code).toBe("invalid_request");
+		const bindingExtra = await client.request(promptFrame("strict-2", { binding: validBinding({ extra: 1 }) }));
+		expect(bindingExtra.error?.code).toBe("invalid_request");
+		const abortExtra = await client.request({
+			type: "owner.abort",
+			id: "strict-3",
+			source: "remote-inject",
+			binding: validBinding(),
+			text: "nope",
+		});
+		expect(abortExtra.error?.code).toBe("invalid_request");
+		expect(session.submitCalls.length).toBe(0);
+		expect(session.signalCount).toBe(0);
+	});
+
+	it("abort signal throwing sync fails definitively, caches, and leaves the socket usable", async () => {
+		client = await connectAuthed(session);
+		let throws = 0;
+		session.signalAbort = () => {
+			throws++;
+			throw new AdmissionError("generation_stale", "signal refused");
+		};
+		const frame = { type: "owner.abort", id: "abort-throw", source: "remote-inject", binding: validBinding() };
+		const response = await client.request(frame);
+		expect(response.success).toBe(false);
+		expect(response.error?.code).toBe("generation_stale");
+		const again = await client.request(frame);
+		expect(again.error?.code).toBe("generation_stale");
+		expect(throws).toBe(1);
+		const status = await client.request({ type: "owner.status", id: "after-throw" });
+		expect(status.success).toBe(true);
+	});
+
+	it("two sub-limit frames coalesced in one write are both processed", async () => {
+		client = await connectAuthed(session);
+		const big = "x".repeat(600_000);
+		client.sendRaw(
+			`${JSON.stringify(promptFrame("big-1", { text: big }))}\n${JSON.stringify(promptFrame("big-2", { text: big }))}\n`,
+		);
+		const r1 = await client.next((line) => line.type === "response" && line.id === "big-1");
+		const r2 = await client.next((line) => line.type === "response" && line.id === "big-2");
+		expect(r1.success).toBe(true);
+		expect(r2.success).toBe(true);
+	});
+
+	it("dedupe at capacity refuses new work without evicting unexpired entries", async () => {
+		session.submitHandler = (input) => {
+			if (input.text === "fail-once") throw new AdmissionError("busy", "busy once");
+			return { admissionState: "scheduled", pendingWork: {} };
+		};
+		client = await connectAuthed(session);
+		const failed = await client.request(promptFrame("cap-failed", { text: "fail-once" }));
+		expect(failed.error?.code).toBe("busy");
+		for (let i = 0; i < 511; i++) {
+			if (i > 0) {
+				client.dispose();
+				client = await connectAuthed(session);
+			}
+			const filled = await client.request(promptFrame(`cap-${i}`, { text: `fill-${i}` }));
+			expect(filled.success).toBe(true);
+		}
+		session.submitHandler = undefined;
+		const callsAtCap = session.submitCalls.length;
+		const overflow = await client.request(promptFrame("cap-overflow"));
+		expect(overflow.success).toBe(false);
+		expect(overflow.error?.code).toBe("rate_limited");
+		const cachedFailed = await client.request(promptFrame("cap-failed", { text: "fail-once" }));
+		expect(cachedFailed.error?.code).toBe("busy");
+		const cachedAdmitted = await client.request(promptFrame("cap-0", { text: "fill-0" }));
+		expect(cachedAdmitted.data?.admissionState).toBe("scheduled");
+		expect(session.submitCalls.length).toBe(callsAtCap);
+	}, 120000);
+
 	describe("images (rev6)", () => {
 		const imageBytes = Buffer.from("fake-png-bytes-for-bridge-tests");
 		let imagePath: string;
