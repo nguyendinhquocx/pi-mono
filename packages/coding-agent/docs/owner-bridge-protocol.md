@@ -66,8 +66,9 @@ the final path is re-verified (including inode identity) after it. Any
 failure removes only objects this bridge provably created (stat identity /
 token content): a pre-existing or swapped-in temp is never truncated or
 unlinked. There is no subscribe-only degraded mode: the record is fully
-verified at its temp path before rename, so rename publishes exactly the
-inode that passed verification at re-check time. The race window spans BOTH
+verified at its temp path before rename; a swap between the final identity
+re-check and the rename could still publish a different inode than the one
+verified (post-rename re-verification detects it only after the fact). The race window spans BOTH
 sides of the rename — between the final identity re-check and the rename,
 and between the rename and the host's probe (residual A2 fallback); a swap in
 either window is compensated by the host probe below, not by the rename.

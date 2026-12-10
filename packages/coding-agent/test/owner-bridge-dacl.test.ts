@@ -376,6 +376,14 @@ describe("icacls principal parsing", () => {
 		expect(isAllowedBridgeAcePrincipal("DOMAIN\\user name", allowed)).toBe(false);
 	});
 
+	it("a malformed continuation line (no rights group) poisons the list", () => {
+		const output = [`${dir} DOMAIN\\owner:(OI)(CI)(F)`, "DOMAIN\\attacker:RX"].join("\r\n");
+		const principals = parseBridgeIcaclsPrincipals(output, dir);
+		const allowed = new Set(["domain\\owner"]);
+		expect(principals).toHaveLength(2);
+		expect(principals.every((p) => isAllowedBridgeAcePrincipal(p, allowed))).toBe(false);
+	});
+
 	it("localized output without ACE lines yields no principals (fail-closed upstream)", () => {
 		expect(parseBridgeIcaclsPrincipals("Datei wurde erfolgreich verarbeitet: 1", dir)).toEqual([]);
 	});

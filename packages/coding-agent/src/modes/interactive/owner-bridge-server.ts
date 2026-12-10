@@ -1255,18 +1255,24 @@ function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]
  */
 export function parseBridgeIcaclsPrincipals(output: string, targetPath: string): string[] {
 	const principals: string[] = [];
+	let trailerDone = false;
 	for (const rawLine of output.split(/\r?\n/)) {
 		let rest = rawLine.trim();
 		if (!rest) continue;
+		if (trailerDone) continue;
+		if (isIcaclsTrailerLine(rest)) {
+			trailerDone = true;
+			continue;
+		}
 		if (rest.startsWith(targetPath)) rest = rest.slice(targetPath.length).trim();
 		if (!rest) continue;
-		let sawAceOnLine = false;
 		while (rest) {
 			const aceAt = rest.indexOf(":(");
 			if (aceAt === -1) {
-				// Leftover text on a line that carried an ACE (or the target path)
-				// is an unparseable ACE segment: sentinel principal, never allowed.
-				if (sawAceOnLine || rawLine.includes(targetPath)) principals.push(BRIDGE_ACE_MALFORMED);
+				// Any non-trailer leftover segment is an unparseable ACE: sentinel
+				// principal (never in the allowlist) so verification fails closed —
+				// a malformed continuation line must not be silently skipped.
+				principals.push(BRIDGE_ACE_MALFORMED);
 				break;
 			}
 			const principal = rest.slice(0, aceAt).trim();
@@ -1275,7 +1281,6 @@ export function parseBridgeIcaclsPrincipals(output: string, targetPath: string):
 				break;
 			}
 			principals.push(principal);
-			sawAceOnLine = true;
 			// Consume the rights: consecutive parenthesized groups, e.g. (OI)(CI)(F).
 			let cursor = aceAt + 1;
 			let closed = false;
@@ -1293,6 +1298,14 @@ export function parseBridgeIcaclsPrincipals(output: string, targetPath: string):
 		}
 	}
 	return principals;
+}
+
+/** icacls summary trailer line(s), e.g. "Successfully processed 1 files; Failed processing 0 files" (+ localized variants). */
+function isIcaclsTrailerLine(line: string): boolean {
+	// Trailer lines never carry an ACE (no ":("); requiring a digit plus a
+	// summary verb (EN + major EU locales) avoids mistaking a principal
+	// containing e.g. "process1" for the summary.
+	return !line.includes(":(") && /\d/.test(line) && /process|verarbeit|trait|procesad|elaborat|bearbeit/i.test(line);
 }
 
 /** Sentinel returned for unparseable ACE segments; matches no allowlist entry. */
