@@ -101,3 +101,8 @@ Trong `buildLauncherScript` (`:300-339`), trước dòng gọi micro (`:312`): �
 
 ## Implementation Handoff
 Worker nhận spec này tự đủ ngữ cảnh: đọc thêm `prompt-scratchpad.ts` các đoạn đã dẫn (WRAPPER_BODY từ khoảng `:346`, launcher `:300-339`, track/poll `:624-730`, restore `:535-622`), `li_prompt_scratchpad.ahk:101-124`, và 2 báo cáo phân tích Ember đã chốt trong phiên làm việc này (geometry/cursor + speed/Ctrl+G) nếu cần đào sâu bằng chứng. Không đổi protocol publish/outcome, không đụng daemon AHK, không sửa config Micro toàn cục. Xong T1–T5 dừng ở trạng thái chờ UAT — không tự promote/push khi chưa có owner UAT PASS.
+
+## User test
+- Owner UAT vòng 1: PASS các hạng mục geometry/cursor/Ctrl+G; phát hiện một lỗi — ẩn bằng `Ctrl+Alt+;` rồi nhấn Ctrl+G ở Li thì cửa sổ không hiện phía trước (script re-show cũ chỉ gọi `SetForegroundWindow` trần từ PowerShell mới spawn, bị foreground-lock từ chối, cửa sổ visible nhưng sau lưng Li).
+- Fix ở commit `6985c1f72f`: re-show attach vào input queue của foreground thread + gõ Alt giả (`keybd_event`) để giành quyền foreground, thêm `BringWindowToTop` và SW_RESTORE cho cửa sổ iconic; kiểm chứng trên cửa sổ test độc lập (ẩn → hiện + foreground) trước khi build lại.
+- Owner xác nhận "done" sau khi test lại mục re-show. Focused tests 63/63; `npm run check` + pre-commit PASS; artifact cuối `ce55426b66f0704c3cf97f103f787fbad32ea22cad86f199929e7dc24aafee58`, T20 registry/canary cross-check PASS ở cả hai artifact (`f22bf726…` cho bản đầu, `ce55426b…` cho bản fix).
