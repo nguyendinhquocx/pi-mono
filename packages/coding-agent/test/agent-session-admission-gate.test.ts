@@ -688,6 +688,49 @@ describe("submitUserTurn commit fences", () => {
 		expect(harness.runStarts).toBe(1);
 	}, 20000);
 
+	it("deferred admission expiring during a slow preflight never commits", async () => {
+		let recorded: string | undefined;
+		const harness = await createHarness({
+			inputHandler: async (event) => {
+				if (event.text === "deferred-slow") await delay(7000);
+			},
+			settledHandler: () => {
+				void harness.session
+					.submitUserTurn({ text: "deferred-slow", mode: "prompt" })
+					.then((result) => {
+						recorded = `ok:${result.admissionState}`;
+					})
+					.catch((error: unknown) => {
+						recorded = `err:${(error as AdmissionError).code}`;
+					});
+			},
+		});
+		await harness.session.prompt("trigger-settle");
+		await waitFor(() => recorded !== undefined, 15000);
+		expect(recorded).toBe("err:reentrant_not_supported");
+		// Let the slow hook return and reach the commit point: expiry must win.
+		await delay(2000);
+		await waitForIdle(harness.session);
+		expect(harness.runStarts).toBe(1);
+	}, 30000);
+
+	it("prepare failure after the scheduled ack still emits agent_settled exactly once", async () => {
+		const harness = await createHarness({});
+		const { session } = harness;
+		(session as unknown as { _prepareRun: () => Promise<never> })._prepareRun = async () => {
+			throw new Error("prepare boom");
+		};
+		let settledCount = 0;
+		session.subscribe((event) => {
+			if (event.type === "agent_settled") settledCount++;
+		});
+		const result = await session.submitUserTurn({ text: "prepare-fails", mode: "prompt" });
+		expect(result.admissionState).toBe("scheduled");
+		await waitForIdle(session);
+		expect(settledCount).toBe(1);
+		expect(harness.runStarts).toBe(0);
+	}, 20000);
+
 	it("queue_update fires only after the queue mutation is visible", async () => {
 		const harness = await createHarness({ streamMode: "hang" });
 		const { session } = harness;

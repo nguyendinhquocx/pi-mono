@@ -541,6 +541,7 @@ interface AdmissionCallContext {
 	settledPromise?: Promise<void>;
 	resolveSettled?: () => void;
 	settledError?: unknown;
+	settledTimer?: ReturnType<typeof setTimeout>;
 }
 
 /**
@@ -3018,6 +3019,18 @@ export class AgentSession {
 			}
 			this._flushPendingBashMessages();
 			this._flushPendingCustomMessages();
+			if (!runOptions?.recoveryBatch) {
+				// The run already committed (active flag set, ack possibly sent)
+				// but preparation failed before the provider call. Still emit the
+				// settle exactly once so acked clients are never left waiting on a
+				// completion signal, and deferred admissions behind this run drain.
+				try {
+					await this._emitAgentSettled();
+				} catch {
+					// Settle observers are isolated inside _emitAgentSettled; never
+					// mask the original preparation failure.
+				}
+			}
 			this._resolveIdleWaitIfIdle();
 			throw error;
 		}
@@ -3453,8 +3466,21 @@ export class AgentSession {
 		for (const resolve of waiters) resolve();
 	}
 
-	/** Synchronous commit fence for the remote-inject lane: generation fence + abort epoch. */
+	/** Synchronous commit fence for the remote-inject lane: deferred-expiry, generation fence + abort epoch. */
 	private _throwIfAdmissionStale(admission: AdmissionCallContext, gate: AdmissionGateReservation): void {
+		// Expiry is mutually exclusive with commit: if the bounded settled wait
+		// already rejected this caller, the turn must not start/enqueue behind
+		// its back (the client would resend and duplicate). Checked first, in
+		// the same sync section as the mutation it guards.
+		if (admission.settledError) {
+			const error = admission.settledError;
+			throw error instanceof AdmissionError
+				? error
+				: new AdmissionError(
+						"reentrant_not_supported",
+						"Admission deferred behind agent_settled expired before commit.",
+					);
+		}
 		if (admission.fence && !admission.fence()) {
 			throw new AdmissionError("generation_stale", "Owner generation changed before the turn committed.");
 		}
@@ -3617,6 +3643,7 @@ export class AgentSession {
 							);
 							resolve();
 						}, ADMISSION_NESTED_DEADLINE_MS);
+						admission.settledTimer = timer;
 						timer.unref?.();
 					});
 				}
@@ -3635,6 +3662,7 @@ export class AgentSession {
 					} catch (error) {
 						if (admission) admission.settledError = error;
 					} finally {
+						if (admission?.settledTimer) clearTimeout(admission.settledTimer);
 						admission?.resolveSettled?.();
 					}
 				});
