@@ -360,7 +360,7 @@ describe("owner bridge v2", () => {
 		expect(session.submitCalls.length).toBe(0);
 	});
 
-	it("fence: stale generation and switched session are generation_stale; lease mismatch is not_owner", async () => {
+	it("fence: stale generation/session/lease/epoch are generation_stale; never-owned is not_owner", async () => {
 		client = await connectAuthed(session);
 		const stale = await client.request(promptFrame("fence-gen", { binding: validBinding({ generation: 0 }) }));
 		expect(stale.error?.code).toBe("generation_stale");
@@ -371,9 +371,13 @@ describe("owner bridge v2", () => {
 		const lease = await client.request(
 			promptFrame("fence-lease", { binding: validBinding({ leaseId: "lease-999" }) }),
 		);
-		expect(lease.error?.code).toBe("not_owner");
+		expect(lease.error?.code).toBe("generation_stale");
 		const epoch = await client.request(promptFrame("fence-epoch", { binding: validBinding({ ownerEpoch: 9 }) }));
-		expect(epoch.error?.code).toBe("not_owner");
+		expect(epoch.error?.code).toBe("generation_stale");
+		session.isOwner = false;
+		const notOwner = await client.request(promptFrame("fence-notowner"));
+		expect(notOwner.error?.code).toBe("not_owner");
+		session.isOwner = true;
 		expect(session.submitCalls.length).toBe(0);
 	});
 

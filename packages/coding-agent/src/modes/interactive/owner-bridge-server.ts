@@ -96,8 +96,8 @@ export interface OwnerBridgeSession {
 		sessionId: string;
 	}): Promise<{ ok: true; ownerEpoch: number; ownerPid: number } | { ok: false; code: string; message: string }>;
 	submitUserTurn(input: SubmitUserTurnInput): Promise<SubmitUserTurnResult>;
-	/** Synchronous abort signal (no awaits); the bridge abort ack lane sends `{accepted:true}` right after this returns. */
-	signalAbort(): void;
+	/** Synchronous abort signal (no awaits). Implementations must run `fence` inside the primitive and throw stale before any signal when it returns false. */
+	signalAbort(fence?: () => boolean): void;
 	waitForIdle(): Promise<void>;
 	onOwnerStateChanged?(): void;
 }
@@ -297,10 +297,17 @@ export class OwnerBridgeServer {
 		this.advertisedPath = join(this.bridgeDir, `${pathHash}.json`);
 		this.tokenPath = join(this.bridgeDir, `${pathHash}.token`);
 		const temporaryPath = `${this.advertisedPath}.${process.pid}.tmp`;
+		let tempIdentity: { dev: number; ino: number } | undefined;
 		try {
 			await mkdir(this.bridgeDir, { recursive: true, mode: 0o700 });
 			if (!this.#verifyBridgeDir()) return false;
-			if (this.#isSymlink(this.tokenPath) || this.#isSymlink(this.advertisedPath)) return false;
+			if (
+				this.#isSymlink(this.tokenPath) ||
+				this.#isSymlink(this.advertisedPath) ||
+				this.#isSymlink(temporaryPath)
+			) {
+				return false;
+			}
 			const advertisement: BridgeAdvertisement = {
 				pid: process.pid,
 				port: this.port,
@@ -313,21 +320,48 @@ export class OwnerBridgeServer {
 				attachmentStoreDir: this.attachmentStoreDir,
 			};
 			await writeFile(this.tokenPath, `${this.token}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
-			await writeFile(temporaryPath, `${JSON.stringify(advertisement)}\n`, { encoding: "utf8", mode: 0o600 });
+			// wx: a pre-existing temp (planted or leftover) fails the publish
+			// closed instead of being truncated or later unlinked by us.
+			await writeFile(temporaryPath, `${JSON.stringify(advertisement)}\n`, {
+				encoding: "utf8",
+				mode: 0o600,
+				flag: "wx",
+			});
+			const tempStat = statSync(temporaryPath);
+			tempIdentity = { dev: tempStat.dev, ino: tempStat.ino };
+			// Verify the temp publication FULLY before it becomes observable:
+			// rename is the last step, never a verify-after-publish shortcut.
+			if (!this.#verifyDiscoveryFile(temporaryPath, advertisement)) {
+				throw new Error("discovery temp verification failed");
+			}
+			const beforeRename = statSync(temporaryPath);
+			if (
+				this.#isSymlink(temporaryPath) ||
+				beforeRename.dev !== tempIdentity.dev ||
+				beforeRename.ino !== tempIdentity.ino
+			) {
+				throw new Error("discovery temp changed before rename");
+			}
 			await rename(temporaryPath, this.advertisedPath);
-			if (!this.#verifyPublishedDiscovery(advertisement)) {
+			if (!this.#verifyPublishedDiscovery(advertisement, tempIdentity)) {
 				this.#removeOwnedDiscoverySync();
 				return false;
 			}
 			return true;
 		} catch {
-			try {
-				unlinkSync(temporaryPath);
-			} catch {}
+			// Unlink the temp only when its stat identity is still the file we
+			// created — a swapped-in replacement is never deleted by us.
+			if (tempIdentity) {
+				try {
+					const stat = lstatSync(temporaryPath);
+					if (!stat.isSymbolicLink() && stat.dev === tempIdentity.dev && stat.ino === tempIdentity.ino) {
+						unlinkSync(temporaryPath);
+					}
+				} catch {}
+			}
 			// Publish failed part-way: remove only objects this bridge provably
 			// created (token content / discovery fingerprint match) so a later
-			// start is not blocked by our own leftovers and nothing half-published
-			// remains discoverable.
+			// start is not blocked by our own leftovers.
 			this.#removeOwnedDiscoverySync();
 			return false;
 		}
@@ -366,33 +400,53 @@ export class OwnerBridgeServer {
 	 * handle primitive — residual TOCTOU is documented in the protocol doc.
 	 */
 	#restrictBridgeDirWindows(): boolean {
-		const username = process.env.USERNAME;
-		if (!username) return false;
-		const userDomain = process.env.USERDOMAIN;
-		const grantee = userDomain ? `${userDomain}\\${username}` : username;
 		try {
-			const run = spawnSync("icacls.exe", [this.bridgeDir, "/inheritance:r", "/grant:r", `${grantee}:(OI)(CI)F`], {
+			// Absolute System32 paths: a bare `whoami` can resolve to an unrelated
+			// Unix tool earlier on PATH (e.g. Git-Bash /usr/bin/whoami).
+			const system32Dir = join(process.env.SystemRoot || "C:\\Windows", "System32");
+			const whoamiExe = join(system32Dir, "whoami.exe");
+			const icaclsExe = join(system32Dir, "icacls.exe");
+			// Identity comes from whoami, never from mutable env vars: the account
+			// SID is the grant target, and DOMAIN\\user is the display form icacls
+			// may print instead. Unverifiable identity fails closed.
+			const sidRun = spawnSync(whoamiExe, ["/user", "/fo", "csv", "/nh"], {
+				windowsHide: true,
+				timeout: 15_000,
+			});
+			if (sidRun.status !== 0 || sidRun.error) return false;
+			const sid = sidRun.stdout.toString("utf8").match(/S-\d+-\d+(?:-\d+)+/i)?.[0];
+			if (!sid) return false;
+			const whoRun = spawnSync(whoamiExe, [], { windowsHide: true, timeout: 15_000 });
+			const domainUser = whoRun.status === 0 ? whoRun.stdout.toString("utf8").trim().toLowerCase() : "";
+			const run = spawnSync(icaclsExe, [this.bridgeDir, "/inheritance:r", "/grant:r", `*${sid}:(OI)(CI)F`], {
 				windowsHide: true,
 				timeout: 15_000,
 			});
 			if (run.status !== 0 || run.error) return false;
 			// /grant:r replaces only the named principal; explicit ACEs for other
 			// principals survive /inheritance:r. Enumerate the resulting DACL and
-			// fail closed unless every ACE belongs to the current user (icacls
-			// prints DOMAIN\\user even when USERDOMAIN env is unset, so compare the
-			// user segment) or to built-in SYSTEM/Administrators.
-			const inspect = spawnSync("icacls.exe", [this.bridgeDir], { windowsHide: true, timeout: 15_000 });
+			// fail closed unless every ACE is this account by SID (`*SID` form or
+			// the bare SID), this exact DOMAIN\\user, or a built-in
+			// SYSTEM/Administrators ACE. A same-name account from another domain
+			// has a different SID and a different DOMAIN\\user string: rejected.
+			const inspect = spawnSync(icaclsExe, [this.bridgeDir], { windowsHide: true, timeout: 15_000 });
 			if (inspect.status !== 0 || inspect.error) return false;
-			const builtin = new Set(["nt authority\\system", "builtin\\administrators"]);
+			const allowed = new Set([
+				sid.toLowerCase(),
+				`*${sid.toLowerCase()}`,
+				...(domainUser ? [domainUser] : []),
+				"nt authority\\system",
+				"builtin\\administrators",
+			]);
 			let sawAce = false;
 			for (const rawLine of inspect.stdout.toString("utf8").split(/\r?\n/)) {
 				const aceAt = rawLine.indexOf(":(");
 				if (aceAt === -1) continue;
 				sawAce = true;
-				const principal = rawLine.slice(0, aceAt).trim().toLowerCase();
-				if (builtin.has(principal)) continue;
-				const principalUser = principal.split("\\").pop();
-				if (principalUser !== username.toLowerCase()) return false;
+				// icacls prints the path and the first ACE on the same line; the
+				// principal is the last whitespace-separated token before ":(".
+				const principal = rawLine.slice(0, aceAt).trim().split(/\s+/).pop()?.toLowerCase();
+				if (!principal || !allowed.has(principal)) return false;
 			}
 			return sawAce;
 		} catch {
@@ -400,11 +454,11 @@ export class OwnerBridgeServer {
 		}
 	}
 
-	#verifyPublishedDiscovery(expected: BridgeAdvertisement): boolean {
+	#verifyDiscoveryFile(filePath: string, expected: BridgeAdvertisement): boolean {
 		try {
-			if (!this.advertisedPath || !this.tokenPath) return false;
+			if (!this.tokenPath) return false;
 			if (readFileSync(this.tokenPath, "utf8").trim() !== this.token) return false;
-			const advertisement = JSON.parse(readFileSync(this.advertisedPath, "utf8")) as Partial<BridgeAdvertisement>;
+			const advertisement = JSON.parse(readFileSync(filePath, "utf8")) as Partial<BridgeAdvertisement>;
 			return (
 				advertisement.pid === expected.pid &&
 				advertisement.port === expected.port &&
@@ -413,6 +467,17 @@ export class OwnerBridgeServer {
 				advertisement.generation === expected.generation &&
 				advertisement.attachmentStoreDir === expected.attachmentStoreDir
 			);
+		} catch {
+			return false;
+		}
+	}
+
+	#verifyPublishedDiscovery(expected: BridgeAdvertisement, tempIdentity: { dev: number; ino: number }): boolean {
+		try {
+			if (!this.advertisedPath) return false;
+			const stat = statSync(this.advertisedPath);
+			if (stat.dev !== tempIdentity.dev || stat.ino !== tempIdentity.ino) return false;
+			return this.#verifyDiscoveryFile(this.advertisedPath, expected);
 		} catch {
 			return false;
 		}
@@ -842,7 +907,7 @@ export class OwnerBridgeServer {
 			return;
 		}
 		try {
-			session.signalAbort();
+			session.signalAbort(() => this.#bindingIsCurrent(binding, session));
 		} catch (error) {
 			const code = error instanceof AdmissionError ? mapAdmissionCode(error.code) : "owner_unavailable";
 			const message = error instanceof Error ? error.message : String(error);
@@ -976,13 +1041,24 @@ export class OwnerBridgeServer {
 				message: "owner generation changed; re-read the discovery record and retry with a fresh binding",
 			};
 		}
+		if (!status.isOwner) {
+			return {
+				code: "not_owner",
+				message: "this session is not owned by the bridge process (never owned or ownership already transferred)",
+			};
+		}
 		if (
-			!status.isOwner ||
 			status.leaseId !== binding.leaseId ||
 			status.ownerEpoch !== binding.ownerEpoch ||
 			status.pathHash !== binding.pathHash
 		) {
-			return { code: "not_owner", message: "session ownership changed (lease or owner epoch mismatch)" };
+			// Lease/epoch/path drifted under the same owner generation: the binding
+			// is stale (A1 fence), definitively — re-read discovery, never retry it.
+			return {
+				code: "generation_stale",
+				message:
+					"owner lease changed under this generation; re-read the discovery record and retry with a fresh binding",
+			};
 		}
 		return undefined;
 	}

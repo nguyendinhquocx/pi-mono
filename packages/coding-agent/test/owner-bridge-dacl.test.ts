@@ -182,6 +182,13 @@ describe("owner bridge discovery publish (fail-closed)", () => {
 			mkdirSync(bridgeDir, { recursive: true });
 			const grant = spawnSync("icacls.exe", [bridgeDir, "/grant:r", "Everyone:(RX)"], { windowsHide: true });
 			if (grant.status !== 0) return; // environment cannot set ACLs; nothing to assert
+			// Same username, wrong domain: a distinct principal that SID/DOMAIN\user
+			// verification must reject even though the user segment matches.
+			if (process.env.USERNAME) {
+				spawnSync("icacls.exe", [bridgeDir, "/grant:r", `FAKE-DOMAIN\\${process.env.USERNAME}:(RX)`], {
+					windowsHide: true,
+				});
+			}
 			const session = new PublishFakeSession(sessionFile, "session-1");
 			const server = new OwnerBridgeServer(agentDir);
 			try {
@@ -254,19 +261,53 @@ describe("owner bridge discovery publish (fail-closed)", () => {
 		}
 	});
 
+	it("a pre-existing temp file is never truncated or unlinked (publish fails closed)", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		mkdirSync(bridgeDir, { recursive: true });
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		const tempPath = join(bridgeDir, `${session.pathHash}.json.${process.pid}.tmp`);
+		writeFileSync(tempPath, "someone-else", "utf8");
+		const server = new OwnerBridgeServer(agentDir);
+		await server.start(session);
+		try {
+			expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+			expect(readFileSync(tempPath, "utf8")).toBe("someone-else");
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("a symlinked temp path refuses publication and the target is untouched", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		mkdirSync(bridgeDir, { recursive: true });
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		const victim = join(agentDir, "victim-tmp.txt");
+		writeFileSync(victim, "victim-content", "utf8");
+		symlinkSync(victim, join(bridgeDir, `${session.pathHash}.json.${process.pid}.tmp`));
+		const server = new OwnerBridgeServer(agentDir);
+		await server.start(session);
+		try {
+			expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+			expect(readFileSync(victim, "utf8")).toBe("victim-content");
+		} finally {
+			await server.close();
+		}
+	});
+
 	it.skipIf(process.platform !== "win32")(
-		"windows DACL restriction failure (no current-user identity) publishes nothing",
+		"windows identity/tooling unavailable (bogus SystemRoot) fails closed with no publication",
 		async () => {
 			const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
 			const session = new PublishFakeSession(sessionFile, "session-1");
-			const saved = process.env.USERNAME;
-			delete process.env.USERNAME;
+			const savedRoot = process.env.SystemRoot;
+			process.env.SystemRoot = "C:\\nonexistent-root-xyz";
 			const server = new OwnerBridgeServer(agentDir);
 			try {
 				await server.start(session);
 				expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
 			} finally {
-				if (saved !== undefined) process.env.USERNAME = saved;
+				if (savedRoot !== undefined) process.env.SystemRoot = savedRoot;
+				else delete process.env.SystemRoot;
 				await server.close();
 			}
 		},

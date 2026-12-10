@@ -52,17 +52,30 @@ bridge" to the host.
 
 Publishing is fail-closed. The bridge directory must be a real directory
 (not a symlink/reparse point), owner-only on POSIX (`chmod 0700` verified) or
-ACL-restricted on Windows: inherited ACEs are stripped, the current user is
-granted full control, and the resulting DACL is then enumerated — any
-remaining ACE for another principal (explicit grants survive
-`/inheritance:r`) fails the publish. Token and advertisement paths must not
-be symlinks. The token file is created with `wx` (never truncated/
-overwritten), the advertisement is written to a temp file in the same
-directory and renamed over the target, then both files are read back and
-verified (token content, pid, fingerprint, generation, protocol version).
-Any failure removes only objects this bridge created (proven by token
-content / discovery fingerprint) and publishes nothing: no discovery means
-no consumer, and there is no subscribe-only degraded mode.
+ACL-restricted on Windows: inherited ACEs are stripped, the current account
+SID (from `whoami /user`, never env vars) is granted full control, and the
+resulting DACL is then enumerated by SID/DOMAIN\\user — any remaining ACE
+for another principal (explicit grants survive `/inheritance:r`, including a
+same-name account from another domain) fails the publish. Token,
+advertisement and temp paths must not be symlinks. The token file is created
+with `wx` (never truncated/overwritten). The advertisement is written to a
+`wx` temp file in the same directory, its stat identity (dev+ino) recorded,
+and its full content verified (token content, pid, fingerprint, generation,
+protocol version) BEFORE the rename — rename is the last publish step, and
+the final path is re-verified (including inode identity) after it. Any
+failure removes only objects this bridge provably created (stat identity /
+token content): a pre-existing or swapped-in temp is never truncated or
+unlinked. There is no subscribe-only degraded mode: without a verified
+publish there is no discovery, hence no consumer.
+
+Remaining window, stated plainly: between the rename and the host's probe, a
+local writer who already has write access to the bridge directory could swap
+the published file. The host-side probe is the compensating layer — verify
+`pid`+`pidStartIdentity` liveness, authenticate with the token, and confirm
+`owner.status` binding fields before trusting the session. Content swapped
+after rename cannot pass auth (the token is never republished into the
+advertisement) but can point the host at a dead or wrong port: a failed
+probe is `unverified`, never a fallback write path.
 
 Cleanup on rotate/close/exit removes a discovery file only when its content
 proves ownership (`pid` equals this process AND `tokenFingerprint` matches
@@ -196,10 +209,11 @@ success data is the owner status plus `resync_required:true`),
 `handoff_pending`, `locked`, `compaction_rejected`, `protocol_mismatch`,
 `invalid_request`, `owner_unavailable`, `rate_limited`.
 
-- `generation_stale`: generation or session changed before commit (definitive;
-  re-read discovery and use a fresh binding — never retry the same binding).
-- `not_owner`: same session/generation, but lease id, owner epoch, path hash
-  or ownership no longer matches (definitive).
+- `generation_stale`: generation, session, lease id, owner epoch or path hash
+  changed before commit (definitive; re-read discovery and use a fresh
+  binding — never retry the same binding).
+- `not_owner`: the session was never owned by this bridge process or
+  ownership was already transferred away (definitive).
 - `aborted_before_start`: documented extension code. An abort signaled during
   preflight blocks the commit; the turn never starts and never enters the
   transcript. Hosts must treat it as terminal.
