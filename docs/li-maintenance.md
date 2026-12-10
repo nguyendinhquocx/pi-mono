@@ -77,6 +77,9 @@ trong khi registry (`~/.pi/agent/session-open-leases/registry.json`) chỉ appro
 tree sạch → `build-li.mjs` → backup `registry.json` + `t20-canary-receipt.json` thành `*.bak` →
 ghi receipt mới (decision approved, artifactHash mới, supersedes build cũ) → cập nhật
 `t20_receipt_sha256` + `approved_builds` → verify `li --version` khớp receipt.
+Entry mới trong `approved_builds` PHẢI đủ 4 field `runtime`/`launcher_path`/`artifact_sha256`/`protocol_version=1`
+(copy nguyên shape từ entry cũ): thiếu field → `parseRegistryFile` trả null → mọi session chạy unguarded,
+`/trim` refuse `write_guard_unavailable` (vụ 2026-12-10, hai artifact `f22bf726`/`ce55426b`).
 
 ## Bundle resilience: journal, recovery, audit SACL (P3), source-wipe (M2)
 
