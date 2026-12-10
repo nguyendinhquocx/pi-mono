@@ -65,8 +65,10 @@ protocol version) BEFORE the rename — rename is the last publish step, and
 the final path is re-verified (including inode identity) after it. Any
 failure removes only objects this bridge provably created (stat identity /
 token content): a pre-existing or swapped-in temp is never truncated or
-unlinked. There is no subscribe-only degraded mode: without a verified
-publish there is no discovery, hence no consumer.
+unlinked. There is no subscribe-only degraded mode: the record is fully
+verified before rename, so an unverified record is never the one published;
+the only remaining window is a swap after the rename (residual A2 fallback),
+compensated by the host probe below.
 
 Remaining window, stated plainly: between the rename and the host's probe, a
 local writer who already has write access to the bridge directory could swap
@@ -242,6 +244,22 @@ carrying a stale binding is refused `generation_stale`, not served the cache.
 
 At most 10 `owner.prompt` + `owner.abort` frames per connection per rolling
 10 s window; excess frames get `rate_limited` and are not processed.
+
+## Nested admission from hooks (session-internal limit)
+
+A prompt/submit issued from inside an input hook on the same session waits a
+bounded 6 s for the outer preflight to settle:
+
+- An actually-awaited nested call can never settle (the outer hook is waiting
+  on it), so it expires at the bound into `reentrant_not_supported` (wire:
+  `invalid_request`) instead of deadlocking.
+- A fire-and-forget spawn whose outer hook settles within the bound proceeds
+  as a fresh request once the outer preflight completes.
+- Accepted limitation: a fire-and-forget spawn from inside a hook that runs
+  longer than 6 s is also rejected at the bound, even though it did not block
+  the hook. JavaScript offers no way to distinguish awaited from spawned
+  nesting at call time; the bounded rejection is the documented trade-off
+  (bounded loud failure beats silent deadlock or silent double-start).
 
 ## Images (rev6)
 

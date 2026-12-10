@@ -18,10 +18,27 @@ import { afterEach, describe, expect, it } from "vitest";
 import type { AgentSessionEvent, SubmitUserTurnInput, SubmitUserTurnResult } from "../src/core/agent-session.ts";
 import { canonicalTranscriptIdentity } from "../src/core/session-open-lease.ts";
 import {
+	isAllowedBridgeAcePrincipal,
 	OwnerBridgeServer,
 	type OwnerBridgeSession,
 	type OwnerBridgeStatus,
+	parseBridgeIcaclsPrincipals,
 } from "../src/modes/interactive/owner-bridge-server.ts";
+
+/** Test seam: deterministic temp path so collisions/swaps can be planted. */
+class FixedTempServer extends OwnerBridgeServer {
+	onBeforeRename: (() => void) | undefined;
+	protected override discoveryTempPath(advertisedPath: string): string {
+		return `${advertisedPath}.test-fixed.tmp`;
+	}
+	protected override beforeDiscoveryRename(_temporaryPath: string): void {
+		this.onBeforeRename?.();
+	}
+}
+
+function fixedTempPath(bridgeDir: string, pathHash: string): string {
+	return join(bridgeDir, `${pathHash}.json.test-fixed.tmp`);
+}
 
 class PublishFakeSession implements OwnerBridgeSession {
 	readonly pathHash: string;
@@ -164,8 +181,8 @@ describe("owner bridge discovery publish (fail-closed)", () => {
 		const session = new PublishFakeSession(sessionFile, "session-1");
 		// Occupy the temp advertisement path with a directory so the temp write
 		// fails after the token file was already created.
-		mkdirSync(join(bridgeDir, `${session.pathHash}.json.${process.pid}.tmp`));
-		const server = new OwnerBridgeServer(agentDir);
+		mkdirSync(fixedTempPath(bridgeDir, session.pathHash));
+		const server = new FixedTempServer(agentDir);
 		await server.start(session);
 		try {
 			expect(existsSync(join(bridgeDir, `${session.pathHash}.token`))).toBe(false);
@@ -265,9 +282,9 @@ describe("owner bridge discovery publish (fail-closed)", () => {
 		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
 		mkdirSync(bridgeDir, { recursive: true });
 		const session = new PublishFakeSession(sessionFile, "session-1");
-		const tempPath = join(bridgeDir, `${session.pathHash}.json.${process.pid}.tmp`);
+		const tempPath = fixedTempPath(bridgeDir, session.pathHash);
 		writeFileSync(tempPath, "someone-else", "utf8");
-		const server = new OwnerBridgeServer(agentDir);
+		const server = new FixedTempServer(agentDir);
 		await server.start(session);
 		try {
 			expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
@@ -283,12 +300,31 @@ describe("owner bridge discovery publish (fail-closed)", () => {
 		const session = new PublishFakeSession(sessionFile, "session-1");
 		const victim = join(agentDir, "victim-tmp.txt");
 		writeFileSync(victim, "victim-content", "utf8");
-		symlinkSync(victim, join(bridgeDir, `${session.pathHash}.json.${process.pid}.tmp`));
-		const server = new OwnerBridgeServer(agentDir);
+		symlinkSync(victim, fixedTempPath(bridgeDir, session.pathHash));
+		const server = new FixedTempServer(agentDir);
 		await server.start(session);
 		try {
 			expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
 			expect(readFileSync(victim, "utf8")).toBe("victim-content");
+		} finally {
+			await server.close();
+		}
+	});
+
+	it("a temp swapped between write and rename is neither renamed nor unlinked", async () => {
+		const { agentDir, sessionFile, bridgeDir } = makeAgentDir();
+		mkdirSync(bridgeDir, { recursive: true });
+		const session = new PublishFakeSession(sessionFile, "session-1");
+		const tempPath = fixedTempPath(bridgeDir, session.pathHash);
+		const server = new FixedTempServer(agentDir);
+		server.onBeforeRename = () => {
+			rmSync(tempPath, { force: true });
+			writeFileSync(tempPath, "foreign-swap", "utf8");
+		};
+		await server.start(session);
+		try {
+			expect(existsSync(join(bridgeDir, `${session.pathHash}.json`))).toBe(false);
+			expect(readFileSync(tempPath, "utf8")).toBe("foreign-swap");
 		} finally {
 			await server.close();
 		}
@@ -312,4 +348,35 @@ describe("owner bridge discovery publish (fail-closed)", () => {
 			}
 		},
 	);
+});
+
+describe("icacls principal parsing", () => {
+	const dir = "C:\\tmp\\owner-bridge";
+
+	it("keeps whitespace-bearing principals intact", () => {
+		const output = [
+			`${dir} NT AUTHORITY\\SYSTEM:(OI)(CI)(F)`,
+			"\tDOMAIN\\user name:(OI)(CI)(F)",
+			"Successfully processed 1 files; Failed processing 0 files",
+		].join("\r\n");
+		expect(parseBridgeIcaclsPrincipals(output, dir)).toEqual(["NT AUTHORITY\\SYSTEM", "DOMAIN\\user name"]);
+	});
+
+	it("recognizes builtin principals by name and by SID", () => {
+		const allowed = new Set([
+			"nt authority\\system",
+			"builtin\\administrators",
+			"s-1-5-18",
+			"*s-1-5-18",
+			"s-1-5-32-544",
+		]);
+		expect(isAllowedBridgeAcePrincipal("NT AUTHORITY\\SYSTEM", allowed)).toBe(true);
+		expect(isAllowedBridgeAcePrincipal("*S-1-5-18", allowed)).toBe(true);
+		expect(isAllowedBridgeAcePrincipal("S-1-5-32-544", allowed)).toBe(true);
+		expect(isAllowedBridgeAcePrincipal("DOMAIN\\user name", allowed)).toBe(false);
+	});
+
+	it("localized output without ACE lines yields no principals (fail-closed upstream)", () => {
+		expect(parseBridgeIcaclsPrincipals("Datei wurde erfolgreich verarbeitet: 1", dir)).toEqual([]);
+	});
 });
