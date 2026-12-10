@@ -1201,10 +1201,6 @@ export class InteractiveMode {
 		// Initialize extensions first so resources are shown before messages
 		await this.rebindCurrentSession();
 		await this.updateOwnerBridgeSession();
-		if (this.options.ownerBridgeEnabled) {
-			const status = this.session.getOwnerStatus();
-			this.showStatus(liCopy().status.ownerBridgeActive(status.pid, status.ownerEpoch ?? 1));
-		}
 
 		// Render initial messages AFTER showing loaded resources
 		this.renderInitialMessages();

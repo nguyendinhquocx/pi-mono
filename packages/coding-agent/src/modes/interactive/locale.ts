@@ -199,7 +199,6 @@ export interface LiUiCopy {
 		autoCompactionCancelled: string;
 		suspendNotSupported: string;
 		tuiOwnsWriterLease: string;
-		ownerBridgeActive: (pid: number, epoch: number) => string;
 		writerStatus: (ownerLabel: string, pid: number, epoch: number, writerState: string) => string;
 		tuiClaimedBeforeStartup: (epoch: number) => string;
 		noQueuedMessages: string;
@@ -611,7 +610,6 @@ const EN_COPY: LiUiCopy = {
 		suspendNotSupported: "Suspend to background is not supported on Windows",
 		tuiOwnsWriterLease:
 			"This TUI already owns the writer lease. Successor claims are consumed before startup via PI_SESSION_OWNER_CLAIM.",
-		ownerBridgeActive: (pid, epoch) => `Owner bridge active · TUI pid ${pid} · epoch ${epoch}`,
 		writerStatus: (ownerLabel, pid, epoch, writerState) =>
 			`Writer: ${ownerLabel} · pid ${pid} · epoch ${epoch} · ${writerState}`,
 		tuiClaimedBeforeStartup: (epoch) => `TUI claimed the session before startup · epoch ${epoch}.`,
@@ -1036,7 +1034,6 @@ const VI_COPY: LiUiCopy = {
 		suspendNotSupported: "Không hỗ trợ đưa xuống nền trên Windows",
 		tuiOwnsWriterLease:
 			"TUI này đã giữ writer lease. Claim của successor được tiêu thụ trước khi khởi động qua PI_SESSION_OWNER_CLAIM.",
-		ownerBridgeActive: (pid, epoch) => `Owner bridge đang chạy · TUI pid ${pid} · epoch ${epoch}`,
 		writerStatus: (ownerLabel, pid, epoch, writerState) =>
 			`Writer: ${ownerLabel} · pid ${pid} · epoch ${epoch} · ${writerState}`,
 		tuiClaimedBeforeStartup: (epoch) => `TUI đã claim session trước khi khởi động · epoch ${epoch}.`,
