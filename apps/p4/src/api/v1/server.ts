@@ -8,7 +8,8 @@
 // `abortWhenLost`, the owner check `OwnerAccess` and `admitOwner`), the environments plugin's machine rule
 // (`machineTick`, `machineAvailable`, `machineDenial`, `checkMachine`), its machine kinds' connectors (`MachineHosts`)
 // and the keeper of their connections (`MachineConnections`, `reachMachine`, `machineGone`, `reconnectMachine`,
-// `machineStatus`), and the sessions plugin's `SessionStart`; later items add theirs.
+// `machineStatus`) with a machine's home folder (`machineHome`), and the sessions plugin's `SessionStart`; later items
+// add theirs.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -35,7 +36,7 @@ import type {
 	ProblemRow,
 } from "../../../plugins/control/contract.ts";
 import type { P4Principal } from "../../app.ts";
-import type { SessionId, SignInId } from "./ids.ts";
+import type { FolderPath, SessionId, SignInId } from "./ids.ts";
 import type { Session } from "./index.ts";
 // `/v1` evaluates first: the plugin files this module re-exports import it and call its `plugin()` at their top level,
 // so a module whose first import is this one finds `/v1` loaded.
@@ -76,21 +77,22 @@ export {
 // (`createModels` over its own credential, `ModelsError` naming a failure by its code) and the providers its built-in
 // kinds sign in with, each loaded at its first use (`loadProvider`: the server holds only the providers in use).
 export { createModels, ModelsError } from "@earendil-works/pi-ai";
-// pi-ai's names of the variables holding a provider's API key (`findEnvKeys`), for the login import's server facet
-// reading a machine's environment.
+// pi-ai's names of the server's variables holding a provider's API key (`findEnvKeys`), for the login import's
+// server facet.
 export { findEnvKeys } from "@earendil-works/pi-ai/compat";
 // Durable's environments, for server code that works with a machine's files (a machine's host, the backup's folder
 // target and its data directory).
 export { type ExecutionEnv, FileError, type Result } from "@earendil-works/pi-durable/env";
 export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 // pi-env's client, for machine kinds' connections (This device through its daemon, remote machines: an SSH host's
-// connection and its host-key trust, a Radius machine's relayed channel as a `Transport`); the daemons it starts are
-// found by `piEnvDaemons` (exported below).
+// connection and its host-key trust, a Radius machine's relayed channel as a `Transport`) and programs started there
+// with plain pipes (`openProcess`); the daemons it starts are found by `piEnvDaemons` (exported below).
 export {
 	acceptHostKey,
 	Connection,
 	forgetHostKey,
 	LocalExecutionEnv,
+	openProcess,
 	RemoteExecutionEnv,
 	type RemotePlatform,
 	type SshConnectOptions,
@@ -101,6 +103,41 @@ export {
 	type Transport,
 	type TransportEvents,
 } from "@earendil-works/pi-env";
+// pi-mcp's client, for the MCP servers Pi's server connects to (the mcp plugin): over HTTP or as a program on This
+// device, with the errors a failed connect tells apart and the revision whose tool changes need a subscription.
+export {
+	McpAuthRequiredError,
+	McpClient,
+	McpConnectionClosedError,
+	McpError,
+	McpHttpError,
+	McpInitializeRejectedError,
+	McpSessionExpiredError,
+	McpTimeoutError,
+	type McpTransport,
+	STATELESS_PROTOCOL_VERSION,
+	StdioTransport,
+	StreamableHttpTransport,
+} from "@earendil-works/pi-mcp";
+// pi-mcp's OAuth, for the MCP servers that sign in (the mcp plugin): the sign-in's two halves with the loopback address
+// the browser returns to, a server's challenge, the errors a sign-in tells apart, and the auth provider a connection
+// sends and refreshes the stored tokens with.
+export {
+	completeMcpSignIn,
+	createMcpAuthProvider,
+	listenForLoopbackSignIn,
+	type McpAuthProvider,
+	type McpClientMetadataDocuments,
+	McpOAuthAuthorizationRequiredError,
+	type McpOAuthServerStore,
+	type McpOAuthState,
+	McpSignInCancelledError,
+	type OAuthChallenge,
+	OAuthError,
+	parseWwwAuthenticate,
+	startMcpSignIn,
+	waitForLoopbackSignIn,
+} from "@earendil-works/pi-mcp/oauth";
 // `ws`'s WebSocket client, for server code whose refused upgrade must say why (Node's own WebSocket hides the response's
 // status): a Radius machine's channel.
 export { WebSocket } from "ws";
@@ -122,13 +159,27 @@ export {
 	machineAvailable,
 	machineDenial,
 	machineGone,
+	machineHome,
 	machineStatus,
 	machineTick,
 	reachMachine,
 	reconnectMachine,
 } from "../../../plugins/environments/contract.server.ts";
-// The providers plugin's model definitions by kind: where a model provider kind defines its models (target §7).
+// The declarations of personal preferences (target §16).
+// The mcp plugin's sign-in sources: a sign-in Pi already has, which an MCP server of its plugin's reaches its fixed
+// address with (the Radius plugin's, for Radius's MCP server).
+export { type McpSignInSource, McpSignInSources } from "../../../plugins/mcp/contract.server.ts";
+// The mcp plugin's MCP server kind with its things' ids, for server code making one (the Radius plugin, Radius's MCP
+// server): here, not in `/v1`, whose providers' names its contract reads as it loads.
+export { McpServerId, McpServerKind } from "../../../plugins/mcp/contract.ts";
+export { Preferences } from "../../../plugins/preferences/contract.server.ts";
+// The providers plugin's model definitions by kind: where a model provider kind defines its models (target §7); the
+// sign-in flows, which a plugin adds a flow of its own to (`CredentialFlows`).
 export {
+	type CredentialFlow,
+	CredentialFlows,
+	type CredentialInteraction,
+	type CredentialMethod,
 	CredentialSignIns,
 	type ModelDefinitionSource,
 	ModelDefinitions,
@@ -198,10 +249,10 @@ export type ServerRuntime = {
 	/** The Pi's data directory (a real path, private). */
 	readonly dataDir: string;
 	/**
-	 * Where sessions work when they name no folder, outside the data directory: each Pi in `<workRoot>/<Pi's id>`, a
-	 * folder per session there, so Pis on one machine never share one.
+	 * This device's home folder (the server option `home`, `os.homedir()` unless given), a real path: the folder `~`
+	 * names on This device, where a new session works unless it names another.
 	 */
-	readonly workRoot: string;
+	readonly home: FolderPath;
 	/**
 	 * The machine the server runs on: its OS user's name and its host name (what the owner and this device are first
 	 * named).
@@ -256,6 +307,11 @@ export type ServerRuntime = {
 	 * sweeping it goes through it, so a wrap running a worker elsewhere removes and lists its own.
 	 */
 	runner(context: Context): Promise<WorkerRunner | undefined>;
+	/**
+	 * Whether a supervisor runs the server (`p4 start`): only then does `restart()` start it again; a foreground server
+	 * (`p4 server`) only stops. The owner's Plugins page offers Restart only while it is true.
+	 */
+	readonly supervised: boolean;
 	/** Stops the server, as `SIGTERM` does (the control plugin's command `stop`). */
 	stop(): void;
 	/**
@@ -328,7 +384,8 @@ export type WorkerPluginsReport =
 	| { readonly kind: "exited"; readonly incarnation: WorkerIncarnation };
 
 /** The server's process values (`ServerRuntime`), served by the base. */
-export const ServerRuntime = defineRegistry<never, ServerRuntime>("pi.server-runtime", { version: 1 });
+// 2: `home` replaced `workRoot`.
+export const ServerRuntime = defineRegistry<never, ServerRuntime>("pi.server-runtime", { version: 2 });
 
 /**
  * A started session worker as the route gets it: the link to its host, and what to do when the route does not take that

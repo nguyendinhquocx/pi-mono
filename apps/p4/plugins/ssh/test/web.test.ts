@@ -72,18 +72,27 @@ describe("making an SSH host", { skip: BROWSER_SKIP === false ? SSHD_SKIP : BROW
 				await sshd.authorize(execFileSync("cat", [join(dir, "key.pub")], { encoding: "utf8" }));
 				const user = userInfo().username;
 				await w.probe("add");
+				// Under Machines with the other machine kinds: found by its name, once the sheet is still.
+				await w.shows("[data-things-make-choices]");
+				await w.page.browser.settled("[data-things-add-query]");
+				await w.page.browser.type("[data-things-add-query]", "SSH");
 				await w.page.browser.click(`[data-things-make="${SshHost.name}"]`);
 				await w.shows("[data-ssh-make] [data-ssh-public-key]");
 				await w.page.browser.type("[data-ssh-host]", "127.0.0.1");
 				await w.page.browser.type("[data-ssh-port]", String(sshd.port));
 				await w.page.browser.type("[data-ssh-user]", user);
 				await w.page.browser.wait(
-					`document.querySelector("[data-things-make-name]")?.value === ${JSON.stringify(`${user}@127.0.0.1`)}`,
+					`document.querySelector("[data-things-make-name-open]")?.textContent === ${JSON.stringify(`${user}@127.0.0.1`)}`,
 				);
 				await w.page.browser.click(`[data-ssh-method="pasted"]`);
 				await w.shows("[data-ssh-private-key]");
 				await w.page.browser.type("[data-ssh-private-key]", key);
+				// Below the fold: the click scrolls it to the nearest edge, which the sheet's scroll padding keeps above the
+				// step's foot (Make) standing over the sheet's bottom.
 				await w.page.browser.click("[data-ssh-test-run]");
+				// Its run shown first (the button held until it started): the Trust of the run the fields started when they
+				// settled would trust keys for a test the panel then leaves.
+				await w.page.browser.wait(`document.querySelector("[data-ssh-test-run]")?.disabled === false`);
 				await w.shows(`[data-ssh-trust="new"]`);
 				assert.ok(await visible(w, `[data-ssh-trust="new"]`), "Trust is offered for the new key");
 				await w.page.browser.click(`[data-ssh-trust="new"]`);
@@ -92,7 +101,7 @@ describe("making an SSH host", { skip: BROWSER_SKIP === false ? SSHD_SKIP : BROW
 					`document.querySelector("[data-ssh-step='pi']")?.dataset.sshStepStatus === "passed"`,
 				);
 				await w.page.browser.screenshot(join(SHOTS, `ssh-host-make-${look}.png`));
-				await w.page.browser.click("[data-ssh-make-go]");
+				await w.page.browser.click("[data-things-make-go]");
 				const maker = sourceKey({ kind: "person", person: personOf(w) });
 				const made = await eventually(
 					() =>

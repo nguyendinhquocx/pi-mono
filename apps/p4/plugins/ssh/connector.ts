@@ -6,7 +6,7 @@
 // machine from `/`, its platform the system pi-env detected; nothing of Pi's is on it to hide. The keeper closes what a
 // connect opened.
 
-import type { Context, Reference } from "@earendil-works/p4/v1";
+import type { Context, FolderPath, Reference } from "@earendil-works/p4/v1";
 import {
 	type MachineConnection,
 	type MachineConnector,
@@ -38,10 +38,11 @@ async function connectHost(
 	context: Context,
 ): Promise<MachineConnection> {
 	let opened: ReturnType<typeof connectTo> | undefined;
+	let home: FolderPath;
 	try {
 		const target = await access.prepare({ machine }, context);
 		opened = connectTo(target, { sshConnection, piEnvDaemons });
-		await opened.connection.info(context.abortSignal);
+		home = (await opened.connection.info(context.abortSignal)).home as FolderPath;
 	} catch (error) {
 		opened?.connection.close();
 		await access.report({ machine, problem: problemOf(error) }, context);
@@ -52,5 +53,5 @@ async function connectHost(
 	const env = new RemoteExecutionEnv({ connection, id: filesOf(machine), cwd: ROOT });
 	// The connection started, so pi-env detected the host's system.
 	const platform = remote()?.platform === "windows" ? "windows" : "posix";
-	return { host: { env, hidden: [], platform }, close: () => connection.close() };
+	return { host: { env, hidden: [], platform, home }, close: () => connection.close() };
 }

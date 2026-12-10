@@ -9,7 +9,7 @@
 // the state's debug line while the page is not on screen, and the fallback's words and actions.
 //
 // Signing in follows p4 (owner, 2026-12-04): the Pi's data store keeps one sign-in per Pi in the origin's
-// `localStorage["p4.sign-in"]`, shared by the Pi's windows as by a browser's tabs. A window opens `/_p4/signed-in`
+// `localStorage["pi.sign-in"]`, shared by the Pi's windows as by a browser's tabs. A window opens `/_p4/signed-in`
 // (`opening`), checks the kept sign-in there (`checking`), redeems an owner link only when none is kept or the kept one
 // is refused (`redeeming`), then measures the window and loads its last known route (`route`; the Pi's root when there
 // is none). A page that says `signedOut` (it has no sign-in: ERNDL-1474, section 6, `signIn`) with the number of the
@@ -524,8 +524,8 @@ struct WindowMachine: Equatable {
 enum WindowState: Equatable {
 	/// Asking the Pi's command channel for its origin.
 	case connecting
-	/// No Pi answered on this Mac, or the Pi could not be reached: asked again after a second (the app never starts
-	/// one).
+	/// No Pi answered on this Mac, or the Pi could not be reached: asked again after a second (the window starts
+	/// none: the app's start is beside the table, LocalPi.swift).
 	case waitingForPi
 	/// Loading `origin/_p4/signed-in`, where the sign-in is checked and kept; `document`: it committed.
 	case opening(origin: URL, document: Bool)

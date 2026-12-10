@@ -23,6 +23,7 @@ import type { SubtreeSessions } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { TestBox } from "../../environments/test/test-machine.ts";
 import { BY } from "../../things/test/kind-server.ts";
+import { TestArea } from "../../things/test/kinds.ts";
 import { type SessionDefaults, SessionDefaultsKind } from "../contract.ts";
 import { DefaultsStore } from "../defaults.ts";
 import { defaultsChoices, sessionChoices } from "../references.ts";
@@ -44,9 +45,9 @@ const on = (machine: string): SessionDefaults => ({
 	opensWith: null,
 });
 
-/** A plain workspace `name` below `parent`. */
+/** A workspace `name` below `parent`. */
 const plain = (name: string, parent: WorkspaceId) =>
-	s.n.things.makeWorkspace({ kind: ids.kind("pi.things.plain"), workspace: parent, name, input: {}, by: BY }, context);
+	s.n.things.makeWorkspace({ kind: TestArea.name, workspace: parent, name, input: {}, by: BY }, context);
 
 /** Session `name` below `parent`, its defaults' location moved to `machine` (written as the store, unchecked). */
 async function workingOn(
@@ -109,10 +110,7 @@ describe("the two reads", () => {
 	});
 	/** Ids of workspaces holding no session, which only weigh a subtree. */
 	const padding = Array.from({ length: 1000 }, (_, i) => `empty-${i}`);
-	const at = (machine: string) => ({
-		kind: "at" as const,
-		location: { machine: ids.thing(machine, MachineV1), folder: ids.folder("/w") },
-	});
+	const at = (machine: string) => ({ machine: ids.thing(machine, MachineV1), folder: ids.folder("/w") });
 	const model = (provider: string) => ({
 		provider: ids.thing(provider, ModelProviderV1),
 		model: ids.model("m"),
@@ -123,7 +121,13 @@ describe("the two reads", () => {
 	it("answer alike by the thing (few choices name it) and by what the subtree holds (many do)", async () => {
 		const insert = (name: string, session: string, provider: string) =>
 			s.store.insert(
-				{ agentThing: agent(name), session: ids.session(session), model: model(provider), location: at("m1") },
+				{
+					agentThing: agent(name),
+					session: ids.session(session),
+					model: model(provider),
+					location: at("m1"),
+					standIn: "",
+				},
 				context,
 			);
 		await insert("a1", "s1", "p1");

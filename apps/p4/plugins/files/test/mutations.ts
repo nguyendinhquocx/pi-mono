@@ -2,8 +2,9 @@
 // people only, Pi's data folder refused and left out (in any spelling), a download's address signed in as the caller, a
 // start without a location, a folder's order and pages, what reads as text, a download ended when Use goes, a tool
 // card's path placed in the session's location, and the upload's rules (ended when Use goes, its temp file removed,
-// its name checked, a replace asked first), the pickers' (ERNDL-1438), and the `file` mention type's (ERNDL-710: the
-// search's bounds, cancellation and pruned data folder, an expansion's machine rule, links and image bytes, the
+// its name checked, a replace asked first), the pickers' (ERNDL-1438), the pane's tree and uploads (ERNDL-1598: a
+// drop on a folder, More, an expand read, Retry, the bytes through `sendFile`), and the `file` mention type's (ERNDL-710:
+// the search's bounds, cancellation and pruned data folder, an expansion's machine rule, links and image bytes, the
 // subject's addressable path, the one location read, the chip's side pane and its absence, one search per settled
 // query; the `@` path completion's: a step's data folder, bound and order, what a path query is, its labels, "Mention
 // this folder" first, a folder picked going on inside it). Its pane and picker cases need
@@ -15,6 +16,7 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 const F = "plugins/files";
 const SERVER = [`${F}/test/server.test.ts`];
 const PANE = [`${F}/test/pane.test.ts`];
+const TREE = [`${F}/test/files-tree.test.ts`];
 const PLACES = [`${F}/test/places.test.ts`];
 const SPOT = [`${F}/test/spot.test.ts`];
 const UPLOAD = [`${F}/test/upload.test.ts`];
@@ -137,11 +139,11 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "an upload asks before it replaces a file of its name",
-		file: `${F}/uploads.tsx`,
+		file: `${F}/uploads.ts`,
 		find: 'else update(id, { kind: "asking" });',
 		replace: "else await send(id, job);",
 		tests: PANE,
-		fails: 'dataset.filesUploadState === "asking"',
+		fails: "[data-files-replace]",
 	},
 	{
 		rule: "a tool card's relative path is placed in the session's location",
@@ -185,7 +187,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a cancelled upload lands nothing",
-		file: `${F}/uploads.tsx`,
+		file: `${F}/uploads.ts`,
 		find: "jobs.current.get(id)?.cancelled.abort();",
 		replace: "",
 		tests: PANE,
@@ -275,16 +277,16 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1438: the folder picker picks the folder shown",
 		file: `${F}/picker.tsx`,
-		find: 'onClick={() => (shown.kind === "listed" ? onPick(shown.folder) : undefined)}',
-		replace: "onClick={() => undefined}",
+		find: "onChoose={() => onUse(shown.folder)}",
+		replace: "onChoose={() => undefined}",
 		tests: PICKER,
 		fails: "the folder shown is picked",
 	},
 	{
 		rule: "ERNDL-1438: a start is resolved before it is shown and picked",
 		file: `${F}/picker.tsx`,
-		find: 'setPlace({ kind: "at", folder: resolved.path });',
-		replace: 'setPlace({ kind: "at", folder: place.path });',
+		find: 'return { kind: "at", folder: resolved.path };',
+		replace: 'return { kind: "at", folder: place.path };',
 		tests: PICKER,
 		fails: "the folder shown is resolved",
 	},
@@ -295,6 +297,78 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "(target) => {",
 		tests: PICKER,
 		fails: "a late answer picks nothing",
+	},
+	{
+		rule: "ERNDL-1598: Files' home is the machine's home as its host gives it (This device's: the server's `home`)",
+		file: `${F}/files-object.ts`,
+		find: "return (await placed(at, at.home, ctx)) as FolderPath;",
+		replace: 'return (await placed(at, must(await at.env.absolutePath("~", ctx)), ctx)) as FolderPath;',
+		tests: SERVER,
+		fails: "the home is the server's home",
+	},
+	{
+		rule: "ERNDL-1598: the pickers' crumbs start at ~ below the machine's home",
+		file: `${F}/crumbs.tsx`,
+		find: "const below = home !== undefined && (folder === home || ",
+		replace: "const below = false && home !== undefined && (folder === home || ",
+		tests: ["plugins/sessions/test/location-picker.test.ts"],
+		fails: "the crumbs from ~",
+	},
+	{
+		rule: "ERNDL-1598: the pickers' filter narrows the entries loaded",
+		file: `${F}/picker.tsx`,
+		find: 'const rows = words === "" ? shown.rows : shown.rows.filter((row) => matchesWords(row.name, words));',
+		replace: "const rows = shown.rows;",
+		tests: PICKER,
+		fails: '"[data-files-entry]").length === 1 (at',
+	},
+	{
+		rule: "ERNDL-1598: Retry lists a folder that failed again",
+		file: `${F}/picker.tsx`,
+		find: "onRetry={() => setTries((count) => count + 1)}",
+		replace: "onRetry={() => undefined}",
+		tests: PICKER,
+		fails: 'locked"] [data-files-rows]',
+	},
+	{
+		rule: "ERNDL-1598: a file dropped on a folder's row lands in that folder",
+		file: `${F}/files-tree.tsx`,
+		find: "onDrop={onDrop(entry.path)}",
+		replace: "onDrop={undefined}",
+		tests: TREE,
+		fails: "app.ts",
+	},
+	{
+		rule: "ERNDL-1598: More reads a folder's next page",
+		file: `${F}/folders.ts`,
+		find: "read(path, shown.next, shown.entries);",
+		replace: "read(path, undefined, shown.entries);",
+		tests: TREE,
+		fails: "f200.txt",
+	},
+	{
+		rule: "ERNDL-1598: a folder expanded in the tree is read",
+		file: `${F}/files-tree.tsx`,
+		find: "for (const id of next) if (!expanded.includes(id)) open(id);",
+		replace: "void next;",
+		tests: PANE,
+		fails: "app.ts",
+	},
+	{
+		rule: "ERNDL-1598: Retry sends a failed upload again",
+		file: `${F}/uploads.ts`,
+		find: "void check(id, again);",
+		replace: "void again;",
+		tests: TREE,
+		fails: "again.txt",
+	},
+	{
+		rule: "ERNDL-1598: an upload's bytes go through sendFile",
+		file: `${F}/uploads.ts`,
+		find: "await sendFile(",
+		replace: "await Promise.resolve(",
+		tests: PANE,
+		fails: "picked.txt",
 	},
 	{
 		rule: "ERNDL-710: a search asks the machine's listFiles within the bounds",

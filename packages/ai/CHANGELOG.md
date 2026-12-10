@@ -2,15 +2,17 @@
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-09
+
 ### Added
 
-- Added `compat.supportsTemperature` to `openai-completions`, `openai-responses`, `azure-openai-responses`, `google-generative-ai`, `google-vertex`, `mistral-conversations`, and `bedrock-converse-stream` (matching `anthropic-messages`), populated from OpenRouter's `supported_parameters` and OpenAI/Anthropic family rules (which match OpenAI model IDs with provider prefixes such as `openai/` and Bedrock `*.openai.`) so unsupported models omit `temperature` consistently across native and gateway hosts. On the OpenAI Completions and Responses APIs it also accepts `"effort-none"`, which sends `temperature` only when the request's reasoning effort is `none`; the catalog sets it for OpenAI GPT-5.1+ and GPT-6 models, which accept `temperature` only then, and `false` for the first GPT-5 models and o-series models
 - Added optional `rank` and `label` model fields: a provider ranks secondary entries below similar ones and labels where a model comes from; the faux provider accepts both ([#12926](https://github.com/earendil-works/pi/pull/12926))
+- Added the Google AI Ultra plan provider (`googleAiUltraProvider({ clientId, clientSecret })` from `@earendil-works/pi-ai/providers/google-ai-ultra`) on the new `google-interactions` API. It is not in `builtinProviders()`: Google approves each app's OAuth client separately, so apps must register their own; see [OAuth Providers](README.md#oauth-providers) ([#12614](https://github.com/earendil-works/pi/pull/12614))
+- Added `signedInLabel` to OAuth auth: the text shown after a successful sign-in, default `Logged in to <provider>` ([#12614](https://github.com/earendil-works/pi/pull/12614))
 
 ### Fixed
 
-- Fixed `openai-codex-responses` sending `temperature`, which the ChatGPT Codex backend rejects at every reasoning effort ([#11063](https://github.com/earendil-works/pi/issues/11063))
-- Fixed Azure and Cloudflare AI Gateway OpenAI GPT-5.1 to GPT-6 models sending no reasoning effort with thinking off: they now send `none`, as on OpenAI, so thinking can be turned off and `temperature` is sent
+- Fixed the Bedrock adapter ignoring a custom `fetch` stream option; it now ends the stream with an error, since the AWS SDK sends through its own request handler ([#12746](https://github.com/earendil-works/pi/issues/12746))
 
 ## [1.8.0] - 2026-12-03
 

@@ -50,14 +50,15 @@ export const ThisDevice = environmentsPlugin.thing("this-device", {
 
 /**
  * A machine as the picker shows it: its id (`machine`) and name, whether the machine rule lets the caller use it there
- * (`usable`), and whether the agents may work there (`agentsWork`: a new session's own agents' answer there, their
- * rung giving Work).
+ * (`usable`), whether the agents may work there (`agentsWork`: a new session's own agents' answer there, their rung
+ * giving Work), and its status as the keeper last saw it (`unavailable`: offline, after a failed connect).
  */
 export const MachineRow = obj({
 	machine: str<MachineId>(),
 	name: str(),
 	usable: bool(),
 	agentsWork: bool(),
+	status: MachineStatus,
 });
 
 /**
@@ -66,7 +67,8 @@ export const MachineRow = obj({
  * person or an agent present in `workspace`.
  */
 export const Machines = environmentsPlugin.remote("machines", {
-	version: 1,
+	// 2: a row's `status`.
+	version: 2,
 	params: { workspace: WorkspaceId },
 	hostAddress: () => Server(),
 	// A present caller's admission carries no data.

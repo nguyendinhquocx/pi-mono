@@ -13,13 +13,13 @@
 import { type ConnectionState, defineRegistry, type TableItem } from "@earendil-works/chord";
 import { useRegistry } from "@earendil-works/chord/react";
 import { type ComponentType, createElement, type FunctionComponent, type ReactNode, useEffect } from "react";
+import type { SidePartToken } from "../../../plugins/transcript/contract.web.ts";
 import { BACKGROUND_CONTEXT, type Plugin, reportError, plugin as sharedPlugin } from "./index.ts";
 
 export * from "@earendil-works/chord/react";
 // The icons p4 offers web facets, by name: Elanor's whole set would weigh 695 KB gzipped in every page, so a plugin
 // imports icons from here (one outside the set fails its type check) and a new one is an API addition.
 export {
-	AccountTreeIcon,
 	AddIcon,
 	AppsIcon,
 	ArchiveIcon,
@@ -45,6 +45,7 @@ export {
 	DeleteIcon,
 	DescriptionIcon,
 	DockToRightIcon,
+	DownloadIcon,
 	DraftIcon,
 	EditIcon,
 	EditSquareIcon,
@@ -52,9 +53,11 @@ export {
 	ExpandLessIcon,
 	ExpandMoreIcon,
 	FolderIcon,
+	FolderOpenIcon,
 	ForumIcon,
 	GroupIcon,
 	HistoryIcon,
+	HomeIcon,
 	HowToVoteIcon,
 	InfoIcon,
 	KeyboardArrowDownIcon,
@@ -86,6 +89,8 @@ export {
 	TerminalIcon,
 	UnarchiveIcon,
 	UploadFileIcon,
+	VisibilityIcon,
+	VisibilityOffIcon,
 	WarningIcon,
 } from "@earendil-works/elanor-icons-react";
 // The shapes of a conversation as Durable and pi-ai give them, for views of a transcript (types only: nothing loads).
@@ -104,23 +109,25 @@ export {
 // React DOM's portal, for a component that renders into an element elsewhere on the page (the top bar's slot): the
 // page's one React DOM, which a web facet also imports as the host package `react-dom`.
 export { createPortal } from "react-dom";
-export { AppTiles, TopBarSlot, WorkspaceSwitcher } from "../../../plugins/chrome/contract.web.ts";
+export {
+	Account,
+	AppSwitcher,
+	AppTiles,
+	ChromeMenu,
+	PersonInitial,
+	PluginsPage,
+	TopBarSlot,
+} from "../../../plugins/chrome/contract.web.ts";
 export {
 	CodingRailActions,
 	type CodingRailRow,
 	CodingRailRows,
 	type CodingRailSection,
 	CodingRailSections,
-	CodingSettings,
-	type CodingSettingsSection,
 	type RailAction,
 	type RailRow,
 	RailRowView,
 	RailView,
-	type SectionKind,
-	type SettingsLevel,
-	SettingsSectionView,
-	SettingsSheet,
 } from "../../../plugins/coding/contract.web.ts";
 // The models' types only: a replaced view gets its model as a prop; the models and their fixtures are the coding
 // plugin's (a coding rule or text edit reloads with it).
@@ -134,14 +141,6 @@ export type {
 	RowLook,
 	RowMenu,
 } from "../../../plugins/coding/rail-model.ts";
-export type {
-	AboveRow,
-	FromAbove,
-	OtherHere,
-	OtherRow,
-	SettingsModel,
-	SettingsSectionModel,
-} from "../../../plugins/coding/settings-model.ts";
 export { useMachines } from "../../../plugins/environments/contract.web.ts";
 // The files plugin's link to a path, opening in the Files pane (tool cards), and its pickers and Browse (ERNDL-1438).
 export {
@@ -158,6 +157,7 @@ export {
 	groupOf,
 	groupsOf,
 	keepPanes,
+	movePane,
 	openPane,
 	type Pane,
 	type PaneDrop,
@@ -175,6 +175,7 @@ export {
 	parsePaneTree,
 	type StoredGrid,
 	sameTree,
+	splitPane,
 	startPaneDrag,
 	useStoredGrid,
 } from "../../../plugins/layout/contract.web.ts";
@@ -201,37 +202,63 @@ export { byRank, rankLabel } from "../../../plugins/mentions/rank.ts";
 export { sentValue } from "../../../plugins/mentions/sent-value.ts";
 export { type ThingMentionPage, thingMention } from "../../../plugins/mentions/things-web.ts";
 export {
+	type PreferenceView,
+	PreferenceViews,
+	preferenceView,
+	usePreference,
+} from "../../../plugins/preferences/contract.web.ts";
+export {
 	ModelPicker,
+	type ModelPickerHandle,
 	type ModelPickerProps,
+	SignInForm,
+	type SignInFormProps,
+	type SignInForThing,
 	useModelNotice,
 	useNewSessionModels,
 	useSessionModels,
 } from "../../../plugins/providers/contract.web.ts";
 export {
 	FirstLogin,
+	LocationPicker,
+	type LocationPickerProps,
+	SessionLocation,
 	SessionMark,
 	type SessionMarkProps,
+	StartLocationPicker,
 	useNearestDefaults,
 } from "../../../plugins/sessions/contract.web.ts";
 export { markOf, type RowStatus, type SessionStatus } from "../../../plugins/sessions/status.ts";
 export {
 	type Action,
+	ActionRow,
 	AddThing,
+	AppCannotShow,
 	type AppPick,
 	type AppProps,
 	Apps,
 	type AppView,
+	appOfMove,
 	appView,
+	CheckRow,
+	ChoiceList,
+	ChoiceRow,
+	ChromeChoice,
+	ConfirmSheet,
+	type ConfirmSheetProps,
 	compareNames,
 	type DraggedWorkspace,
 	type DragProps,
+	ErrorLine,
 	FromLabel,
 	type GroupViewProps,
 	groupView,
+	HereRows,
 	HostedView,
 	type HostedViewProps,
 	headingOf,
 	InHostedView,
+	InputRow,
 	type InterfaceHold,
 	type InterfaceView,
 	type InterfaceViewProps,
@@ -240,11 +267,13 @@ export {
 	interfaceViews,
 	KindMake,
 	type KindMakeProps,
-	keepsApp,
 	type ListFrom,
 	type ListKind,
 	type ListScreen,
+	MakeElsewhere,
+	type MakeElsewhereEntry,
 	type MakeProps,
+	type MakeState,
 	ManageDialog,
 	MoveDialog,
 	type MoveDialogProps,
@@ -260,8 +289,9 @@ export {
 	messageOf,
 	moveOption,
 	type Names,
-	NewButton,
+	NotAvailable,
 	type OnePerPlaceState,
+	type OpensWithRow,
 	type OverriddenStart,
 	type OverrideState,
 	onePerPlaceStateOf,
@@ -277,6 +307,13 @@ export {
 	PersonDetails,
 	PersonName,
 	type PersonViewProps,
+	PickerShell,
+	type PickerShellProps,
+	type PickOption,
+	PickRow,
+	type PiSetting,
+	PiSettings,
+	PluginTitles,
 	PrivateChoice,
 	pageHold,
 	personView,
@@ -289,25 +326,40 @@ export {
 	type RecommendedEntry,
 	type RegisteredApp,
 	type RegisteredApps,
+	RowHeading,
+	RowList,
+	RowNote,
+	RowSheet,
+	type RowSheetControls,
+	type RowSheetProps,
+	SearchField,
 	Settings,
-	SettingsButton,
 	type SettingsTarget,
 	Share,
 	SheetFrame,
 	type SheetFrameProps,
 	type Shown,
+	SwitchRow,
 	shareOrder,
+	TextRow,
 	type ThingHold,
 	ThingPart,
 	type ThingPartProps,
 	type ThingSettingsProps,
+	ThingTitle,
 	type ThingViewProps,
+	type TitleGear,
+	TitleRow,
+	type TitleRowProps,
 	thingPage,
 	useAction,
 	useAgentName,
 	useAgentsPicker,
+	useAllGroups,
+	useAllInviteLinks,
+	useAllPeople,
 	useArchived,
-	useDescendants,
+	useChrome,
 	useDialog,
 	useDrawingApp,
 	useErrorText,
@@ -317,8 +369,8 @@ export {
 	useInviteLinks,
 	useKindIcon,
 	useLocate,
-	useLongPress,
 	useMakeIn,
+	useMakeState,
 	useManagedThings,
 	useMe,
 	useMessageText,
@@ -331,6 +383,7 @@ export {
 	usePeople,
 	usePerson,
 	usePicker,
+	useRolePlaces,
 	useSelection,
 	useThing,
 	useThingAs,
@@ -340,22 +393,24 @@ export {
 	useViewOrder,
 	useWorkspace,
 	useWorkspaceDrag,
+	ValueRow,
 	type ViewChoice,
 	type ViewHost,
 	ViewHostProvider,
 	type ViewPick,
-	WhatIsHere,
 	type WholeHold,
 	type WorkspaceDrag,
 	type WorkspaceDropTarget,
 	type WorkspaceKindView,
 	type WorkspacePageParts,
+	WorkspaceTitle,
 	type WorkspaceView,
 	type WorkspaceViewProps,
 	workspacePage,
 	workspaceView,
 } from "../../../plugins/things/contract.web.ts";
 export {
+	type ArrivedCall,
 	type CallStatus,
 	type CardArgs,
 	type CardCall,
@@ -378,6 +433,7 @@ export {
 	SenderLine,
 	type SenderLineProps,
 	SessionComposer,
+	type SessionComposerHandle,
 	type SessionComposerProps,
 	type SessionPart,
 	type SessionPartProps,
@@ -385,7 +441,9 @@ export {
 	type SessionSide,
 	SessionSideProvider,
 	type ShownImage,
+	type SideOpenOptions,
 	type SidePartProps,
+	type SidePartToken,
 	sidePart,
 	type TextItem,
 	type TextSourceProps,
@@ -411,8 +469,11 @@ export {
 	useHeldOutcome,
 } from "./held.ts";
 export { LinkBase, useLinkHref } from "./link.ts";
+// The Pi mark, the pixel π: the chrome's way Home and the coding app's start.
+export { PiMark } from "./pi-mark.ts";
 export { type Popup, usePopup } from "./popup.ts";
 export {
+	type AppChoice,
 	type Face,
 	homePath,
 	navigate,
@@ -449,13 +510,19 @@ export type ComponentToken<Props> = { readonly name: string; readonly "~props"?:
  */
 export function plugin<const P extends string>(name: P): WebPlugin<P> {
 	const made = sharedPlugin(name);
-	return { ...made, component: <Props extends object>(short: string) => defineComponent<Props>(made.id(short)) };
+	return {
+		...made,
+		component: <Props extends object>(short: string) => defineComponent<Props>(made.id(short)),
+		sidePart: <V>(short: string): SidePartToken<V> => ({ part: made.id(short) }),
+	};
 }
 
-/** What `/v1/web`'s `plugin(name)` answers: `/v1`'s `Plugin` and `component`. */
+/** What `/v1/web`'s `plugin(name)` answers: `/v1`'s `Plugin`, `component` and `sidePart`. */
 export type WebPlugin<P extends string> = Plugin<P> & {
 	/** A component token named `<plugin>.<short>` (see `defineComponent`). */
 	component<Props extends object>(short: string): ComponentToken<Props> & FunctionComponent<Props>;
+	/** A side entry's token named `<plugin>.<short>`, its piece holding a `V` (target §18, `SessionParts`). */
+	sidePart<V>(short: string): SidePartToken<V>;
 };
 
 /**

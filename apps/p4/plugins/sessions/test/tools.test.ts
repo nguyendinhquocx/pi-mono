@@ -3,18 +3,16 @@
 // session's own agents (making them needs Admin there), made by agents Admin of a place, starting from those in effect
 // there with the given fields replacing them (a field left out keeps the value inherited there, not the first one);
 // read and edit by id, an edit refused below Admin with its fix; two edits of one script at once both hold (each
-// changes only its fields, in the store's commit). Sessions: a make refused where the agents have no role, made where
-// they may, its own agents Editor of it and the maker Admin, `shared: false` making it Private.
+// changes only its fields, in the store's commit). The session kind's own tools (where the agents work among them):
+// `session-tools.test.ts`.
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import {
 	BACKGROUND_CONTEXT as context,
 	type Party,
-	Plain,
 	type Reference,
 	SessionDefaultsKind,
-	type SessionId,
 	sessionOf,
 	type ViewId,
 	type WorkspaceId,
@@ -29,6 +27,7 @@ import {
 	testServer,
 } from "@earendil-works/p4/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall } from "@earendil-works/p4/v1/worker";
+import { Place } from "../../../test/plugins/places/contract.ts";
 import { ThingsStore } from "../../things/contract.server.ts";
 import type { Role } from "../../things/rungs.ts";
 import { FIRST_DEFAULTS, type SessionDefaults } from "../contract.ts";
@@ -40,7 +39,7 @@ let pi: WorkspaceId;
 let by: { readonly kind: "person"; readonly person: Awaited<ReturnType<typeof machineOwner>>["person"] };
 
 before(async () => {
-	t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+	t = await testServer({ plugins: ["test/plugins/places", TEST_MODEL_PROVIDER] }, context);
 	by = { kind: "person", person: (await machineOwner(t, context)).person };
 	h = await testHarness(t, { plugins: [] }, context);
 	store = await t.host.get(ThingsStore, {}, context);
@@ -61,11 +60,11 @@ const agents = (): Party => ({ kind: "agent", session: sessionOf(h.workspace) })
 /** A view's id a Defaults may open sessions with: not the first value (`null`). */
 const SETTINGS = "pi.things.settings" as ViewId;
 
-/** A plain workspace below `parent` (Pi when left out) where the session's agents have `role` (none: no row). */
+/** A workspace below `parent` (Pi when left out) where the session's agents have `role` (none: no row). */
 async function place(name: string, role?: Role, parent?: WorkspaceId): Promise<WorkspaceId> {
 	const workspace = await t.host.root(
 		async (ctx) =>
-			(await makeWorkspace(await ctx.get(Things, {}), Plain, { workspace: parent ?? pi, name, input: {}, by }, ctx))
+			(await makeWorkspace(await ctx.get(Things, {}), Place, { workspace: parent ?? pi, name, input: {}, by }, ctx))
 				.workspace,
 		context,
 	);
@@ -86,12 +85,6 @@ async function script(code: string): Promise<unknown> {
 		.at(-1)!;
 	if (isError) return { error: text.slice(text.indexOf("Error:"), text.indexOf("\n", text.indexOf("Error:"))) };
 	return JSON.parse(text.slice(text.indexOf("{")));
-}
-
-/** The role of session `session`'s agents' row at `at`, if any. */
-async function rowOf(at: WorkspaceId, session: SessionId): Promise<string | undefined> {
-	const rows = await store.roles.at.page({ at }, 20, context);
-	return rows.items.find(({ party }) => party.kind === "agent" && party.session === session)?.role;
 }
 
 /** Session defaults `values` made at `workspace` by the machine's owner (as a person's make form does). */
@@ -161,32 +154,6 @@ describe("session defaults' tools", () => {
 		assert.deepEqual(
 			await script(`return await tools.pi__sessions__defaults__edit({ defaults: "${defaults}", shared: false });`),
 			{ error: `Error: you may read ${defaults} but not edit it (ask a person for a role there)` },
-		);
-	});
-});
-
-describe("the session make", () => {
-	it("refuses a place without a role; makes one: its agents Editor, the maker Admin, Private unshared", async () => {
-		const none = await place("Nothing");
-		assert.deepEqual(
-			await script(`return await tools.pi__sessions__session__make({ workspace: "${none}", name: "x" });`),
-			{ error: `Error: ${none} is no place you have a role in (pi__things__workspace__workspaces lists them)` },
-		);
-		const project = await place("Project", "editor");
-		const { session } = (await script(
-			`return await tools.pi__sessions__session__make({
-				workspace: "${project}",
-				name: "Login work",
-				shared: false,
-			});`,
-		)) as { session: WorkspaceId };
-		assert.deepEqual(
-			[
-				await rowOf(session, sessionOf(h.workspace)),
-				await rowOf(session, sessionOf(session)),
-				(await store.workspaces.one.page({ workspace: session }, 1, context)).items[0]?.private,
-			],
-			["admin", "editor", true],
 		);
 	});
 });

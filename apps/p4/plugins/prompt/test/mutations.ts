@@ -1,15 +1,13 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the prompt plugin's rules: the instructions kind's
 // declaration, its server (the store, the first text, the value gone with the thing), its harness part's prompt
-// section, its Settings form, and the starter instructions the coding plugin makes with a Coding and a project; the
-// AGENTS.md files kind's declaration, its server (Pi's one thing, the switches), its make form, and its harness part's
-// section (which files, by which switch, in which order, read how).
+// section, and its Settings form; the AGENTS.md files kind's declaration, its server (Pi's one thing, the switches),
+// its make form, and its harness part's section (which files, by which switch, in which order, read how).
 // Run by hand (through `heavy.sh test`; the page rule with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/prompt/test/mutations.ts [--rule=<rule>...]
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
 
 const P = "plugins/prompt";
-const C = "plugins/coding";
 const SERVER = [`${P}/test/server.test.ts`];
 const WORKER = [`${P}/test/worker.test.ts`];
 const E2E = [`${P}/test/e2e.test.ts`];
@@ -107,22 +105,6 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: 'name="Empty">',
 	},
 	{
-		rule: "no prompt section when the session has no instructions",
-		file: `${P}/worker.ts`,
-		find: "things.length === 0 ? {} : { prompt: instructionsSection(things) },",
-		replace: "({ prompt: instructionsSection(things) }),",
-		tests: WORKER,
-		fails: "key: 'workspace_instructions'",
-	},
-	{
-		rule: "with every text empty the section renders nothing",
-		file: `${P}/worker.ts`,
-		find: "return texts.length === 0 ? undefined : [PREFACE, ...texts].join",
-		replace: "return [PREFACE, ...texts].join",
-		tests: WORKER,
-		fails: "+ 'Project specific instructions:'",
-	},
-	{
 		rule: "a thing's name is escaped in its tag",
 		file: `${P}/worker.ts`,
 		find: `.replaceAll('"', "&quot;")`,
@@ -138,22 +120,8 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: E2E,
 		fails: 'did not match the regular expression /<instructions id="coding-rules"',
 	},
-	{
-		rule: "a draft stays with its own thing when another thing's Settings opens in place",
-		file: `${P}/instructions-settings.tsx`,
-		find: "<InstructionsForm key={thing} set=",
-		replace: "<InstructionsForm set=",
-		tests: WEB,
-		fails: "Project rules show their own text, not the draft",
-	},
-	{
-		rule: "a project comes with Project rules",
-		file: `${C}/project.ts`,
-		find: '\t\t\t\t\t{ kind: InstructionsKind, name: "Project rules", input: {}, fixed: false },\n',
-		replace: "",
-		tests: [`${C}/test/project.test.ts`],
-		fails: "a new project comes with Project rules",
-	},
+	// No rule for the editor keyed by its thing: every way to another thing's Settings face changes the history entry,
+	// which closes the editor's sheet first (web.test.ts' "keeps Anna's draft to its own thing" pins the outcome).
 	{
 		rule: "a session's own agents (Editors of it) don't make AGENTS.md files: agents only at Admin",
 		file: `${P}/contract.ts`,
@@ -180,9 +148,9 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "the nearest AGENTS.md files thing held gives the section",
-		file: `${P}/worker.ts`,
-		find: "const nearest = things.at(-1);",
-		replace: "const nearest = things.at(0);",
+		file: "plugins/prompt/worker.ts",
+		find: "projectContextSections(things.at(-1),",
+		replace: "projectContextSections(things.at(0),",
 		tests: FILES,
 		fails: "the nearer one's switches alone",
 	},
@@ -326,18 +294,35 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the AGENTS.md files reach the request in their own prompt section",
 		file: `${P}/project-context.ts`,
-		find: 'key: "project_context",',
-		replace: 'key: "workspace_instructions",',
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
+		find: "key: `project_context_${index}`,",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in its place, a template literal there.
+		replace: "key: `workspace_instructions_${index}`,",
 		tests: E2E,
-		fails: "-   'project_context'",
 	},
 	{
 		rule: "a folder's AGENTS.override.md comes in place of its AGENTS.md",
 		file: `${P}/project-context.ts`,
-		find: 'const NAMES = ["AGENTS.override.md", "AGENTS.md"];',
-		replace: 'const NAMES = ["AGENTS.md", "AGENTS.override.md"];',
+		find: 'const NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];',
+		replace: 'const NAMES = ["AGENTS.md", "AGENTS.override.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];',
 		tests: FILES,
 		fails: "a folder's AGENTS.override.md comes in place of its AGENTS.md",
+	},
+	{
+		rule: "a folder's AGENTS.md comes in place of its CLAUDE.md",
+		file: `${P}/project-context.ts`,
+		find: 'const NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];',
+		replace: 'const NAMES = ["AGENTS.override.md", "CLAUDE.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.MD"];',
+		tests: FILES,
+		fails: "a folder's AGENTS.md comes in place of its CLAUDE.md",
+	},
+	{
+		rule: "a folder without AGENTS.md gives its CLAUDE.md",
+		file: `${P}/project-context.ts`,
+		find: 'const NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD", "CLAUDE.md", "CLAUDE.MD"];',
+		replace: 'const NAMES = ["AGENTS.override.md", "AGENTS.md", "AGENTS.MD"];',
+		tests: FILES,
+		fails: "a folder without AGENTS.md gives its CLAUDE.md",
 	},
 	{
 		rule: "a name that isn't a file gives way to the next",
@@ -398,9 +383,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a request with nothing changed sends no section again",
 		file: `${P}/project-context.ts`,
-		find: 'return files.length === 0 ? undefined : [HEADING, ...files.map(tagged)].join("\\n\\n");',
-		replace:
-			'return files.length === 0 ? undefined : [HEADING, ...files.map(tagged), String(Math.random())].join("\\n\\n");',
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
+		find: "return file === undefined ? NONE : `${HEADING}\\n\\n${file}`;",
+		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text put in its place, a template literal there.
+		replace: "return file === undefined ? NONE : `${HEADING}\\n\\n${file}${Math.random()}`;",
 		tests: E2E,
 		fails: "no new system message while the files stay as they are",
 	},
@@ -411,6 +397,55 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "<MakeForm {...props} start={ALL_ON} />",
 		tests: WEB,
 		fails: "an Override here starts from the switches above",
+	},
+	{
+		rule: "ERNDL-1417: a load reads nothing while nothing changed",
+		file: "plugins/prompt/loads.ts",
+		find: "if (watching && !this.#dirty && last !== undefined && sameSwitches(last.switches, switches)) return last.files;",
+		replace: "",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "no file read on the second request",
+	},
+	{
+		rule: "ERNDL-1592: a request without an environment gets no folder's file",
+		file: "plugins/prompt/loads.ts",
+		find: "if (env !== undefined) return this.#filesThrough(switches, env, context);",
+		replace:
+			"if (env !== undefined || this.#binding !== undefined) return this.#filesThrough(switches, env ?? this.#binding!.env, context);",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "no environment: not the folder's file",
+	},
+	{
+		rule: "ERNDL-1592: a load lets the folder's watchers go when a request has no environment",
+		file: "plugins/prompt/loads.ts",
+		find: "await Promise.all(binding.into.watchers.splice(0).map((watcher) => watcher.stop(BACKGROUND_CONTEXT)));",
+		replace: "",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "the folder's watcher stopped",
+	},
+	{
+		rule: "ERNDL-1417: closing the loads stops their watchers",
+		file: "plugins/prompt/loads.ts",
+		find: "...loads.map((load) => load.close()), ",
+		replace: "",
+		tests: ["plugins/prompt/test/loads.test.ts"],
+		fails: "no watcher left",
+	},
+	{
+		rule: "ERNDL-1417: the AGENTS.md sections stay where no file applies",
+		file: "plugins/prompt/project-context.ts",
+		find: "if (index === 0) return file === undefined ? NONE :",
+		replace: "if (index === 0) return file === undefined ? undefined :",
+		tests: ["plugins/prompt/test/e2e.test.ts"],
+		fails: "no section removed",
+	},
+	{
+		rule: "ERNDL-1417: the instructions section stays with none",
+		file: "plugins/prompt/worker.ts",
+		find: "texts.length === 0 ? NO_INSTRUCTIONS :",
+		replace: "texts.length === 0 ? undefined :",
+		tests: ["plugins/prompt/test/worker.test.ts"],
+		fails: "No project specific instructions here.",
 	},
 ];
 

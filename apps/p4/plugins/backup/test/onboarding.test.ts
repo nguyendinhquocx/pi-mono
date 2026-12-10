@@ -1,6 +1,6 @@
 // Restoring a new Pi from a backup through the backup thing (`onboarding.ts`):
-// - plugin tier, a folder on this device: a Pi is new until it has a session (anywhere, archived too) or a plain
-//   workspace; the backups in a folder are listed by device; a restore on a Pi that is not new is refused, nothing staged; one of a device the folder holds none of is refused, nothing staged, and a
+// - plugin tier, a folder on this device: a Pi is new until it has a session (anywhere, archived too), a workspace
+//   of another kind leaving it new; the backups in a folder are listed by device; a restore on a Pi that is not new is refused, nothing staged; one of a device the folder holds none of is refused, nothing staged, and a
 //   restore after it goes through; a restore writes the restored Pi into the staging folder, marked complete, the
 //   running Pi's own data untouched, then asks for the restart; a second restore is refused once one is staged;
 // - end to end on p4's real server: a Pi backs up a session to a folder; a fresh Pi restores it through its backup
@@ -17,7 +17,6 @@ import {
 	BackupKind,
 	BACKGROUND_CONTEXT as context,
 	type P4Principal,
-	Plain,
 	SessionWorkspace,
 	sessionOf,
 	ThisDevice,
@@ -38,6 +37,7 @@ import { BackupProbe } from "../../../test/plugins/backup-probe/contract.ts";
 import { eventually } from "../../../test/until.ts";
 import { ThingsStore } from "../../things/contract.server.ts";
 import { BY, refused } from "../../things/test/kind-server.ts";
+import { SPACES, TestArea } from "../../things/test/kinds.ts";
 import type { TargetChoice } from "../contract.ts";
 import { BackupDevice } from "../device.ts";
 import {
@@ -99,13 +99,17 @@ describe("whether a Pi is new", () => {
 		});
 	});
 
-	it("is not new with a plain workspace", async () => {
-		await withBackup(async (world) => {
-			const store = await world.t.host.get(ThingsStore, {}, context);
-			const args = { kind: Plain.name, workspace: world.pi, name: "Family", input: {}, by: BY };
-			await store.makeWorkspace(args, context);
-			assert.equal(await isNew(world), false, "a plain workspace makes it used");
-		});
+	it("is new with a workspace of another kind and no session", async () => {
+		await withBackup(
+			async (world) => {
+				const store = await world.t.host.get(ThingsStore, {}, context);
+				const args = { kind: TestArea.name, workspace: world.pi, name: "Family", input: {}, by: BY };
+				await store.makeWorkspace(args, context);
+				assert.equal(await isNew(world), true, "only a session makes it used");
+			},
+			// The things store's test area: a workspace kind that is no session.
+			[SPACES],
+		);
 	});
 });
 

@@ -1,10 +1,10 @@
 // The test app's page tests' world (`page-view.test.ts`, `page-hosting.test.ts`, the chrome's `chrome-page.ts`): a test
-// server with the test app (`test/plugins/test-app/`), a tree below Pi of A (the root kind of the anchored app
-// `p4-test-app.app`), its children C (with a view of its own) and O (none), N below A (the nested app's root kind) with
-// a child M, and Secret beside A that nobody is in; the persons Anna (in A), Kim (only in C) and Lea (only in O), made
-// in the things store before the page signs in as one of them. Pi opens with nothing (its owner's choice): where the
-// coding plugin is kept, its starter pass set Pi's Opens with to the coding app, and the tree is set back, so the test
-// apps decide what draws. What a case adds (things, people, ticks, a rename) it writes through the real store
+// server with the test app (`test/plugins/test-app/`), a tree below Pi of A (opening with the app `p4-test-app.app`,
+// its kind's `making`), its children C (with a view of its own) and O (none), N below A (opening with the nested app)
+// with a child M, and Secret beside A that nobody is in; the persons Anna (in A), Kim (only in C) and Lea (only in O),
+// made in the things store before the page signs in as one of them. Pi opens with nothing (its owner's choice): where
+// the coding plugin is kept, its starter pass set Pi's Opens with to the coding app, and the tree is set back, so the
+// test apps decide what draws. What a case adds (things, people, ticks, a rename) it writes through the real store
 // (`StoreWrites`), which the World serves to the page's lists and `Locate` as in a Pi.
 
 import assert from "node:assert/strict";
@@ -15,12 +15,14 @@ import {
 	type P4Principal,
 	type PersonId,
 	type Source,
+	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { DESKTOP, ids, type OpenedPage, openPage, type Viewport } from "@earendil-works/p4/v1/testing";
+import { Place } from "../../../test/plugins/places/contract.ts";
 import { WITHOUT_APPS } from "../../../test/support.ts";
-import { eventually } from "../../../test/until.ts";
-import { ThingsStore } from "../contract.server.ts";
+import { eventually, within } from "../../../test/until.ts";
+import { OneThing, ThingKinds, ThingsStore } from "../contract.server.ts";
 import { NO_PARENT } from "../tables.ts";
 import { type StoreWrites, storeWrites } from "./page-world.ts";
 
@@ -65,6 +67,8 @@ export async function paging(
 ): Promise<void> {
 	const plugins = [
 		"test/plugins/test-app",
+		// Secret is a place.
+		"test/plugins/places",
 		...(options.chrome === true ? [] : ["test/plugins/test-frame"]),
 		...(options.plugins ?? []),
 	];
@@ -74,10 +78,7 @@ export async function paging(
 	// The built-in apps left out under the chrome: home's global apps are the test app's (`p4-test-app.global`, then
 	// `test-home`), and no install default is offered.
 	const leaveOut = [
-		...new Set([
-			...(options.chrome === true ? WITHOUT_APPS : ["chrome", "admin", "home"]),
-			...(options.leaveOut ?? []),
-		]),
+		...new Set([...(options.chrome === true ? WITHOUT_APPS : ["chrome", "home"]), ...(options.leaveOut ?? [])]),
 	];
 	const coding = !leaveOut.includes("coding");
 	const page = await openPage(
@@ -100,10 +101,28 @@ export async function paging(
 	try {
 		// `as` made it: openPage signs the page in as whom `as` answered.
 		const made = tree!;
+		await seeded(page);
 		await fn(page, made, storeWrites(page, { workspace: made.A }));
 		assert.deepEqual(page.browser.errors, []);
 	} finally {
 		await page.close(context);
+	}
+}
+
+/**
+ * Waits until every registered kind's seeded thing is made in Pi (a seed is made a moment after its kind registers):
+ * a row that came later would move what a case presses.
+ */
+async function seeded(page: OpenedPage): Promise<void> {
+	const kinds = (await page.server.host.registry(ThingKinds, context)).value;
+	for (const [kind, { value }] of kinds) {
+		if (value.seed === undefined) continue;
+		const ref = await page.server.host.get(OneThing, { kind }, context);
+		try {
+			await until(ref.thing, (thing) => thing !== "", within(`${kind}'s seeded thing`, context));
+		} finally {
+			ref.release();
+		}
 	}
 }
 
@@ -159,7 +178,7 @@ async function plantTree(name: string, who: Who, ctx: Ctx<P4Principal>): Promise
 	const O = await make(ids.kind("p4-test-app.other"), A, "Other");
 	const N = await make(ids.kind("p4-test-app.nested"), A, "Nested");
 	const M = await make(ids.kind("p4-test-app.child"), N, "Inner");
-	const secret = await make(ids.kind("pi.things.plain"), pi, "Secret");
+	const secret = await make(Place.name, pi, "Secret");
 	const person = async (each: Who, workspace: WorkspaceId) => {
 		const id = await store.createPerson({ name: each === who ? name : each, madeBy: BY }, ctx);
 		await store.setRole(

@@ -64,6 +64,7 @@ export const messages = sshPlugin.messages({
 			`The host key changed: Pi trusts ${trusted}, the host now presents ${presented}. This may be an attack; trust the new key only if you know why it changed.`,
 		save: "Save",
 		cancel: "Cancel",
+		testFirst: "Test the connection first.",
 		saveAnyway: "Save anyway",
 		saveAnywayHint: "The test didn't pass. Save anyway to add a host that is offline now.",
 		nameFrom: (user: string, host: string) => `${user}@${host}`,

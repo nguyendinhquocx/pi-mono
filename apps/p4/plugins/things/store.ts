@@ -49,6 +49,7 @@ import {
 	moveCheck,
 	moveWorkspaceCheck,
 	offerCheck,
+	ownerCheck,
 	permitted,
 	shareCheck,
 	tickCheck,
@@ -95,12 +96,13 @@ import {
 	PeopleWrites,
 	PersonColumns,
 	Persons,
+	removableRefusal,
 } from "./people.ts";
 import { readAll } from "./read-all.ts";
 import { serveRemoval } from "./removal.ts";
 import { openRefusal, RoleWrites, type RowAt, roleRowRefusal } from "./role-rows.ts";
 import { RowFacts } from "./row-facts.ts";
-import { refusedSecretWrite, SecretRecordWrites } from "./secret-records.ts";
+import { movePendingSecrets, refusedSecretWrite, SecretRecordWrites } from "./secret-records.ts";
 import { serveSignOuts } from "./sign-outs.ts";
 import { Summaries } from "./summaries.ts";
 import type { SummaryDeclaration } from "./summary.ts";
@@ -112,6 +114,7 @@ import {
 	Marks,
 	NOT_ARCHIVED,
 	opensWithOf,
+	PendingSecretsV1,
 	Places,
 	pathOf,
 	type Retired,
@@ -172,6 +175,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			home: self.table(HomeMark),
 			...openPeopleTables(self),
 		};
+		// Version 1's uncommitted secret writes: read once, as the store goes live (`movePendingSecrets`).
+		const pendingSecretsV1 = self.table(PendingSecretsV1);
 		const kinds = self.registry(ThingKinds);
 		const hooks = self.registry(KindHooks);
 		const workspaceKinds = self.registry(WorkspaceKinds);
@@ -203,10 +208,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			lookup ??= kindsLookupOf(kindTable(), ownerTable())(recordedTicks);
 			return lookup;
 		};
-		const kindItem = (kind: KindName): TableItem<KindInfo> | undefined =>
-			kind === WORKSPACE_KIND ? WORKSPACE_ITEM : kindTable().get(kind);
 		const kindOf = (kind: KindName): TableItem<KindInfo> => {
-			const item = kindItem(kind);
+			const item = kind === WORKSPACE_KIND ? WORKSPACE_ITEM : kindTable().get(kind);
 			if (item === undefined) throw invalid("args", `things: no kind ${kind}`);
 			return item;
 		};
@@ -214,7 +217,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		const cleanup = new Cleanup(t);
 		const secretRecords = new SecretRecordWrites(t, (thing) => pendingRun.makingThingKind(thing));
 		const roles = new RoleWrites(t);
-		const treeKinds: TreeKinds = { kind: kindOf, find: kindItem, workspaceKind };
+		const treeKinds: TreeKinds = { kind: kindOf, workspaceKind };
 		const tree = new TreeWrites(t, caches, treeKinds, roles, cleanup);
 		// A make still to run `made` holds its subtree's archive back (set once the make jobs are declared, below).
 		const archive = new ArchiveWrites(t, caches, (workspaces, things) => pendingRun.makingIn(workspaces, things));
@@ -290,10 +293,12 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 						summaries,
 						selections: () => selectionsRegistry.value,
 						// At the store's turn: the caches and the World's memos are those of every earlier commit.
-						archived: (source, started) =>
+						archived: (source, read) =>
 							self.tx(async (tx) => {
-								started();
-								return archivedRows(tx, t, world!.listReads(), source);
+								read.started();
+								const found = await archivedRows(tx, t, world!.listReads(), source);
+								read.depends(found.depends);
+								return found.rows;
 							}, ctx),
 						clock: SYSTEM_CLOCK,
 					},
@@ -324,7 +329,6 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			value: async (source, observer) => world?.attachValue(source, observer),
 			view: async (source, observer) => world?.attachView(source, observer),
 			children: async (source, observer) => world?.attachChildren(source, observer),
-			descendants: async (source, observer) => world?.attachDescendants(source, observer),
 			rolePlaces: async (source, observer) => world?.attachRolePlaces(source, observer),
 			onPath: async (workspace, asker, observer) => world?.attachOnPath(workspace, asker, observer),
 			line: async (workspace, observer) => world?.attachLine(workspace, observer),
@@ -444,7 +448,6 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			hooks: () => hooks.value,
 			write: (fn, ctx, checked) => write(fn, ctx, checked),
 			makeRefusal: async (workspace, caller, kind) => world!.makeRefusalNow(workspace, caller, kind),
-			catalog: () => catalogOf(kindTable(), workspaceKinds.value),
 			offered: modelOffered(() => runtime.value.host),
 			tree,
 			pending: pendingRun,
@@ -456,8 +459,11 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		});
 		const signOuts = serveSignOuts(self, { signOuts: signOutsRegistry, incarnation });
 		self.onLive(async (ctx) => {
+			// Live first: what arrives while the store goes live (a reload, a job's wake) finds it live, never a gap.
 			live = ctx;
 			world?.views.redeclaredFor(notifySummaries(ctx));
+			// A version 1 store's uncommitted secret writes, into `secrets` as uncommitted ones (tables.ts).
+			await self.tx((tx) => movePendingSecrets(t.secrets, pendingSecretsV1, tx), ctx);
 			await seeding.all(ctx);
 		});
 		// The kinds and the interfaces' owners now, installed as the World's snapshot; answers whether they changed
@@ -525,7 +531,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 				return write(
 					(tx, changes) =>
 						archived
-							? archive.archive(tx, args, permission, check(tx), changes)
+							? archive.archive(tx, args, permission, check(tx))
 							: archive.restore(tx, args, permission, check(tx), changes),
 					ctx,
 				);
@@ -618,7 +624,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					guarded(
 						caller,
 						(c) => tickCheck(args.workspace, "hide", c),
-						(asks) => switchRefusal(asks, treeKinds, args),
+						(asks) => switchRefusal(asks, args),
 					),
 				),
 			setDefaults: ({ caller, ...args }, ctx) =>
@@ -680,6 +686,22 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 				),
 			createPerson: (args, ctx) => write((tx) => people.createPerson(tx, args), ctx),
 			renamePerson: (args, ctx) => write((tx) => people.renamePerson(tx, args), ctx),
+			removePerson: ({ caller, person }, ctx) =>
+				write(
+					(tx, changes) => cleanup.removePerson(tx, changes, person),
+					ctx,
+					guarded(caller, ownerCheck, (asks) => removableRefusal(asks.reads, { person })),
+				),
+			endSignIns: ({ caller, person }, ctx) =>
+				write(
+					async (_tx, changes) => {
+						// Nothing written: the commit starts the sign-outs' job for them.
+						changes.signedOut.push(person);
+						return null;
+					},
+					ctx,
+					guarded(caller, ownerCheck, (asks) => removableRefusal(asks.reads, { person })),
+				),
 			makeGroup: (args, ctx) => write((tx) => people.makeGroup(tx, args), ctx),
 			makeWorkspaceGroup: ({ workspace, name, caller }, ctx) =>
 				write(
@@ -725,7 +747,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 				),
 			revokeInvite: ({ caller, ...args }, ctx) =>
 				write(
-					(tx) => invites.revoke(tx, args),
+					(tx, changes) => invites.revoke(tx, changes, args),
 					ctx,
 					guarded(
 						caller,

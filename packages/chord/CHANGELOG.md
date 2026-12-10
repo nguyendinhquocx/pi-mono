@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.9.0] - 2026-12-09
+
 ### Breaking Changes
 
 - A plugin is a folder of a repository ([ERNDL-1542 Plain plugin names and Chord's plugin layout (several plugins per repo, shared package.json)](https://linear.app/earendil/issue/ERNDL-1542)): a plugin root holds repositories (a root whose own `package.json` has `chord.plugins` is one); a repository is the folders its `chord.plugins` lists, or one plugin with its facet files at its top or in `src/` ("no plugin found: list your plugins in chord.plugins" otherwise). No `package.json` per plugin: a plugin is named by its folder's path in its root (`notes`, `acme-suite/polls`, `@acme/polls`), never by a package name, in builds, marks, reload reports, `load`'s names and installs. Its dependencies are those of the nearest `package.json` above its facet files in its repository, installed once per install top (a workspace top that lists it, else that `package.json`'s folder). Gone: subfolders with a `package.json` as plugins by convention, and plugins of contracts only.
@@ -29,6 +31,7 @@
 
 ### Fixed
 
+- A file or folder whose name starts with `..` (`..generated`) lies inside its directory: the plugins' check of whether a path lies under a directory read every relative path starting with `..` as leaving it, so a plugin's own `..generated/value.ts` was built as a copied file, its edit marked the root's set instead of the plugin, `pluginFile("..notes/a.txt")` was refused and a `chord.plugins` folder `..generated` "left the repository"; `inside` (strictly below) and `within` (the directory itself or below) now count only a `..` component or another root as leaving, by the relative path, so a directory spelled another way (a trailing separator, a case Windows ignores) is the directory itself ([ERNDL-1588 Chord: inside() treats a name starting with ".." as outside its root](https://linear.app/earendil/issue/ERNDL-1588)).
 - A plugin's source file of an extension Chord has no loader of its own for (`.txt`, built with esbuild's default loader) is read by the build and recorded as an input: it was handed to esbuild unread, so an edit of it whose file event was lost went unseen by an apply's sweep and the plugin kept its old script ([ERNDL-1586 Chord: a build memo for test servers (BuildMemo): the page base kept per test process](https://linear.app/earendil/issue/ERNDL-1586)).
 - An archive or a batch holding a table whose index has a `bool()` column (what `defineTable` declares since ERNDL-1317) was refused by `importStore`, `pullSession` and `applyBatch` ("not a non-opt str or int column"): the applier checks an index's columns as `defineTable` does, by the column-type sets `table.ts` defines once ([ERNDL-1269 p4: backup reimplemented](https://linear.app/earendil/issue/ERNDL-1269)).
 - A relay forwards a `bound` or `state` it filtered down to no entry (its holds released or not relayed over that link) empty, as it forwards a filtered `event`, instead of acknowledging it upstream at once: behind another relay that `ack` credited the oldest message of the origin there, another provider's, which then pushed past its window ([ERNDL-1477 Chord: a hold's first answer goes past the flow-control window](https://linear.app/earendil/issue/ERNDL-1477)).

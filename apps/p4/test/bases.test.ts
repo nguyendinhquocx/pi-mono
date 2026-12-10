@@ -9,7 +9,9 @@
 // use it: an edit of any of them then answers "restart needed", as every base file's does. ERNDL-1391 moves
 // `checkValue` into `/v1` (`check-value.ts`), so every base reads it. ERNDL-1276 adds the sessions plugin's page
 // contract (`SessionMark`'s token) and a session row's status (`markOf`, `status.ts`) to `/v1/web`, so the page's base
-// reads them. What else the bases read (Chord's, Durable's, pi-ai's sources) is outside p4 and not listed.
+// reads them. The server's language follower also reads the internal preference contract and Chrome's language
+// declaration, so that the kit's LocaleChoice and /me use the same stored value. What else the bases read
+// (Chord's, Durable's, pi-ai's sources) is outside p4 and not listed.
 
 import assert from "node:assert/strict";
 import { relative } from "node:path";
@@ -38,12 +40,12 @@ function ownFiles(inputs: ReadonlyMap<string, string>): string[] {
  * device, ERNDL-1261, whose machine rule, worker registry and picker hook the other bases read), the providers
  * plugin's interface, kinds and model lists (ERNDL-1260), the secrets plugin's vault interface, the sessions plugin's
  * shared names (ERNDL-1250), the backup plugin's kind (ERNDL-1269), the coding tools kind (ERNDL-1268), the instructions
- * kind, and the transcript plugin's contract (ERNDL-1267).
+ * kind, the transcript plugin's contract (ERNDL-1267), and the files plugin's contract (ERNDL-1557).
  */
 const PROMISED = [
-	"plugins/admin/contract.ts",
-	"plugins/admin/plugin.ts",
 	"plugins/backup/contract.ts",
+	"plugins/files/contract.ts",
+	"plugins/files/plugin.ts",
 	"plugins/backup/messages.ts",
 	"plugins/backup/plugin.ts",
 	"plugins/coding/plugin.ts",
@@ -109,8 +111,11 @@ const PROMISED = [
 const SHARED = [
 	...PROMISED,
 	"src/api/v1/agent-names.ts",
+	"plugins/mentions/rank.ts",
+	"plugins/things/fold.ts",
 	"src/api/v1/check-value.ts",
 	"src/api/v1/control.ts",
+	"src/api/v1/described.ts",
 	"src/api/v1/ids.ts",
 	"src/api/v1/index.ts",
 	"src/api/v1/plugin.ts",
@@ -131,6 +136,7 @@ describe("the bases", () => {
 				"plugins/chrome/contract.web.ts",
 				"plugins/coding/contract.web.ts",
 				"plugins/environments/contract.web.ts",
+				"plugins/files/contract.web.ts",
 				"plugins/layout/contract.web.ts",
 				"plugins/layout/grid-store.ts",
 				"plugins/layout/pane-drag.ts",
@@ -143,6 +149,10 @@ describe("the bases", () => {
 				"plugins/mentions/sent-value.ts",
 				"plugins/mentions/thing-subject.ts",
 				"plugins/mentions/things-web.ts",
+				"plugins/preferences/contract.ts",
+				"plugins/preferences/contract.web.ts",
+				"plugins/preferences/messages.ts",
+				"plugins/preferences/plugin.ts",
 				"plugins/providers/contract.web.ts",
 				"plugins/sessions/contract.web.ts",
 				"plugins/sessions/nearest-defaults.ts",
@@ -159,7 +169,8 @@ describe("the bases", () => {
 				"plugins/things/hosted-route.ts",
 				"plugins/things/hosted-view-scope.ts",
 				"plugins/things/lists-page.ts",
-				"plugins/things/long-press.ts",
+				"plugins/things/make-elsewhere.ts",
+				"plugins/things/make-state.ts",
 				"plugins/things/me.ts",
 				"plugins/things/move-drag.ts",
 				"plugins/things/move-drop.ts",
@@ -173,7 +184,9 @@ describe("the bases", () => {
 				"plugins/things/page-view.ts",
 				"plugins/things/path-rows.ts",
 				"plugins/things/people-page.ts",
+				"plugins/things/pi-settings.ts",
 				"plugins/things/recommended.ts",
+				"plugins/things/row-tokens.ts",
 				"plugins/things/share-order.ts",
 				"plugins/things/shown-targets.ts",
 				"plugins/things/texts.ts",
@@ -188,12 +201,14 @@ describe("the bases", () => {
 				"plugins/transcript/plugin.ts",
 				"src/api/v1/agent-names.ts",
 				"src/api/v1/check-value.ts",
+				"src/api/v1/described.ts",
 				"src/api/v1/follow-links.ts",
 				"src/api/v1/held.ts",
 				"src/api/v1/ids.ts",
 				"src/api/v1/index.ts",
 				"src/api/v1/link.ts",
 				"src/api/v1/page-history.ts",
+				"src/api/v1/pi-mark.ts",
 				"src/api/v1/plugin.ts",
 				"src/api/v1/popup.ts",
 				"src/api/v1/route.ts",
@@ -253,7 +268,12 @@ describe("the bases", () => {
 			ownFiles(inputs),
 			[
 				...SHARED,
+				"plugins/chrome/plugin.ts",
+				"plugins/chrome/language-preference.ts",
 				"plugins/environments/contract.server.ts",
+				"plugins/preferences/contract.ts",
+				"plugins/preferences/contract.server.ts",
+				"plugins/preferences/plugin.ts",
 				"plugins/providers/contract.server.ts",
 				"plugins/providers/list-offers.ts",
 				"plugins/secrets/contract.server.ts",
@@ -278,12 +298,15 @@ describe("the bases", () => {
 				"src/apply-records.ts",
 				"src/applying.ts",
 				"src/base-code.ts",
+				"src/base-code-changes.ts",
 				"src/bin.ts",
 				"src/closing-link.ts",
 				"src/current-workers.ts",
 				"src/daemons.ts",
 				"src/install.ts",
+				"src/installable.ts",
 				"src/links.ts",
+				"src/locale-choice.ts",
 				"src/local-socket.ts",
 				"src/failure-lines.ts",
 				"src/followed-value.ts",

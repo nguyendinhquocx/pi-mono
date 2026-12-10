@@ -1,13 +1,15 @@
 // The folder and file pickers (`picker.tsx`, ERNDL-1438) in a browser on a real server, through the picker probe (a
 // form's caller of the `FolderPicker` and `FilePicker` tokens): the folder picker lists only folders, a page at a time
 // (More), and reads no page past them; it picks the folder shown; the file picker lists folders and files and picks a file by
-// a tap; Up and the path line go to any folder above; without a start the picker opens at the machine's home; a start
+// a tap; the path line (crumbs) goes to any folder above; without a start the picker opens at the machine's home (the
+// server's `home`, the folder a session with none starts in); a start
 // is resolved first (a link, a trailing `/`), so the folder picked is; an answer that comes after the picker closed is
-// dropped; a person without Use on the machine there is refused in the picker. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// dropped; a person without Use on the machine there is refused in the picker; a folder that can't be listed says why,
+// Retry listing it again; a filter narrows the folders loaded. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
-import { homedir, tmpdir } from "node:os";
+import { chmod, mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
@@ -29,7 +31,8 @@ import {
 	SHOTS,
 	type Viewport,
 } from "@earendil-works/p4/v1/testing";
-import { within } from "../../../test/until.ts";
+import { Place } from "../../../test/plugins/places/contract.ts";
+import { eventually, within } from "../../../test/until.ts";
 import { ThingsStore } from "../../things/contract.server.ts";
 import { NO_PARENT } from "../../things/tables.ts";
 import { gatedFrames, gateFrames, recordFrames, releaseFrames } from "../../things/test/page-world.ts";
@@ -67,14 +70,14 @@ async function pickerWorld(viewport: Viewport, role: "owner" | "noUse" = "owner"
 	let team = ids.workspace("");
 	const page = await openPage(
 		{
-			plugins: [PROBE],
+			plugins: ["test/plugins/places", PROBE],
 			viewport,
 			as: (server, ctx) =>
 				server.host.root(async (rctx) => {
 					const store = await rctx.get(ThingsStore, {});
 					pi = (await store.workspaces.children.page({ parent: NO_PARENT }, 1, ctx)).items[0]!.workspace;
 					team = await store.makeWorkspace(
-						{ kind: ids.kind("pi.things.plain"), workspace: pi, name: "Team", input: {}, by: BY },
+						{ kind: Place.name, workspace: pi, name: "Team", input: {}, by: BY },
 						ctx,
 					);
 					const owner = (await store.machineOwner({}, ctx)).person;
@@ -133,6 +136,15 @@ function listed(w: World): Promise<readonly string[]> {
 	);
 }
 
+/**
+ * Asserts that the picker lists `names`, in order, once its rows are drawn: the folder's rows come a moment after its
+ * place shows (they render as the listing answers), so a read right away may see none yet.
+ */
+async function lists(w: World, names: readonly string[], message?: string): Promise<void> {
+	const same = (now: readonly string[]) => now.length === names.length && now.every((name, at) => name === names[at]);
+	assert.deepEqual(await eventually(() => listed(w), same), names, message);
+}
+
 /** Clicks the entry named `name` once it is drawn. */
 async function enter(w: World, name: string): Promise<void> {
 	const selector = `[data-files-entry=${JSON.stringify(name)}]`;
@@ -162,10 +174,10 @@ describe("the pickers", { skip: BROWSER_SKIP }, () => {
 			try {
 				await w.open("folder", { start: root });
 				await w.at(root);
-				assert.deepEqual(await listed(w), ["webshop"], "no file in the folder picker");
+				await lists(w, ["webshop"], "no file in the folder picker");
 				await enter(w, "webshop");
 				await w.at(join(root, "webshop"));
-				assert.deepEqual(await listed(w), ["src"]);
+				await lists(w, ["src"]);
 				await w.page.browser.screenshot(join(SHOTS, `files-folder-picker-${form}.png`));
 				const use = "[data-files-use]";
 				assert.ok(
@@ -184,6 +196,47 @@ describe("the pickers", { skip: BROWSER_SKIP }, () => {
 		});
 	}
 
+	for (const viewport of [DESKTOP, PHONE]) {
+		const form = viewport.phone ? "phone" : "desktop";
+		it(`a folder that can't be listed says why, and Retry lists it once it can be (${form})`, async () => {
+			const locked = join(root, "locked");
+			await mkdir(locked);
+			await chmod(locked, 0o000);
+			const w = await pickerWorld(viewport);
+			try {
+				await w.open("folder", { start: root });
+				await w.at(root);
+				await enter(w, "locked");
+				await w.page.browser.wait(`document.querySelector("[data-files-failed] [role=alert]") !== null`);
+				await w.page.browser.screenshot(join(SHOTS, `files-folder-picker-failed-${form}.png`));
+				await chmod(locked, 0o755);
+				await w.page.browser.click("[data-files-retry]");
+				await w.at(locked);
+				await lists(w, [], "listed once it can be read");
+				assert.deepEqual(w.page.browser.errors, []);
+			} finally {
+				await chmod(locked, 0o755);
+				await w.close();
+			}
+		});
+	}
+
+	it("the folder picker filters the folders loaded by words", async () => {
+		await mkdir(join(root, "website"));
+		const w = await pickerWorld(DESKTOP);
+		try {
+			await w.open("folder", { start: root });
+			await w.at(root);
+			await lists(w, ["webshop", "website"]);
+			await w.page.browser.type("[data-files-filter]", "websi");
+			await w.page.browser.wait(`document.querySelectorAll("[data-files-entry]").length === 1`);
+			await lists(w, ["website"]);
+			assert.deepEqual(w.page.browser.errors, []);
+		} finally {
+			await w.close();
+		}
+	});
+
 	it("the folder picker reads the folders a page at a time", async () => {
 		// One page and one more of folders: More shows the rest.
 		const many = join(root, "many");
@@ -193,10 +246,10 @@ describe("the pickers", { skip: BROWSER_SKIP }, () => {
 		try {
 			await w.open("folder", { start: many });
 			await w.at(many);
-			assert.deepEqual(await listed(w), names.slice(0, PAGE), "the first page");
+			await lists(w, names.slice(0, PAGE), "the first page");
 			await w.page.browser.click("[data-files-more]");
 			await w.page.browser.wait(`document.querySelectorAll("[data-files-entry]").length === ${PAGE + 1}`);
-			assert.deepEqual(await listed(w), names, "the folders past the first page");
+			await lists(w, names, "the folders past the first page");
 			assert.deepEqual(w.page.browser.errors, []);
 		} finally {
 			await w.close();
@@ -213,7 +266,7 @@ describe("the pickers", { skip: BROWSER_SKIP }, () => {
 		try {
 			await w.open("folder", { start: mixed });
 			await w.at(mixed);
-			assert.deepEqual(await listed(w), folders);
+			await lists(w, folders);
 			assert.ok(
 				await w.page.browser.evaluate<boolean>(`document.querySelector("[data-files-more]") === null`),
 				"no More once the folders ended",
@@ -224,25 +277,33 @@ describe("the pickers", { skip: BROWSER_SKIP }, () => {
 		}
 	});
 
-	it("the file picker lists folders and files and picks a file by a tap", async () => {
-		const w = await pickerWorld(DESKTOP);
-		try {
-			await w.open("file", { start: root });
-			await w.at(root);
-			assert.deepEqual(
-				await listed(w),
-				["webshop", "link-to-notes", "link-to-webshop", "notes.txt"],
-				"folders first, then files and links",
-			);
-			await enter(w, "webshop");
-			await w.at(join(root, "webshop"));
-			await enter(w, "package.json");
-			assert.equal(await w.picked(), join(root, "webshop", "package.json"), "the file picker picks a file by a tap");
-			assert.deepEqual(w.page.browser.errors, []);
-		} finally {
-			await w.close();
-		}
-	});
+	for (const viewport of [DESKTOP, PHONE]) {
+		const form = viewport.phone ? "phone" : "desktop";
+		it(`the file picker lists folders and files and picks a file by a tap (${form})`, async () => {
+			const w = await pickerWorld(viewport);
+			try {
+				await w.open("file", { start: root });
+				await w.at(root);
+				await lists(
+					w,
+					["webshop", "link-to-notes", "link-to-webshop", "notes.txt"],
+					"folders first, then files and links",
+				);
+				await w.page.browser.screenshot(join(SHOTS, `files-file-picker-${form}.png`));
+				await enter(w, "webshop");
+				await w.at(join(root, "webshop"));
+				await enter(w, "package.json");
+				assert.equal(
+					await w.picked(),
+					join(root, "webshop", "package.json"),
+					"the file picker picks a file by a tap",
+				);
+				assert.deepEqual(w.page.browser.errors, []);
+			} finally {
+				await w.close();
+			}
+		});
+	}
 
 	it("a start is resolved first, so the folder picked is", async () => {
 		const w = await pickerWorld(DESKTOP);
@@ -290,16 +351,16 @@ describe("the pickers", { skip: BROWSER_SKIP }, () => {
 		}
 	});
 
-	it("Up and the path line go to the folders above", async () => {
+	it("the path line goes to the folders above", async () => {
 		const w = await pickerWorld(DESKTOP);
 		try {
 			await w.open("folder", { start: join(root, "webshop", "src") });
 			await w.at(join(root, "webshop", "src"));
-			await w.page.browser.click("[data-files-up]");
+			await w.page.browser.click(`[data-files-crumb=${JSON.stringify(join(root, "webshop"))}]`);
 			await w.at(join(root, "webshop"));
 			await w.page.browser.click(`[data-files-crumb=${JSON.stringify(root)}]`);
 			await w.at(root);
-			assert.deepEqual(await listed(w), ["webshop"]);
+			await lists(w, ["webshop"]);
 			assert.deepEqual(w.page.browser.errors, []);
 		} finally {
 			await w.close();
@@ -310,7 +371,7 @@ describe("the pickers", { skip: BROWSER_SKIP }, () => {
 		const w = await pickerWorld(DESKTOP);
 		try {
 			await w.open("folder");
-			await w.at(await realpath(homedir()));
+			await w.at(await realpath(w.page.server.home));
 			assert.deepEqual(w.page.browser.errors, []);
 		} finally {
 			await w.close();

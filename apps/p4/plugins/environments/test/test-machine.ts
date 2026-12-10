@@ -1,8 +1,8 @@
 // The environments tests' second machine kind: `test.box`, implementing `pi.environments.machine` from
 // a plugin of its own, made by people, with an Edit tick of its own (giving its `label`, no member of the interface),
-// as an SSH host would; its server facet (`BOXES`), a worker facet contributing a stand-in environment for it to
-// `MachineEnvs` (`BOX_ENVS`), what the machine part hands on unchanged, and a server facet with a counted, steered
-// stand-in connector (`connectedBoxes`, `BoxConnects`), as a machine kind with connections has, for the keeper's tests.
+// as an SSH host would; its server facet (`BOXES`), a worker facet contributing a stand-in environment and programs for
+// it to `MachineEnvs` (`BOX_ENVS`; `boxEnvs` records the programs' starts), what the machine part hands on unchanged,
+// and a server facet with a counted, steered stand-in connector (`connectedBoxes`, `BoxConnects`), as a machine kind with connections has, for the keeper's tests.
 
 import {
 	constant,
@@ -27,6 +27,7 @@ import {
 	machineStatus,
 	thingServer,
 } from "@earendil-works/p4/v1/server";
+import { ids } from "@earendil-works/p4/v1/testing";
 import { type ExecutionEnv, MachineEnvs } from "@earendil-works/p4/v1/worker";
 
 const testNames = plugin("test");
@@ -56,20 +57,38 @@ export const BOXES: PluginFacet<P4Principal> = {
 /** What a box's environment is in these tests: a stand-in naming where it was asked for. */
 export type BoxEnv = { readonly box: string; readonly cwd: string };
 
-/** The box plugin's worker facet: the box kind's environment, a stand-in naming the thing and the folder. */
-export const BOX_ENVS: PluginFacet<P4Principal> = {
-	name: "test-boxes",
-	facet: defineFacet((_host, self) => {
-		self.contribute(MachineEnvs, [
-			{
-				kind: TestBox.name,
-				// A stand-in: the machine part only hands it on, so no member of `ExecutionEnv` is ever called.
-				env: async (thing, _workspace, { folder }) =>
-					({ box: thing, cwd: folder }) as BoxEnv as unknown as ExecutionEnv,
-			},
-		]);
-	}),
-};
+/** A box's program: a stand-in that ran and ended at once. */
+const BOX_PROCESS = { write: () => {}, closeStdin: () => {}, close: () => {}, exited: Promise.resolve(0) };
+
+/**
+ * The box plugin's worker facet: the box kind's environment, a stand-in naming the thing and the folder, and its
+ * programs, each start recorded in `starts` (where it was asked to run).
+ */
+export function boxEnvs(starts: BoxEnv[] = []): PluginFacet<P4Principal> {
+	return {
+		name: "test-boxes",
+		facet: defineFacet((_host, self) => {
+			self.contribute(MachineEnvs, [
+				{
+					kind: TestBox.name,
+					// A stand-in: the machine part only hands it on, so no member of `ExecutionEnv` is ever called.
+					env: async (thing, _workspace, { folder }) =>
+						({ box: thing, cwd: folder }) as BoxEnv as unknown as ExecutionEnv,
+					process: async (thing, _workspace, { folder }) => {
+						starts.push({ box: thing, cwd: folder });
+						return BOX_PROCESS;
+					},
+				},
+			]);
+		}),
+	};
+}
+
+/** The box plugin's worker facet, its starts not looked at. */
+export const BOX_ENVS = boxEnvs();
+
+/** Every box's home folder (`MachineHost.home`). */
+export const BOX_HOME = ids.folder("/home/box");
 
 /** One connection a box's connector made: its machine, its host, and how often the keeper closed it. */
 export type BoxConnection = { readonly machine: string; readonly host: MachineHost; closes: number };
@@ -125,7 +144,12 @@ export class BoxConnects {
 		await this.#gate?.promise;
 		if (failing) throw new Error("test: the box can't be reached");
 		// A stand-in: the keeper hands the host on, no member of `ExecutionEnv` is called.
-		const host: MachineHost = { env: { box: machine } as unknown as ExecutionEnv, hidden: [], platform: "posix" };
+		const host: MachineHost = {
+			env: { box: machine } as unknown as ExecutionEnv,
+			home: BOX_HOME,
+			hidden: [],
+			platform: "posix",
+		};
 		const connection: BoxConnection = { machine, host, closes: 0 };
 		this.made.push(connection);
 		return {

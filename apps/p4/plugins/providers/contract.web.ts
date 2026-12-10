@@ -1,16 +1,19 @@
 // The providers plugin's page contract (target §14, §18; `/v1/web` re-exports it): the model picker's token (its
-// component is the web facet's, `model-picker.tsx`, so a live apply changes it on every open page), the hooks that feed
-// it, and whether a model can answer (`modelOffer`, which the picker draws by) with what a host says above its field
-// when none can (`useModelNotice`). `useSessionModels(session)` and `useNewSessionModels(workspace)` hold the session's
-// or workspace's provider list and each listed provider's `ModelProviderModels` through the page's held objects (one
-// hold per provider for the page, shared across sessions and components), and answer the rows in the list's order,
+// component is the web facet's, `model-picker.tsx`, so a live apply changes it on every open page), the sign-in form's
+// (`sign-in-form.tsx`: another plugin's sign-in shows it, an MCP server's), the hooks that feed the picker, and whether
+// a model can answer (`modelOffer`, which the picker draws by) with what a host says above its field when none can
+// (`useModelNotice`). `useSessionModels(session)` and `useNewSessionModels(workspace)` hold the session's or
+// workspace's provider list and each listed provider's `ModelProviderModels` through the page's held objects (one hold
+// per provider for the page, shared across sessions and components), and answer the rows in the list's order,
 // `undefined` while loading or denied.
 
-import type { Context, ModelChoice, Reference, Watchable } from "@earendil-works/p4/v1";
+import type { Context, ModelChoice, Reference, ThingId, Watchable } from "@earendil-works/p4/v1";
 import { BACKGROUND_CONTEXT, type SessionId, type WorkspaceId, withCancel } from "@earendil-works/p4/v1";
 import { plugin, useHeld, useHeldAll, useMessages, useWatch } from "@earendil-works/p4/v1/web";
-import { useEffect, useMemo, useRef, useState } from "react";
+import { type Ref as ReactRef, useEffect, useMemo, useRef, useState } from "react";
 import {
+	type AttemptId,
+	type FlowName,
 	type ModelInfo,
 	ModelProviderModels,
 	NewSessionModels,
@@ -25,9 +28,10 @@ const providersWeb = plugin("pi.providers");
 
 /**
  * The model picker's look: `"field"`, Elanor's field triggers in a group, for a form; `"ghost"`, compact ghost triggers
- * as the toolbar's own parts (no group: the toolbar, a flex row such as the composer's footer, lays them out).
+ * as the toolbar's own parts (no group: the toolbar, a flex row such as the composer's footer, lays them out); `"rows"`,
+ * settings rows ("Model" and "Thinking", each a row of a `RowList` whose press opens its list).
  */
-export type ModelPickerVariant = "field" | "ghost";
+export type ModelPickerVariant = "field" | "ghost" | "rows";
 
 /**
  * What the picker takes: the model providers' rows (`undefined` while loading), the choice, how to change it, where the
@@ -38,6 +42,8 @@ export type ModelPickerProps = {
 	readonly value: ModelChoice | null;
 	/** Without it the choice is plain text. */
 	readonly onChange?: (choice: ModelChoice) => void;
+	/** With it the model's list offers "No model" first (the choice `null`, checked while chosen), its pick here. */
+	readonly onNone?: () => void;
 	/**
 	 * Where the focus goes when a list closes (a pick, Escape, its trigger) instead of the trigger, the new value
 	 * announced from the trigger (a composer's text; give it only off a touch screen, where focusing a text raises the
@@ -45,11 +51,26 @@ export type ModelPickerProps = {
 	 */
 	readonly returnFocus?: () => void;
 	/**
-	 * `"field"` (the default) in a form, `"ghost"` in a toolbar (the composer's footer). A ghost picker draws nothing
-	 * when no model is offered and nothing is chosen, and a choice no longer offered plainly: its host says why above
-	 * its field (`useModelNotice`).
+	 * `"field"` (the default) in a form, `"ghost"` in a toolbar (the composer's footer), `"rows"` in a settings list
+	 * (the picker is its rows: the caller places it in a `RowList`). With no model offered and nothing chosen, a
+	 * picker that can change the choice still opens, its list saying there are none, and a read-only ghost picker draws
+	 * nothing; a ghost picker shows a choice no longer offered plainly: its host says why above its field
+	 * (`useModelNotice`).
 	 */
 	readonly variant?: ModelPickerVariant;
+	/**
+	 * Where a list with no models offers "Add a model provider" (the add sheet there, narrowed to model providers);
+	 * without it that list only says there are none.
+	 */
+	readonly addProvidersAt?: WorkspaceId;
+	/** Receives the picker's handle while it can change the choice (to open its list from elsewhere). */
+	readonly ref?: ReactRef<ModelPickerHandle> | undefined;
+};
+
+/** What a placing view can do with a picker that can change the choice. */
+export type ModelPickerHandle = {
+	/** Opens the model's list, as a press of its trigger does (its popover). */
+	readonly open: () => void;
 };
 
 /**
@@ -58,6 +79,34 @@ export type ModelPickerProps = {
  * and never makes a field's one control; in a toolbar (`"ghost"`), the toolbar's own parts (see `variant`).
  */
 export const ModelPicker = providersWeb.component<ModelPickerProps>("model-picker");
+
+/**
+ * What the sign-in form takes: the flow, the name its address step opens (a provider's, a server's), where a finished
+ * attempt goes (and, with `onUndone`, that the attempt shown is no longer a finished one: another method picked, or one
+ * started again), and for a sign-in for a thing (an MCP server's) the thing and how its attempt starts: through the
+ * thing, whose tick decides (a page starts only a sign-in for no thing itself).
+ */
+export type SignInFormProps = {
+	readonly flow: FlowName;
+	readonly name: string;
+	readonly onDone: (attempt: AttemptId) => void;
+	readonly onUndone?: () => void;
+	readonly forThing?: SignInForThing;
+};
+
+/** A sign-in for a thing: the thing, and its attempt's start by `method` through it. */
+export type SignInForThing = {
+	readonly thing: ThingId;
+	readonly start: (method: string, context: Context) => Promise<AttemptId>;
+};
+
+/**
+ * The sign-in form (`sign-in-form.tsx`): one flow's sign-in on the person's own page, as rows (the method, the address
+ * to open, a question, progress). It starts the person's attempt, or resumes their running one of the flow and thing;
+ * leaving it while the attempt runs cancels it. It hands the finished attempt's id to `onDone`, for a make or a sign-in
+ * again (the credential stays on the server).
+ */
+export const SignInForm = providersWeb.component<SignInFormProps>("sign-in-form");
 
 /** The model a choice names among the rows, with its provider's name. */
 export type OfferedModel = { readonly providerName: string; readonly model: ModelInfo };

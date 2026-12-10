@@ -1,22 +1,36 @@
-// The `Transcript` component (target §18): a session's conversation as rows, newest at the bottom, in the virtual
-// list. It holds the conversation's feed through `useHeld` (the composer shares the same reference), takes the page's
-// model of it (the transcript Durable gives, the live slices), and builds the committed rows only when the items change
-// (a commit, a page), the live tail only when its rows come or go. It reports the newest answer shown (`onShown`) and
-// writes no read mark. Without Read it says so; while the feed loads, a skeleton.
+// The `Transcript` component (target §18): a session's conversation as rows, newest at the bottom, in the virtual list.
+// It holds the conversation's feed through `useHeld` (the composer shares the same reference), takes the page's model
+// of it (the transcript Durable gives, the live slices), and builds the committed rows only when the items change (a
+// commit, a page), the live tail only when its rows come or go; while the agent works, the last committed row but an
+// open run's steps, a run's line, goes on as the run's (`goingRow`). It reports the newest answer shown (`onShown`) and
+// writes no read mark; it tells the cards with `arrived` of their calls that end while it is shown (`arrivals.ts`).
+// Without Read it says so; while the feed loads, a skeleton.
 
 import { Message, Prose, SkeletonText, Text } from "@earendil-works/elanor-react";
-import { AgentConversation, type ConversationKey, type SessionId, withTicks } from "@earendil-works/p4/v1";
+import {
+	AgentConversation,
+	type ConversationKey,
+	type SessionId,
+	type TableItem,
+	withTicks,
+} from "@earendil-works/p4/v1";
 import {
 	type AssistantMessage,
 	useHeld,
 	useLive,
+	useMe,
 	useMessages,
 	usePageState,
 	useRefState,
+	useRegistry,
+	// Through `/v1/web`: the frame provides the base bundle's context, which this plugin's own copy of the contract
+	// would not see.
+	useSessionSide,
 } from "@earendil-works/p4/v1/web";
-import { Fragment, useCallback, useEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { Fragment, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useSyncExternalStore } from "react";
+import { Arrivals } from "./arrivals.ts";
 import { answerOf, contentOf, imagesOf, saidOf, textOf } from "./content.ts";
-import type { Quote, TranscriptProps } from "./contract.web.ts";
+import { type Quote, type ToolCardEntry, ToolCards, type TranscriptProps } from "./contract.web.ts";
 import type { ConversationModel, ConversationModels, FeedRef } from "./conversation-model.ts";
 import type { Estimable, RowEstimator } from "./list/estimate.ts";
 import type { KeptHeights } from "./list/heights.ts";
@@ -27,7 +41,18 @@ import { messages } from "./messages.ts";
 import { transcriptPlugin } from "./plugin.ts";
 import { RowCache } from "./row-cache.ts";
 import { RowView } from "./rows/row-view.tsx";
-import { type AnyRow, CallCache, committedRows, type Row, type TailRow, tailRows } from "./rows.ts";
+import {
+	type AnyRow,
+	CallCache,
+	type CallRef,
+	committedRows,
+	goingRow,
+	lastIndex,
+	type Row,
+	streamingParts,
+	type TailRow,
+	tailRows,
+} from "./rows.ts";
 import { SendersContext, useSenders } from "./senders.ts";
 import { ShownTracker } from "./shown.ts";
 import styles from "./transcript.module.css";
@@ -119,14 +144,18 @@ function Loading() {
 	);
 }
 
-/** No activity opened. */
+/** No run opened. */
 const NO_OPEN: ReadonlySet<string> = new Set();
+
+/** No standalone tools. */
+const NO_TOOLS: ReadonlySet<string> = new Set();
 
 const OPEN = transcriptPlugin.id("open");
 
 /**
- * The page-state key of the activities opened in `session`'s `conversation`: page state is shared by every plugin, so
- * the key starts with the plugin's name; a session's id (a UUID) and a conversation's key (decimal) hold no `:`.
+ * The page-state key of the runs opened in `session`'s `conversation` (their first steps' ids, `stepId`): page state is
+ * shared by every plugin, so the key starts with the plugin's name; a session's id (a UUID) and a conversation's key
+ * (decimal) hold no `:`.
  */
 function openKey(session: SessionId, conversation: ConversationKey): string {
 	return `${OPEN}:${session}:${conversation}`;
@@ -140,19 +169,38 @@ function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts
 	const [open, setOpen] = usePageState(openKey(session, conversation), NO_OPEN);
 	const caches = useRef<{ rows: RowCache<Row>; calls: CallCache } | undefined>(undefined);
 	caches.current ??= { rows: new RowCache(), calls: new CallCache() };
+	const cards = useRegistry(ToolCards);
+	const standalone = useMemo(() => standaloneTools(cards), [cards]);
 	const committed = useMemo(
-		() => committedRows(items, open, caches.current!.rows, caches.current!.calls),
-		[items, open],
+		() => committedRows(items, open, caches.current!.rows, caches.current!.calls, standalone),
+		[items, open, standalone],
 	);
 	const keys = useMemo(() => new Set(committed.map((row) => row.key)), [committed]);
-	const tail = useTail(model.live, keys);
-	const rows = useMemo<readonly AnyRow[]>(
-		() => (tail.length === 0 ? committed : [...committed, ...tail]),
-		[committed, tail],
-	);
+	// The last row but an open run's steps: the edge row at least.
+	const at = useMemo(() => lastIndex(committed), [committed]);
+	const last = committed[at]!;
+	const tail = useTail(model.live, keys, last, standalone);
+	useArrivals(model, session, committed, cards);
 	const busy = useSyncExternalStore(
 		(listener) => model.live.subscribe("busy", listener),
 		() => model.live.get("busy"),
+	);
+	// Whether the streaming answer has words: a boolean, so a token renders nothing here.
+	const answering = useSyncExternalStore(
+		(listener) => model.live.subscribe("answer", listener),
+		() => {
+			const answer = model.live.get("answer");
+			return answer !== undefined && streamingParts(answer).text;
+		},
+	);
+	// That row as the run's line while the agent works: a new object only when one of them changes.
+	const current = useMemo(() => goingRow(last, busy, answering), [last, busy, answering]);
+	const rows = useMemo<readonly AnyRow[]>(
+		() =>
+			tail.length === 0 && current === last
+				? committed
+				: [...committed.slice(0, at), current, ...committed.slice(at + 1), ...tail],
+		[committed, at, last, current, tail],
 	);
 	const onShown = useRef(props.onShown);
 	onShown.current = props.onShown;
@@ -162,19 +210,24 @@ function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts
 	onQuote.current = props.onQuote;
 	const quoting = props.onQuote !== undefined;
 	const quote = useMemo(() => (quoting ? (q: Quote) => onQuote.current?.(q) : undefined), [quoting]);
+	// The host's model pick, read when pressed, as the quote.
+	const onPickModel = useRef(props.onPickModel);
+	onPickModel.current = props.onPickModel;
+	const picking = props.onPickModel !== undefined;
+	const pickModel = useMemo(() => (picking ? () => onPickModel.current?.() : undefined), [picking]);
 	useEffect(() => () => shown.close(), [shown]);
 	const toggle = useCallback(
-		(key: string, opened: boolean) => {
+		(run: string, opened: boolean) => {
 			const next = new Set(open);
-			if (opened) next.add(key);
-			else next.delete(key);
+			if (opened) next.add(run);
+			else next.delete(run);
 			setOpen(next);
 		},
 		[open, setOpen],
 	);
 	const shared = useMemo<TranscriptShared>(
-		() => ({ model, session, conversation, toggle, shown, quote }),
-		[model, session, conversation, toggle, shown, quote],
+		() => ({ model, session, conversation, toggle, shown, quote, pickModel }),
+		[model, session, conversation, toggle, shown, quote, pickModel],
 	);
 	const senders = useSenders(session);
 	const heights = useMemo(
@@ -193,12 +246,10 @@ function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts
 		<TranscriptContext value={shared}>
 			<SendersContext value={senders}>
 				<ChipsProvider>
-					<div
-						className={styles.transcript}
-						role="log"
-						aria-label={t("sessionView")}
-						data-transcript={conversation}
-					>
+					{/* A named region (a labelled `section`), never a live region (`role="log"`): Elanor's Ticker and
+					    Marker announce a run's line and a marker themselves, and inside a live region they would be read
+					    twice. */}
+					<section className={styles.transcript} aria-label={t("sessionView")} data-transcript={conversation}>
 						<VirtualList
 							rows={rows}
 							heights={heights}
@@ -207,32 +258,103 @@ function Conversation(props: TranscriptProps & { readonly parts: TranscriptParts
 							renderRow={renderRow}
 							holding={busy}
 							onEarlier={onEarlier}
-							jumpLabel={t("jump")}
+							toEndLabel={t("toEnd")}
 							scrollerRef={(element) => {
 								shown.root(element);
 								if (element !== null) estimator.resize(element.clientWidth);
 							}}
 						/>
-					</div>
+					</section>
 				</ChipsProvider>
 			</SendersContext>
 		</TranscriptContext>
 	);
 }
 
+/** The names of the tools whose cards are `standalone`. */
+function standaloneTools(cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined): ReadonlySet<string> {
+	const names = [...(cards?.values() ?? [])].filter((item) => item.value.card.standalone === true);
+	return names.length === 0 ? NO_TOOLS : new Set(names.map((item) => item.value.tool));
+}
+
+/**
+ * Tells each card with `arrived` of its calls that end while this transcript is shown (`Arrivals`), with the reader and
+ * the session area around it, both read when a call ends.
+ */
+function useArrivals(
+	model: ConversationModel,
+	session: SessionId,
+	committed: readonly Row[],
+	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
+): void {
+	const me = useMe();
+	const side = useSessionSide();
+	const latest = useRef({ me, side, cards });
+	latest.current = { me, side, cards };
+	const arrivals = useMemo(
+		() =>
+			new Arrivals(
+				session,
+				(tool) => latest.current.cards?.get(tool)?.value.card.arrived !== undefined,
+				(call) => {
+					const { me: reader, side: around, cards: now } = latest.current;
+					now?.get(call.name)?.value.card.arrived?.(call, {
+						reader: reader?.kind === "person" ? reader.person : undefined,
+						side: around,
+					});
+				},
+			),
+		[session],
+	);
+	useLayoutEffect(() => arrivals.refs(callsOf(committed)), [arrivals, committed]);
+	useEffect(() => {
+		const { live } = model;
+		// What is there when the transcript comes was never seen running.
+		arrivals.items(model.items());
+		arrivals.live(live.get("slots"), live.get("nested"));
+		const onLive = () => arrivals.live(live.get("slots"), live.get("nested"));
+		const stops = [
+			model.subscribe(() => arrivals.items(model.items())),
+			live.subscribe("slots", onLive),
+			live.subscribe("nested", onLive),
+		];
+		return () => {
+			for (const stop of stops) stop();
+		};
+	}, [model, arrivals]);
+}
+
+/** The committed rows' calls, by call id. */
+function callsOf(rows: readonly Row[]): ReadonlyMap<string, CallRef> {
+	const calls = new Map<string, CallRef>();
+	for (const row of rows) {
+		if (row.kind === "activity") {
+			for (const step of row.steps) if (step.kind === "call") calls.set(step.call.toolCall, step.call);
+		} else if (row.kind === "call" || row.kind === "nested") calls.set(row.call.toolCall, row.call);
+	}
+	return calls;
+}
+
 /** The live tail's rows, a new array only when its rows come or go (not per token). */
-function useTail(live: LiveStore, committed: ReadonlySet<string>): readonly TailRow[] {
+function useTail(
+	live: LiveStore,
+	committed: ReadonlySet<string>,
+	last: Row,
+	standalone: ReadonlySet<string>,
+): readonly TailRow[] {
 	const previous = useRef<readonly TailRow[]>([]);
 	const subscribe = useCallback(
 		(listener: () => void) => {
-			const stops = (["answer", "queued", "compactions", "failure", "busy"] as const).map((key) =>
+			const keys = ["answer", "queued", "compactions", "failure", "busy"] as const;
+			// A running script's calls come and go with its nested slots: followed only where a tool is standalone.
+			const stops = (standalone.size === 0 ? keys : [...keys, "nested" as const]).map((key) =>
 				live.subscribe(key, listener),
 			);
 			return () => {
 				for (const stop of stops) stop();
 			};
 		},
-		[live],
+		[live, standalone],
 	);
 	return useSyncExternalStore(subscribe, () => {
 		const rows = tailRows(
@@ -242,8 +364,11 @@ function useTail(live: LiveStore, committed: ReadonlySet<string>): readonly Tail
 				failure: live.get("failure"),
 				compactions: live.get("compactions"),
 				queued: live.get("queued"),
+				nested: live.get("nested"),
 			},
 			committed,
+			last,
+			standalone,
 			previous.current,
 		);
 		previous.current = rows;
@@ -265,8 +390,8 @@ function estimable(row: AnyRow, model: ConversationModel): Estimable {
 		case "answer":
 			return { kind: row.kind, chars: answerOf(row.entry.model![0] as AssistantMessage).text.length, images: [] };
 		case "streaming": {
-			// Its text so far, as an answer's: the estimator learns from each frame's height, which grows with the text (the
-			// thinking is folded under "Thought").
+			// Its text so far, as an answer's: the estimator learns from each frame's height, which grows with the text
+			// (its thinking is its run's line).
 			const partial = model.live.get("answer");
 			const chars = partial === undefined ? 0 : answerOf(partial as unknown as AssistantMessage).text.length;
 			return { kind: row.kind, chars, images: [] };

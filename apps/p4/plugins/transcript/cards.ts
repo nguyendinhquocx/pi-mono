@@ -2,8 +2,9 @@
 // (`pending`, `running`, `sleeping` and `waiting` as `parked`, `done`) with its running output and `details()`, then
 // from its result entry (its text, `details`, images, diagnostics; code mode's nested calls from its `details.calls`);
 // how it ended from the result's last diagnostic (`interrupted`: a restart cut it, counted as an error; `aborted` and
-// `abandoned`: cancelled). And the activity row's words: each tool's card's summary for its calls, in the order the
-// tools were first called, the generic words for a tool without a card.
+// `abandoned`: cancelled). And a call's words (`callLabel`: the card's `running` words while it runs, else its
+// `describe` words), which a card row and a run's line show alike; and a run's summary: each tool's card's summary for
+// its calls, in the order the tools were first called, the generic words for a tool without a card.
 
 import type { ImageReference, JsonObject, JsonValue, MessageData, SessionId, TableItem } from "@earendil-works/p4/v1";
 import type { EntryRecord } from "@earendil-works/p4/v1/web";
@@ -13,6 +14,7 @@ import type {
 	Label,
 	NestedCall,
 	ToolCall,
+	ToolCard,
 	ToolCardEntry,
 	ToolDiagnostic,
 } from "./contract.web.ts";
@@ -42,6 +44,15 @@ export const CODEMODE_TOOL = "codemode";
 /** A card's line for `call`: its label's verb and object (`text` writes the verb), else the generic words. */
 export function cardWords(label: Label | undefined, call: CardCall, text: (message: MessageData) => string): string {
 	return label === undefined ? genericWords(call) : [text(label.verb), label.object].filter(Boolean).join(" ");
+}
+
+/**
+ * A call's label (its card's): the `running` words while it runs or waits to (else the `describe` words), the
+ * `describe` words after; none without a card, or a card without words (the generic words then).
+ */
+export function callLabel(card: ToolCard | undefined, call: CardCall): Label | undefined {
+	const running = call.status === "running" || call.status === "pending";
+	return (running ? card?.running?.(call) : undefined) ?? card?.describe?.(call).label;
 }
 
 /** A short string argument the generic card names a call by: at most this long. */
@@ -76,7 +87,13 @@ export function callStatus(call: CallRef, slot: LiveSlot | undefined, busy: bool
 
 /** The call as its card's `describe`, `running` and `failure` get it. */
 export function cardCallOf(call: CallRef, status: CallStatus, session: SessionId): CardCall {
-	return { name: call.name, args: { kind: "object", value: call.args }, status, session };
+	return {
+		name: call.name,
+		args: { kind: "object", value: call.args },
+		status,
+		session,
+		...(call.turn === undefined ? {} : { turn: call.turn }),
+	};
 }
 
 /** The call as its card's `Result` and `Detail` get it: live fields from `slot`, settled ones from its result. */
@@ -98,7 +115,7 @@ export function toolCallOf(
 			...(slot?.details === undefined ? {} : { details: slot.details }),
 			images: [],
 			diagnostics: slot?.diagnostics ?? [],
-			...(nested === undefined ? {} : { calls: nested.map((each) => liveNested(each, session)) }),
+			...(nested === undefined ? {} : { calls: nested.map((each) => liveNested(each, card)) }),
 		};
 	}
 	const message = result.model?.[0] as unknown as ResultMessage;
@@ -116,11 +133,11 @@ export function toolCallOf(
 		...(message.details === undefined ? {} : { details: message.details }),
 		images: message.content.filter((part): part is ImageReference => part.type === "image"),
 		diagnostics,
-		...(listed === undefined ? {} : { calls: listed.map((each) => settledNested(each, call.toolCall, session)) }),
+		...(listed === undefined ? {} : { calls: listed.map((each) => settledNested(each, call.toolCall, card)) }),
 	};
 }
 
-/** The activity row's words for `calls`: each tool's summary (`cards`', else the generic words), joined. */
+/** A run's summary of `calls`: each tool's summary (`cards`', else the generic words), joined. */
 export function activityWords(
 	calls: readonly CallRef[],
 	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
@@ -164,8 +181,8 @@ function diagnosticsOf(result: EntryRecord): readonly ToolDiagnostic[] {
 	return (result.data as { diagnostics?: readonly ToolDiagnostic[] } | undefined)?.diagnostics ?? [];
 }
 
-/** A running script's nested call from its slot. */
-function liveNested(slot: LiveNestedSlot, session: SessionId): NestedCall {
+/** A running script's nested call from its slot, in the script's turn (`script`'s session and turn). */
+export function liveNested(slot: LiveNestedSlot, script: Pick<CardCall, "session" | "turn">): NestedCall {
 	const status: CallStatus =
 		slot.summary !== undefined
 			? slot.summary.isError
@@ -178,22 +195,25 @@ function liveNested(slot: LiveNestedSlot, session: SessionId): NestedCall {
 		name: slot.name,
 		args: { kind: "object", value: slot.arguments as JsonObject },
 		status,
-		session,
+		session: script.session,
+		...(script.turn === undefined ? {} : { turn: script.turn }),
 		toolCall: slot.callId,
 		depth: slot.callId.split("/").length - 1,
 		...(slot.output === undefined ? {} : { output: slot.output }),
+		...(slot.details === undefined ? {} : { details: slot.details }),
 		...(slot.summary?.error === undefined ? {} : { error: slot.summary.error }),
 		...(slot.summary?.durationMs === undefined ? {} : { durationMs: slot.summary.durationMs }),
 	};
 }
 
-/** A settled script's nested call from its result's list (its arguments cut). */
-function settledNested(listed: ListedCall, parent: string, session: SessionId): NestedCall {
+/** A settled script's nested call from its result's list (its arguments cut), in the script's turn. */
+function settledNested(listed: ListedCall, parent: string, script: Pick<CardCall, "session" | "turn">): NestedCall {
 	return {
 		name: listed.name,
 		args: { kind: "cut", text: listed.args },
 		status: listed.status === "ok" ? "done" : listed.status,
-		session,
+		session: script.session,
+		...(script.turn === undefined ? {} : { turn: script.turn }),
 		toolCall: `${parent}/c${listed.id}`,
 		depth: 1,
 		...(listed.error === undefined ? {} : { error: listed.error }),

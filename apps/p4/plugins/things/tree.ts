@@ -68,8 +68,6 @@ import { Pi, type WorkspaceKindInfo } from "./workspace.ts";
 export type TreeKinds = {
 	/** Kind `kind` as registered; `invalid` for one no plugin registers. */
 	kind(kind: KindName): TableItem<KindInfo>;
-	/** Kind `kind` as registered, or `undefined` (a checked write's body, which refuses nothing). */
-	find(kind: KindName): TableItem<KindInfo> | undefined;
 	/** The data of workspace kind `kind` (`undefined`: no plugin registers it now). */
 	workspaceKind(kind: KindName): WorkspaceKindInfo | undefined;
 };
@@ -117,6 +115,9 @@ type LineFound =
 const MISSING: LineFound = { kind: "missing" };
 const CUT: LineFound = { kind: "cut" };
 
+/** The root's stored name: what agents and logs read; the page names the root by its kind's title instead. */
+const ROOT_NAME = "Root";
+
 /** The tree's writes of one store object. */
 export class TreeWrites {
 	readonly #t: Tables;
@@ -138,8 +139,9 @@ export class TreeWrites {
 	}
 
 	/**
-	 * Pi, the root workspace, unless it exists: its line (workspace kind `pi.things.pi`), by the plugin. Answers Pi's id
-	 * (a query in the same write would not see the new line).
+	 * Pi, the root workspace, unless it exists: its line (workspace kind `pi.things.pi`, named "Root": agents and logs read
+	 * that name, people read "Global", names.md "The root on the page"), by the plugin. Answers Pi's id (a query in the
+	 * same write would not see the new line).
 	 */
 	async ensurePi(tx: Tx): Promise<WorkspaceId> {
 		const root = await this.root(tx);
@@ -148,7 +150,7 @@ export class TreeWrites {
 		// Pi's id is made here, once per store.
 		const workspace = crypto.randomUUID() as WorkspaceId;
 		const shows = { showsThings: true, private: false };
-		this.#putWorkspace(tx, { workspace, kind: Pi.name, name: "Pi", by, view: NO_VIEW }, undefined, shows);
+		this.#putWorkspace(tx, { workspace, kind: Pi.name, name: ROOT_NAME, by, view: NO_VIEW }, undefined, shows);
 		return workspace;
 	}
 
@@ -201,7 +203,7 @@ export class TreeWrites {
 		if (line.parent === NO_PARENT) return invalid("args", "things: Pi is never removed");
 		tx.delete(this.#t.workspaces, { workspace });
 		changes.cut.push({ workspace, kind: line.kind });
-		// An archived one leaves its parent's archived children.
+		// An archived one leaves the archive lists at and above its parent.
 		if (line.archivedAt !== NOT_ARCHIVED) changes.archivedUnder.add(line.parent);
 		return null;
 	}
@@ -695,25 +697,15 @@ export function livesHereRefusal(c: Reads, workspace: WorkspaceId, thing: ThingI
 
 /**
  * Throws why `item`'s switch may not be set in `workspace` (`TreeWrites.setSwitch`'s check, target §8): a live
- * workspace; a thing coming down to it from above (available in the workspace above, whatever its switch here: one
- * message for a thing living here, gone, or of another place, `fromAboveOnly`); hidden, not one of an `override`
- * kind (hiding it would bring back the one above: Override here instead). Showing one, or removing the switch, is
- * fine for any.
+ * workspace and a thing coming down to it from above (available in the workspace above, whatever its switch here: one
+ * message for a thing living here, gone, or of another place, `fromAboveOnly`). Any kind may be hidden or shown (one
+ * of an `override` kind hidden hides its kind from above there: `accessHere`).
  */
-export function switchRefusal(
-	asks: Asks,
-	kinds: TreeKinds,
-	{ workspace, item, shown }: { workspace: WorkspaceId; item: Item; shown?: boolean },
-): void {
+export function switchRefusal(asks: Asks, { workspace, item }: { workspace: WorkspaceId; item: Item }): void {
 	const line = mustBeLive(asks.reads, workspace);
-	const given = line.parent === NO_PARENT ? undefined : asks.available(line.parent, item.thing);
-	if (given === undefined)
+	if (line.parent === NO_PARENT || asks.available(line.parent, item.thing) === undefined)
 		throw invalid("args", `things: ${item.thing} does not come down to ${workspace} from above`, {
 			message: messages.message("fromAboveOnly"),
-		});
-	if (shown === false && kinds.find(given.kind)?.value.override === true)
-		throw invalid("args", `things: ${given.kind} overrides: it is never hidden`, {
-			message: messages.message("overrideNotHidden"),
 		});
 }
 

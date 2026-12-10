@@ -1,17 +1,31 @@
 // The things plugin's extension for the agents (`agent-tools.ts`). The override marks from a things list's order (the
 // nearest not hidden in effect over the one before it, a hidden row never in effect, none in a place with none shown);
-// `workspaces`' order by path, a parent before its children though their ids sort otherwise; the `where` line (a plain
-// parent, a project's word, right below Pi), silent on a cold worker until the session's path has come. Through a real
-// session's worker on a faux model: `things` lists what is in the session and comes down to it with what the agents may
-// do and where each lives, named; `kind` takes a row's kind or an interface's (every machine) and refuses a name of
-// none with its fix; a place without a role is refused alike whether it exists or not, and so is one whose path denies
-// after the list; a move between the list and the path fails the call with "try again", never a home without its name;
-// on a cold worker each call takes each list once (the session's path shared with `where`) and follows nothing after
-// it. `workspaces` lists the session, filters by a workspace kind and refuses another kind with its fix, and without a
-// `kind` reads only the places; the `where` section follows a move of the session and a rename of its parent.
+// each row's `toolsIn`, the kind's namespace, else its interface's, else none (absent from the row); the namespaces a
+// conversation's scripts can call (a namespace whose tools none may call is none); the make tools the model may use in
+// the session (offered directly, or script-callable while code mode is offered; sorted; none without objects or until
+// live); the inert ancestors of the agents' places (once each, no siblings or children, from `under`, never a place
+// with a role; one step read per row of a subtree); `workspaces`' order by path; the `where` line (a parent by its
+// kind's word, right below Pi, then the make tools), on a cold worker the line shown last (none at first) until the
+// session's path has come.
+// Through a real session's worker (with the notes, providers and tools plugins, as in production) on a faux model:
+// `things` lists what is in the session and comes down to it with what the agents may do, where each lives, named, and
+// the namespace of its kind's or interface's callable tools (a model provider's the interface's, the agent thing's its
+// `move`; none for This device and AGENTS.md files), kept when a selection leaves only `make`; `kind` takes a row's kind or an
+// interface's and refuses a name of none with its fix; a place without a role is refused alike whether it exists or
+// not, and so is one whose path denies after the list; a move between the list and the path fails the call with "try
+// again"; each call takes each list once and follows nothing after it. Every field of both answers and parameters
+// carries a description in its schema, and the descriptions hold for another place than the session (an inert team
+// above a role place, a Private child below it, a notebook whose ticks differ by the place it is seen from). `workspaces`
+// lists the session and Pi above it, inert, filters by a workspace kind (then no inert row) and refuses another kind
+// with its fix, and without a `kind` reads only the places; every kind the agents read is in agent form and every
+// namespace and make tool named is one `api()` shows; the `where` section tells a model offered no tools of no make,
+// follows a move of the session and a rename of its parent, and follows what may be made (a notebook made changes
+// nothing; Admin adds Defaults; the one Defaults made there takes it out); on a cold worker it keeps the line the
+// model read last until the session's path has come.
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import {
 	agentTool,
 	type Context,
@@ -21,18 +35,21 @@ import {
 	createHost,
 	type Host,
 	type KindName,
+	kindOfAgent,
 	Locate,
 	NotesKind,
 	type P4Principal,
-	Plain,
+	PI_WORKSPACE,
 	type Presence,
 	type Reference,
 	RolePlaces,
+	type Schema,
 	SessionDefaultsKind,
 	sessionOf,
 	type ThingId,
 	type ThingListRow,
 	ThingsList,
+	toolOfAgent,
 	type Watchable,
 	Workspace,
 	type WorkspaceId,
@@ -47,20 +64,43 @@ import {
 	testServer,
 } from "@earendil-works/p4/v1/testing";
 import {
+	type Agent,
+	CODEMODE_TOOL_NAME,
 	fauxAssistantMessage,
 	fauxText,
 	fauxToolCall,
 	HarnessPlugins,
 	withChordHost,
 } from "@earendil-works/p4/v1/worker";
-import { FIRST_DEFAULTS } from "../../sessions/contract.ts";
-import { byPath, marked, whereText } from "../agent-tools.ts";
+import { Place } from "../../../test/plugins/places/contract.ts";
+import { Project } from "../../coding/contract.ts";
+import { FIRST_DEFAULTS, SessionWorkspace } from "../../sessions/contract.ts";
+import {
+	byPath,
+	makeableHere,
+	marked,
+	PlaceRow,
+	type RowFacts,
+	toolNamespaces,
+	toolsIn,
+	whereText,
+	withInert,
+} from "../agent-tools.ts";
 import { ThingsStore } from "../contract.server.ts";
 import type { RolePlaceRow } from "../lists.ts";
 import type { PathRow } from "../locate.ts";
 import { thingsPlugin } from "../plugin.ts";
 import thingsWorker from "../worker.ts";
 import { workerBase } from "./worker-base.ts";
+
+/** The notes plugin: an acting kind with tools, its make offered in the session. */
+const NOTES = fileURLToPath(new URL("../../notes/", import.meta.url));
+
+/** The providers plugin: the model providers' tools, in their interface's namespace, as in production. */
+const PROVIDERS = fileURLToPath(new URL("../../providers/", import.meta.url));
+
+/** The tools plugin: the coding tools' own tools, as in production. */
+const TOOLS = fileURLToPath(new URL("../../tools/", import.meta.url));
 
 const id = (text: string) => text as WorkspaceId;
 const thing = (text: string) => text as ThingId;
@@ -82,14 +122,18 @@ const row = (name: string, kind: string, from: string | null, hidden = false): T
 	ticks: ["read"],
 });
 
-/** The override marks `marked` gives `rows` (the defaults kind overriding), as `thing:inEffect>overrides`. */
+/** What `marked` reads besides the rows: the defaults kind overriding, each home named by its id, no tools. */
+const facts: RowFacts = {
+	overrides: (r) => r.kind === "pi.sessions.defaults",
+	home: (workspace) => ({ workspace, name: workspace }),
+	toolsIn: () => undefined,
+};
+
+/** The override marks `marked` gives `rows`, as `thing:inEffect>overrides`. */
 const marks = (rows: readonly ThingListRow[]) =>
-	marked(
-		rows,
-		(r) => r.kind === "pi.sessions.defaults",
-		(workspace) => ({ workspace, name: workspace }),
-		id("s1"),
-	).map((r) => `${r.thing}:${r.inEffect ?? "-"}>${r.overrides ?? ""}${r.hidden ? " hidden" : ""}`);
+	marked(rows, id("s1"), facts).map(
+		(r) => `${r.thing}:${r.inEffect ?? "-"}>${r.overrides ?? ""}${r.hidden ? " hidden" : ""}`,
+	);
 
 describe("things' rows", () => {
 	it("mark the nearest shown override thing in effect over the one before it; others not, hidden never", () => {
@@ -105,12 +149,11 @@ describe("things' rows", () => {
 	});
 
 	it("carry the kind's agent form, where they come from, their home and the agents' ticks", () => {
-		const [here] = marked(
-			[row("n", "pi.notes.notes", null)],
-			() => false,
-			(workspace) => ({ workspace, name: "Fix deploy" }),
-			id("s1"),
-		);
+		const [here] = marked([row("n", "pi.notes.notes", null)], id("s1"), {
+			...facts,
+			overrides: () => false,
+			home: (workspace) => ({ workspace, name: "Fix deploy" }),
+		});
 		assert.deepEqual(here, {
 			thing: "n",
 			name: "n",
@@ -120,13 +163,186 @@ describe("things' rows", () => {
 			may: ["read"],
 		});
 	});
+
+	it("name the namespace of the tools callable for each: the thing's own, else the kind's, else its interface's, else none", () => {
+		const namespaces = {
+			names: new Set(["pi__notes__notes", "pi__providers__model_provider", "pi__things__workspace", "mcp__github"]),
+			things: new Map([[thing("github"), "mcp__github"]]),
+		};
+		const implementing = (name: string, kind: string, implemented: string) => ({
+			...row(name, kind, "pi"),
+			implements: implemented as KindName,
+		});
+		const rows = [
+			row("notebook", "pi.notes.notes", null),
+			implementing("anthropic", "pi.providers.anthropic", "pi.providers.model-provider"),
+			implementing("device", "pi.environments.this-device", "pi.environments.machine"),
+			row("agent", "pi.sessions.agent", null),
+			row("github", "pi.mcp.server", null),
+		];
+		assert.deepEqual(
+			marked(rows, id("s1"), { ...facts, toolsIn: (r) => toolsIn(r, namespaces) }).map((r) => [r.thing, r.toolsIn]),
+			[
+				["notebook", "pi__notes__notes"],
+				["anthropic", "pi__providers__model_provider"],
+				["device", undefined],
+				["agent", undefined],
+				["github", "mcp__github"],
+			],
+		);
+		// No `toolsIn` field at all on a row without tools (absent, never `undefined` in the JSON).
+		assert.equal("toolsIn" in marked([rows[3]!], id("s1"), facts)[0]!, false);
+	});
+});
+
+describe("what the agents' conversation can call", () => {
+	/** A tool named `name` as an agent resolves it (only its name is read). */
+	const tool = (name: string) => ({ name }) as never;
+	/** An MCP server's tool, in its own namespace, naming its thing. */
+	const github = {
+		name: "mcp__github__list",
+		namespace: { name: "mcp__github", description: "" },
+		thing: "t-github",
+	} as never;
+	it("is each namespace with a callable tool, a thing's own by thing; a namespace whose tools nobody may call is none", () => {
+		const agent = {
+			extensions: [
+				{
+					name: "notes",
+					namespace: { name: "pi__notes__notes", description: "" },
+					tools: [tool("pi__notes__notes__add")],
+				},
+				{
+					name: "machines",
+					namespace: { name: "pi__environments__machine", description: "" },
+					tools: [tool("hidden")],
+				},
+				{ name: "plain", tools: [tool("bash")] },
+				{ name: "mcp", tools: [github] },
+			],
+			callable: [tool("pi__notes__notes__add"), tool("bash"), github],
+		} as unknown as Agent;
+		const { names, things } = toolNamespaces(agent);
+		assert.deepEqual([...names], ["pi__notes__notes", "mcp__github"]);
+		assert.deepEqual([...things], [["t-github", "mcp__github"]]);
+	});
+
+	it("names the make tools the model may use: offered directly, or script-callable with code mode; none until live", () => {
+		const scripted = ["pi__notes__notes__make", "pi__tools__coding__make", "pi__notes__notes__add"];
+		/** An agent offered `offered` and whose scripts can call `scripted`. */
+		const agent = (offered: readonly string[]) =>
+			({ tools: offered.map(tool), callable: scripted.map(tool) }) as unknown as Agent;
+		const here = (kind: string, makes: readonly string[] | undefined) =>
+			({ state: { value: { kind } }, makes: makes === undefined ? undefined : { value: makes } }) as never;
+		const makes = ["pi.tools.coding", "pi.notes.notes", "pi.prompt.agents-files"];
+		assert.deepEqual(
+			[
+				makeableHere(here("live", makes), agent([CODEMODE_TOOL_NAME])),
+				// No code mode: only a make tool offered to the model directly counts.
+				makeableHere(here("live", makes), agent(["pi__tools__coding__make"])),
+				makeableHere(here("live", makes), agent([])),
+				makeableHere(here("live", undefined), agent([CODEMODE_TOOL_NAME])),
+				makeableHere(here("loading", makes), agent([CODEMODE_TOOL_NAME])),
+				makeableHere(undefined, agent([CODEMODE_TOOL_NAME])),
+			],
+			[["pi__notes__notes__make", "pi__tools__coding__make"], ["pi__tools__coding__make"], [], [], [], []],
+		);
+	});
+});
+
+describe("the inert places on the agents' paths", () => {
+	const place = (ids: string[], role: RolePlaceRow["role"] = "editor"): RolePlaceRow => ({
+		workspace: id(ids.at(-1)!),
+		kind: "acme.team.team" as KindName,
+		name: ids.at(-1)!,
+		role,
+		path: ids.map((workspace) => ({ workspace: id(workspace), name: workspace })),
+	});
+	/** The step of `ids`' path down to `last`. */
+	const pathTo = (ids: string[], last: string) =>
+		ids.slice(0, ids.indexOf(last) + 1).map((workspace) => ({ workspace: id(workspace), name: workspace }));
+	/** The inert row of `last` on the path `ids`. */
+	const inert = (ids: string[], last: string): PlaceRow => ({
+		workspace: id(last),
+		name: last,
+		inert: true,
+		path: pathTo(ids, last),
+	});
+	/** A place row as `workspaces` answers it. */
+	const placed = (ids: string[], role: RolePlaceRow["role"] = "editor"): PlaceRow => ({
+		workspace: id(ids.at(-1)!),
+		name: ids.at(-1)!,
+		kind: "acme__team__team",
+		role,
+		path: pathTo(ids, ids.at(-1)!),
+	});
+
+	it("names each ancestor of the agents' places where they have none, once, on its path: no siblings, no children", () => {
+		// The session right below Pi; a project W2 in Team, where the agents have no role.
+		const session = ["pi", "s1"];
+		const w2 = ["pi", "team", "w2"];
+		assert.deepEqual(byPath(withInert([place(session), place(w2, "admin")], PI_WORKSPACE)), [
+			inert(session, "pi"),
+			placed(session),
+			inert(w2, "team"),
+			placed(w2, "admin"),
+		]);
+	});
+
+	it("reads one step per row of a subtree of rows: walked up from each parent to the first step listed", () => {
+		let reads = 0;
+		/** Path steps whose ids count their reads. */
+		const counted = (ids: string[]) =>
+			ids.map((name) => ({
+				name,
+				get workspace() {
+					reads++;
+					return id(name);
+				},
+			}));
+		// The agents Admin of a chain of 64 nested places: every parent is a row, nothing is inert.
+		const rows = Array.from({ length: 64 }, (_, i) => ({
+			workspace: id(`w${i}`),
+			name: `w${i}`,
+			kind: "acme.team.team" as KindName,
+			role: "admin" as const,
+			path: counted(Array.from({ length: i + 1 }, (_, j) => `w${j}`)),
+		}));
+		assert.equal(withInert(rows, PI_WORKSPACE).length, 64);
+		assert.ok(reads <= rows.length, `${reads} step reads for ${rows.length} rows`);
+	});
+
+	it("starts at `under`, inert itself when the agents have no role there; a place with a role is never inert", () => {
+		const s2 = ["pi", "team", "w2", "s2"];
+		const w2 = ["pi", "team", "w2"];
+		assert.deepEqual(byPath(withInert([place(s2), place(w2, "viewer")], id("team"))), [
+			inert(s2, "team"),
+			placed(w2, "viewer"),
+			placed(s2),
+		]);
+		// A role at `under` itself: nothing above it is listed.
+		const team = ["pi", "team"];
+		assert.deepEqual(byPath(withInert([place(team), place(w2)], id("team"))), [placed(team), placed(w2)]);
+	});
+});
+
+describe("a place's row", () => {
+	it("gives as the kind filter's examples only built-in workspace kinds people make", () => {
+		const [present] = (PlaceRow as unknown as { anyOf: { properties: { kind: { description: string } } }[] }).anyOf;
+		const named = [...present!.properties.kind.description.matchAll(/`(pi__[a-z_]+)`/g)].map(([, name]) => name!);
+		assert.deepEqual(
+			named.map((name) => kindOfAgent(name)),
+			[SessionWorkspace.name, Project.name],
+			"the examples are kinds a Pi has",
+		);
+	});
 });
 
 describe("workspaces' order", () => {
 	it("is by path: a parent before its children though their ids sort otherwise", () => {
 		const place = (ids: string[]): RolePlaceRow => ({
 			workspace: id(ids.at(-1)!),
-			kind: "pi.things.plain" as KindName,
+			kind: "acme.team.team" as KindName,
 			name: ids.at(-1)!,
 			role: "editor",
 			path: ids.map((workspace) => ({ workspace: id(workspace), name: workspace })),
@@ -150,19 +366,23 @@ describe("the where line", () => {
 	});
 	const session = step("s1", "pi.sessions.session", "Fix deploy");
 	const pi = step("pi", "pi.things.pi", "Pi");
-	it("names the session and its parent by their kinds' words, a plain one a workspace, or right below Pi", () => {
-		const where = (path: PathRow[]) => whereText({ kind: "ready", placement: "workspace", path, row: path.at(-1)! });
+	it("names the session and its parent by their kinds' words, or in no workspace; then what may be made", () => {
+		const where = (path: PathRow[], makeable: readonly string[] = []) =>
+			whereText({ kind: "ready", placement: "workspace", path, row: path.at(-1)! }, makeable);
 		assert.deepEqual(
 			[
 				where([pi, step("w1", "pi.coding.project", "webshop"), session]),
-				where([pi, step("f1", "pi.things.plain", "Family"), session]),
+				where([pi, step("f1", "acme.team.team", "Family"), session]),
 				where([pi, session]),
-				whereText({ kind: "denied" }),
+				where([pi, session], ["pi__notes__notes__make", "pi__tools__coding__make"]),
+				whereText({ kind: "denied" }, ["pi__notes__notes__make"]),
 			],
 			[
 				'You are in session "Fix deploy" (s1), in project "webshop" (w1).',
-				'You are in session "Fix deploy" (s1), in workspace "Family" (f1).',
-				'You are in session "Fix deploy" (s1), right below Pi.',
+				'You are in session "Fix deploy" (s1), in team "Family" (f1).',
+				'You are in session "Fix deploy" (s1), in no workspace: right below the root, which people see as Global.',
+				'You are in session "Fix deploy" (s1), in no workspace: right below the root, which people see as Global. You may make things here with ' +
+					"pi__notes__notes__make, pi__tools__coding__make.",
 				undefined,
 			],
 		);
@@ -176,7 +396,7 @@ describe("the where section on a cold worker", () => {
 		await host?.close(context);
 	});
 
-	it("is silent until the session's path has come: no render error", async () => {
+	it("keeps the line shown last until the session's path has come (a cold worker's first request): no null patch", async () => {
 		// No server: the session's `Locate` never comes.
 		const errors: unknown[] = [];
 		host = createHost<P4Principal>({ readyTimeout: 2000, onError: (error) => errors.push(error) });
@@ -184,7 +404,14 @@ describe("the where section on a cold worker", () => {
 		assert.deepEqual(loaded.failed, []);
 		const extension = (await host.registry(HarnessPlugins, context)).value.get(thingsPlugin.id("agent"))!.value;
 		const where = extension.sections!.find(({ key }) => key === "where")!;
-		assert.deepEqual([await where.render({} as never, context), errors], [undefined, []]);
+		const line =
+			'You are in session "Fix deploy" (s1), in no workspace: right below the root, which people see as Global.';
+		// Only the shown sections of Durable's prompt input are read while the path hasn't come.
+		const render = (shown: Record<string, string>) => where.render({ shown } as never, context);
+		assert.deepEqual(
+			[await render({ where: `<where>\n${line}\n</where>` }), await render({}), errors],
+			[line, undefined, []],
+		);
 	});
 });
 
@@ -196,9 +423,9 @@ describe("the extension in a session", () => {
 	let owner: Awaited<ReturnType<typeof machineOwner>>;
 
 	before(async () => {
-		t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
+		t = await testServer({ plugins: ["test/plugins/places", TEST_MODEL_PROVIDER] }, context);
 		owner = await machineOwner(t, context);
-		h = await testHarness(t, { plugins: [] }, context);
+		h = await testHarness(t, { plugins: [NOTES, PROVIDERS, TOOLS] }, context);
 		store = await t.host.get(ThingsStore, {}, context);
 		pi = await t.host.root(async (ctx) => (await ctx.get(Things, {})).pi({}, ctx), context);
 	});
@@ -235,14 +462,14 @@ describe("the extension in a session", () => {
 		return JSON.parse(text.slice(text.indexOf("["), text.lastIndexOf("]") + 1));
 	}
 
-	/** A plain workspace right below `parent`, made by the machine's owner. */
-	const plainBelow = (parent: WorkspaceId, name: string) =>
+	/** A place right below `parent`, made by the machine's owner. */
+	const placeBelow = (parent: WorkspaceId, name: string) =>
 		t.host.root(
 			async (ctx) =>
 				(
 					await makeWorkspace(
 						await ctx.get(Things, {}),
-						Plain,
+						Place,
 						{ workspace: parent, name, input: {}, by: by() },
 						ctx,
 					)
@@ -277,8 +504,9 @@ describe("the extension in a session", () => {
 					return fn(new Proxy(ctx, { get: (target, key) => (key === "get" ? get : Reflect.get(target, key)) }));
 				}, scope),
 		};
-		// The stand-in host answers only `root`, all `chord` reads of it.
-		return tool.execute(args as never, {} as never, withChordHost(host as unknown as Host<P4Principal>, context));
+		// The stand-in host answers only `root`, all `chord` reads of it; the call's agent, only what `things` reads.
+		const api = { agent: async () => ({ extensions: [], callable: [] }) };
+		return tool.execute(args as never, api as never, withChordHost(host as unknown as Host<P4Principal>, context));
 	}
 
 	it("lists what is in the session with what the agents may do, and where it lives, named", async () => {
@@ -304,6 +532,7 @@ describe("the extension in a session", () => {
 				thing: notebook,
 				name: "Plan",
 				kind: "pi__notes__notes",
+				toolsIn: "pi__notes__notes",
 				from: "here",
 				home: { workspace: h.workspace, name: "Agent" },
 				may: rows[0].may,
@@ -318,7 +547,7 @@ describe("the extension in a session", () => {
 				(
 					await makeWorkspace(
 						await ctx.get(Things, {}),
-						Plain,
+						Place,
 						{ workspace: pi, name: "Other", input: {}, by: by() },
 						ctx,
 					)
@@ -369,18 +598,35 @@ describe("the extension in a session", () => {
 		);
 	});
 
-	it("says in its description what a row's home, may and marks mean (schemas carry no field text)", async () => {
-		const { description } = await extensionTool("things");
+	it("describes every field of its answers' rows and its parameters in their schemas: what the model reads", async () => {
+		/** The fields of `schema` (at `at`: an object's, each union member's, an array's items', nested) without a description. */
+		const undescribed = (schema: Schema, at = ""): string[] => {
+			const { anyOf, items, properties } = schema as {
+				anyOf?: Schema[];
+				items?: Schema;
+				properties?: Record<string, Schema & { description?: string }>;
+			};
+			if (anyOf !== undefined) return anyOf.flatMap((member) => undescribed(member, at));
+			if (items !== undefined) return undescribed(items, at);
+			return Object.entries(properties ?? {}).flatMap(([name, field]) => [
+				...(field.description === undefined || field.description === "" ? [`${at}${name}`] : []),
+				...undescribed(field, `${at}${name}.`),
+			]);
+		};
+		const tools = [await extensionTool("things"), await extensionTool("workspaces")];
 		assert.deepEqual(
-			["`home`", "`may`", "`inEffect`", "`overrides`", "`hidden`"].filter((field) => !description.includes(field)),
+			tools.flatMap(({ parameters, structuredOutputSchema }) => [
+				...undescribed(parameters as Schema),
+				...undescribed(structuredOutputSchema as Schema),
+			]),
 			[],
 		);
 	});
 
 	it("show a setup agent, Admin of a place, it and every place below, and its things with Admin's ticks", async () => {
 		// P › Q, the agents Admin of P; P has session defaults of its own over Pi's.
-		const p = await plainBelow(pi, "Setup's place");
-		const q = await plainBelow(p, "Below it");
+		const p = await placeBelow(pi, "Setup's place");
+		const q = await placeBelow(p, "Below it");
 		await store.setRole({ workspace: p, party: agents(), role: "admin", source: by(), by: by() }, context);
 		const own = await t.host.root(
 			async (ctx) =>
@@ -503,7 +749,7 @@ describe("the extension in a session", () => {
 	it("fails with 'try again' when a place moves between the list and the path: never an unnamed home", async () => {
 		// The session below Before, where notebook Plan lives (it comes down to the session).
 		const { parent } = (await store.workspaces.one.page({ workspace: h.workspace }, 1, context)).items[0]!;
-		const before = await plainBelow(pi, "Before");
+		const before = await placeBelow(pi, "Before");
 		await store.moveWorkspace({ parent, workspace: h.workspace, to: before }, context);
 		await t.host.root(
 			async (ctx) =>
@@ -527,35 +773,255 @@ describe("the extension in a session", () => {
 		assert.equal(moved, true);
 	});
 
+	it("names the namespace of each row's kind's or interface's callable tools: a model provider's is the interface's", async () => {
+		const rows = parsed(await script("return await tools.pi__things__workspace__things({});")) as {
+			name: string;
+			kind: string;
+			toolsIn?: string;
+		}[];
+		const of = (kind: string) => rows.filter((row) => row.kind === kind).map((row) => row.toolsIn ?? null);
+		assert.deepEqual(
+			[
+				of("pi__sessions__defaults"),
+				of("pi__tools__coding"),
+				of("pi__test_model_provider__faux"),
+				of("pi__environments__this_device"),
+				of("pi__prompt__agents_files"),
+				of("pi__sessions__agent"),
+				of("pi__notes__notes").every((tools) => tools === "pi__notes__notes"),
+			],
+			[
+				["pi__sessions__defaults"],
+				["pi__tools__coding"],
+				["pi__providers__model_provider"],
+				[null],
+				[null],
+				// The agent thing has no tools of its own: the session's are `pi__sessions__session`'s.
+				[null],
+				true,
+			],
+		);
+	});
+
+	it("keeps a namespace whose tools are filtered down to make, and promises no tool on the row's id", async () => {
+		const root = await (await h.harness(context)).durable.root(context);
+		const notes = (await root.agent(context)).callable.filter(({ name }) => name.startsWith("pi__notes__notes__"));
+		await script('return await tools.pi__notes__notes__make({ name: "Only make" });');
+		await root.configure(
+			{ tools: { remove: notes.filter(({ name }) => name !== "pi__notes__notes__make") } },
+			context,
+		);
+		try {
+			const rows = parsed(
+				await script('return await tools.pi__things__workspace__things({ kind: "pi__notes__notes" });'),
+			) as { name: string; toolsIn?: string }[];
+			assert.equal(rows.find(({ name }) => name === "Only make")?.toolsIn, "pi__notes__notes");
+			const { text } = await script('return await api("pi__notes__notes");');
+			assert.deepEqual(
+				[...text.matchAll(/tools\.(\w+)\(/g)].map((match) => match[1]),
+				["pi__notes__notes__make"],
+			);
+			// What `toolsIn` means, as the model reads it: the namespace, which of its tools take the id is theirs to say.
+			const lookup = await script('return await api("pi__things__workspace__things");');
+			assert.match(lookup.text, /their parameters say which take this thing's id/);
+		} finally {
+			await root.configure({ tools: null }, context);
+		}
+	});
+
+	it("tells a model offered no tools nothing it may make", async () => {
+		const root = await (await h.harness(context)).durable.root(context);
+		await root.configure({ modelTools: [] }, context);
+		try {
+			h.respond([fauxAssistantMessage([fauxText("ok")])]);
+			assert.equal((await h.ask("hi", context)).status, "done");
+			assert.deepEqual((await root.agent(context)).tools, []);
+			assert.doesNotMatch(h.sections().get("where")!, /You may make things here/);
+		} finally {
+			await root.configure({ modelTools: null }, context);
+		}
+	});
+
+	it("lists the places on the session's path where the agents have no role, inert: Pi, named, nothing else", async () => {
+		const places = parsed(await script("return await tools.pi__things__workspace__workspaces({});")) as {
+			workspace: string;
+			inert?: true;
+		}[];
+		assert.deepEqual(
+			places.filter((row) => row.inert === true),
+			[{ workspace: pi, name: "Root", inert: true, path: [{ workspace: pi, name: "Root" }] }],
+		);
+		const sessions = parsed(
+			await script('return await tools.pi__things__workspace__workspaces({ kind: "pi__sessions__session" });'),
+		) as { inert?: true }[];
+		assert.equal(
+			sessions.some((row) => row.inert === true),
+			false,
+		);
+	});
+
+	it("names every kind the agents read in agent form: the namespace `api()` takes", async () => {
+		const things = parsed(await script("return await tools.pi__things__workspace__things({});")) as {
+			kind: string;
+			toolsIn?: string;
+		}[];
+		const places = parsed(await script("return await tools.pi__things__workspace__workspaces({});")) as {
+			kind?: string;
+		}[];
+		const where = h.sections().get("where")!;
+		const sentence = "You may make things here with ";
+		const makeTools = where.slice(where.indexOf(sentence) + sentence.length, where.lastIndexOf(".")).split(", ");
+		const unreachable = await script(
+			'return await tools.pi__notes__notes__read({ notebook: "00000000-0000-0000-0000-000000000000" });',
+		);
+		const refused = /is no (\S+) you can reach/.exec(unreachable.text)?.[1];
+		const names = [
+			...things.flatMap(({ kind, toolsIn }) => (toolsIn === undefined ? [kind] : [kind, toolsIn])),
+			...places.flatMap(({ kind }) => (kind === undefined ? [] : [kind])),
+			refused,
+		];
+		assert.deepEqual(
+			[
+				...names.filter((name) => name === undefined || kindOfAgent(name) === undefined),
+				...makeTools.filter((tool) => toolOfAgent(tool)?.verb !== "make"),
+			],
+			[],
+		);
+		// Each namespace named and each make tool named is one `api()` shows.
+		const namespaces = [...new Set(things.flatMap(({ toolsIn }) => toolsIn ?? []))];
+		const asked = [...namespaces, ...makeTools].map((name) => JSON.stringify(name)).join(", ");
+		const { text } = await script(`return await api(${asked});`);
+		assert.deepEqual(
+			[
+				...namespaces.filter((name) => !text.includes(`tools.${name}__`)),
+				...makeTools.filter((tool) => !text.includes(`tools.${tool}(`)),
+			],
+			[],
+		);
+	});
+
+	it("describes a role place's role, an inert ancestor and a home without the session's path: another place's", async () => {
+		// The agents Admin of Grant in Team, where they have no role; a Private place below Grant, an unused sibling.
+		const team = await placeBelow(pi, "Team");
+		const grant = await placeBelow(team, "Grant");
+		const below = await placeBelow(grant, "Private child");
+		await placeBelow(team, "Unused sibling");
+		await store.setPrivate({ workspace: below, private: true }, context);
+		await store.setRole({ workspace: grant, party: agents(), role: "admin", source: by(), by: by() }, context);
+		try {
+			const rows = parsed(
+				await script(`return await tools.pi__things__workspace__workspaces({ under: "${team}" });`),
+			) as { name: string; inert?: true; role?: string }[];
+			assert.deepEqual(
+				rows.map(({ name, inert, role }) => [name, inert ?? false, role]),
+				[
+					["Team", true, undefined],
+					["Grant", false, "admin"],
+					["Private child", false, "admin"],
+				],
+			);
+			const { text } = await script('return await api("pi__things__workspace");');
+			assert.deepEqual(
+				[
+					/role: [^/]+\/\* Your effective role at this workspace \*\//,
+					/An ancestor of a listed workspace where you have no role/,
+					/on the path from Pi to the place you asked about/,
+				].filter((claim) => !claim.test(text)),
+				[],
+			);
+		} finally {
+			await store.unsetRole({ workspace: grant, party: agents() }, context);
+		}
+	});
+
+	it("gives a row's ticks as seen from the queried place: a tool opening the thing checks its own", async () => {
+		// A notebook in Pi, seen from a place where the agents are Viewer and from their session (Editor).
+		const at = await placeBelow(pi, "Read-only place");
+		await store.setRole({ workspace: at, party: agents(), role: "viewer", source: by(), by: by() }, context);
+		try {
+			const notebook = await t.host.root(
+				async (ctx) =>
+					(
+						await makeThing(
+							await ctx.get(Things, {}),
+							NotesKind,
+							{ workspace: pi, name: "Shared notebook", input: {}, by: by() },
+							ctx,
+						)
+					).thing,
+				context,
+			);
+			const seen = async (workspace: string) =>
+				(
+					parsed(
+						await script(
+							`return await tools.pi__things__workspace__things({ workspace: "${workspace}", kind: "pi__notes__notes" });`,
+						),
+					) as { thing: string; may: string[] }[]
+				).find((row) => row.thing === notebook)!;
+			const [away, own] = [await seen(at), await seen(h.workspace)];
+			assert.deepEqual([away.may.includes("write"), own.may.includes("write")], [false, true]);
+			// The add opens the notebook through the session, where the agents may write it.
+			const added = await script(
+				`return await tools.pi__notes__notes__add({ notebook: "${notebook}", text: "from the session" });`,
+			);
+			assert.equal(added.isError, false, added.text);
+			const { text } = await script('return await api("pi__things__workspace__things");');
+			assert.match(text, /A tool checks your access again when it opens the thing, which can differ from this list/);
+		} finally {
+			await store.unsetRole({ workspace: at, party: agents() }, context);
+		}
+	});
+
 	it("lists the session among the workspaces the agents have a role in", async () => {
 		const { text } = await script("return await tools.pi__things__workspace__workspaces({});");
-		assert.match(text, new RegExp(`"workspace":"${h.workspace}","kind":"pi__sessions__session","name":"Agent"`));
+		assert.match(
+			text,
+			new RegExp(`"workspace":"${h.workspace}","name":"Agent","kind":"pi__sessions__session","role":"editor"`),
+		);
 	});
 
 	it("says where the session is, following a move of it and a rename of its parent", async () => {
 		await script("return 1;");
 		assert.equal(
 			h.sections().get("where"),
-			`<where>\nYou are in session "Agent" (${h.workspace}), right below Pi.\n</where>`,
+			`<where>\nYou are in session "Agent" (${h.workspace}), in no workspace: right below the root, which people see as Global. You may make things here with ` +
+				"pi__notes__notes__make.\n</where>",
 		);
-		const family = await t.host.root(
-			async (ctx) =>
-				(
-					await makeWorkspace(
-						await ctx.get(Things, {}),
-						Plain,
-						{ workspace: pi, name: "Family", input: {}, by: by() },
-						ctx,
-					)
-				).workspace,
-			context,
-		);
-		await store.moveWorkspace({ parent: pi, workspace: h.workspace, to: family }, context);
+		const { parent } = (await store.workspaces.one.page({ workspace: h.workspace }, 1, context)).items[0]!;
+		const family = await placeBelow(pi, "Family");
+		await store.moveWorkspace({ parent, workspace: h.workspace, to: family }, context);
 		await store.renameWorkspace({ workspace: family, name: "Home" }, context);
-		await script("return 2;");
-		assert.equal(
-			h.sections().get("where"),
-			`<where>\nYou are in session "Agent" (${h.workspace}), in workspace "Home" (${family}).\n</where>`,
-		);
+		try {
+			await script("return 2;");
+			assert.equal(
+				h.sections().get("where"),
+				`<where>\nYou are in session "Agent" (${h.workspace}), in place "Home" (${family}). You may make ` +
+					"things here with pi__notes__notes__make.\n</where>",
+			);
+		} finally {
+			await store.moveWorkspace({ parent: family, workspace: h.workspace, to: parent }, context);
+		}
+	});
+
+	it("follows what may be made: a notebook made changes nothing, Admin adds Defaults, the one Defaults here takes it out", async () => {
+		await script("return 0;");
+		const before = h.sections().get("where");
+		await script('return await tools.pi__notes__notes__make({ name: "Another" });');
+		assert.equal(h.sections().get("where"), before);
+		await store.setRole({ workspace: h.workspace, party: agents(), role: "admin", source: by(), by: by() }, context);
+		try {
+			await script("return 1;");
+			assert.match(h.sections().get("where")!, /pi__sessions__defaults__make/);
+			const made = await script("return await tools.pi__sessions__defaults__make({});");
+			assert.equal(made.isError, false, made.text);
+			await script("return 2;");
+			assert.doesNotMatch(h.sections().get("where")!, /pi__sessions__defaults__make/);
+		} finally {
+			await store.setRole(
+				{ workspace: h.workspace, party: agents(), role: "editor", source: by(), by: by() },
+				context,
+			);
+		}
 	});
 });

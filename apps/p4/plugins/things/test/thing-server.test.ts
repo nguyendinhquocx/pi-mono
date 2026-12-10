@@ -5,7 +5,8 @@
 // after `making` runs the kind's `deleted` for that id; the input is checked against the registered kind's schema (a
 // trust boundary); `makeThing` through `Things` makes a thing of a kind and `makeWorkspace` a workspace of a workspace
 // kind (its line, no thing row; a leaf parent refused; each looked up in its own registry); `Things.answerOf` answers
-// now; `People` re-exposes persons' names. A workspace kind's `making` gets the new workspace and its parent. A kind
+// now; `Things` deletes (safe to repeat), renames and names a thing wherever it lives, and names the machine's owner;
+// `People` re-exposes persons' names. A workspace kind's `making` gets the new workspace and its parent. A kind
 // implementing an interface is served as itself, its data in its own store, its answer naming its interface as its kind
 // is registered now; a Work-only agent gets the interface's plain members and nothing its own Edit gives.
 
@@ -32,9 +33,8 @@ import type { WorkspaceMaking } from "../hooks.ts";
 import { NO_PARENT } from "../tables.ts";
 import { thingServer, workspaceServer } from "../thing-server.ts";
 import { makeThing, makeWorkspace } from "../things-object.ts";
-import { Plain } from "../workspace.ts";
 import { DEVICES, Device, REMOTE, Remote } from "./devices.ts";
-import { BOARD_PATH, Board, FAIL, HOOKS, TestLeaf } from "./kinds.ts";
+import { BOARD_PATH, Board, FAIL, HOOKS, TestArea, TestLeaf } from "./kinds.ts";
 import { type World, world } from "./world.ts";
 
 const testNames = plugin("test");
@@ -197,9 +197,9 @@ describe("the make path", () => {
 			context,
 		);
 		assert.deepEqual(HOOKS, [`making ${thing} first`]);
-		const made = await makeWorkspace(things, Plain, { workspace: pi, name: "Team", input: {}, by: BY }, context);
+		const made = await makeWorkspace(things, TestArea, { workspace: pi, name: "Team", input: {}, by: BY }, context);
 		const [line] = (await store.workspaces.one.page({ workspace: made.workspace }, 1, context)).items;
-		assert.deepEqual([line?.kind, line?.parent, line?.path], ["pi.things.plain", pi, [pi, made.workspace]]);
+		assert.deepEqual([line?.kind, line?.parent, line?.path], [TestArea.name, pi, [pi, made.workspace]]);
 		// A workspace is no thing: it has its line, no row of `pi.things.things`.
 		assert.deepEqual((await store.things.one.page({ thing: ids.thing(made.workspace) }, 1, context)).items, []);
 		const leaf = await makeWorkspace(
@@ -209,7 +209,7 @@ describe("the make path", () => {
 			context,
 		);
 		await assert.rejects(
-			makeWorkspace(things, Plain, { workspace: leaf.workspace, name: "x", input: {}, by: BY }, context),
+			makeWorkspace(things, TestArea, { workspace: leaf.workspace, name: "x", input: {}, by: BY }, context),
 			/holds no workspaces/,
 		);
 		// A thing kind is no workspace kind, and the other way round: each make looks in its own registry.
@@ -218,7 +218,7 @@ describe("the make path", () => {
 			/no workspace kind/,
 		);
 		await assert.rejects(
-			things.make({ kind: Plain.name, workspace: pi, name: "x", input: {}, by: BY }, context),
+			things.make({ kind: TestArea.name, workspace: pi, name: "x", input: {}, by: BY }, context),
 			/no kind/,
 		);
 		things.release();
@@ -286,8 +286,34 @@ describe("the make path", () => {
 	});
 });
 
+describe("`Things` for server code", () => {
+	it("deletes a thing wherever it lives, safe to repeat; renames and names it; a gone one has no name", async () => {
+		const things = await w.host.get(Things, {}, context);
+		const team = await store.makeWorkspace(
+			{ kind: TestArea.name, workspace: pi, name: "Team", input: {}, by: BY },
+			context,
+		);
+		const thing = await store.make({ kind: Board.name, name: "Plan", workspace: pi, input: {}, by: BY }, context);
+		await store.move({ workspace: team, from: pi, thing }, context);
+		await things.rename({ thing, name: "Roadmap" }, context);
+		assert.equal(await things.nameOf({ thing }, context), "Roadmap", "renamed where it lives");
+		await things.remove({ thing }, context);
+		assert.deepEqual((await store.places.one.page({ thing }, 1, context)).items, [], "deleted where it lived");
+		assert.equal(await things.nameOf({ thing }, context), null, "a gone thing has no name");
+		await things.remove({ thing }, context);
+		await things.rename({ thing, name: "Gone" }, context);
+		things.release();
+	});
+
+	it("names the machine's owner", async () => {
+		const things = await w.host.get(Things, {}, context);
+		assert.equal(await things.owner({}, context), (await store.machineOwner({}, context)).person);
+		things.release();
+	});
+});
+
 describe("a workspace kind's `making`", () => {
-	it("gets the new workspace as `workspace` and its parent as `parent` (target §8)", async (t) => {
+	it("gets the new workspace as `workspace`, its parent as `parent` and the make's name as `name` (target §8)", async (t) => {
 		const made: WorkspaceMaking<unknown>[] = [];
 		const Proj = testNames.workspace("proj", {
 			leaf: false,
@@ -304,8 +330,8 @@ describe("a workspace kind's `making`", () => {
 			context,
 		);
 		assert.deepEqual(
-			made.map(({ thing, workspace, parent }) => [thing, workspace, parent]),
-			[[id, id, root]],
+			made.map(({ thing, workspace, parent, name }) => [thing, workspace, parent, name]),
+			[[id, id, root, "P"]],
 		);
 	});
 });

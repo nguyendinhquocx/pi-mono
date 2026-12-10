@@ -4,7 +4,8 @@
 // pi-env daemon found in the installed pi-env's `bin/` (a start under `P4_LOCAL_PI_ENV=1` needs it), a session's worker
 // forked from the release's own bundle (fitting an image with the installed pi-images and collecting after it, and
 // running a code-mode script in a thread of the shipped `codemode-worker.js` on the installed quickjs-wasi; both also
-// under a nested install, where npm hoists nothing), the page's base bundle built in the install by an apply (a
+// under a nested install, where npm hoists nothing), pi-ai's OAuth flows and Bedrock's request code loaded from the
+// bundle's own chunks on the server and a worker, the page's base bundle built in the install by an apply (a
 // launched server has no sign-in to fetch the page with; one copy of the history's and the sheets' modules in it) and
 // the fonts it links served from the installed packages, an apply that compares no base (a release's shipped files are
 // not scanned: one broken after the start stays unnoticed), and a third-party plugin written against nothing but the
@@ -24,7 +25,8 @@ import { fileURLToPath } from "node:url";
 import { promisify } from "node:util";
 import type { ApplyAnswer } from "@earendil-works/p4/v1/server";
 import { askServer } from "../../src/local-socket.ts";
-import { childrenOf, launch, PROBE } from "../support.ts";
+import { ASKED, PAYLOAD_MADE } from "../plugins/probe/contract.ts";
+import { childrenOf, homeEnv, launch, PROBE } from "../support.ts";
 import { eventually } from "../until.ts";
 
 const run = promisify(execFile);
@@ -107,14 +109,15 @@ describe("the installed release", () => {
 
 	it("finds this machine's pi-env daemon in the installed pi-env's bin/, which answers, and starts wholly through it on request", async () => {
 		const env = { ...process.env, NODE_TEST_CONTEXT: undefined, P4_PI_ENV_DAEMONS: undefined };
-		// The installed daemon runs: it answers `hello` (`Connection.info`) with the installed pi-env's version.
+		// The installed daemon runs: it answers `hello` (`Connection.info`) with the pi-env release it was built for. Not
+		// necessarily the installed pi-env's: the macOS app ships a pinned release's daemons with the checkout's pi-env,
+		// whose version every release bumps first (apps/p4-mac/scripts/pi-env-daemons.txt).
 		const found = await run(process.execPath, ["--input-type=module", "-e", DAEMON_PROBE], { cwd: P4_RELEASE, env });
 		const [daemon, version] = found.stdout.trim().split("\n");
 		const system = `${process.platform === "win32" ? "windows" : process.platform}-${process.arch}`;
 		const installed = join(await realpath(MODULES), "@earendil-works", "pi-env");
 		assert.equal(daemon, join(installed, "bin", `pi-env-${system}`, "pi-env"));
-		const manifest = JSON.parse(await readFile(join(installed, "package.json"), "utf8")) as { version: string };
-		assert.equal(version, manifest.version, "the installed daemon answered");
+		assert.match(version, /^\d+\.\d+\.\d+/, "the installed daemon answered");
 		// The bundled server's environments plugin decides This device's mode in its setup: without a daemon the start
 		// would fail.
 		const home = join(root, "home-pi-env");
@@ -125,12 +128,12 @@ describe("the installed release", () => {
 		assert.equal((await p4("stop")).stdout.trim(), "stopped");
 	});
 
-	it("forks a session's worker from the release's own bundle, which fits an image, collects after it and runs a script", async () => {
+	it("forks a session's worker from the release's own bundle, which fits an image, collects after it and runs a script", async (t) => {
 		const dataDir = join(root, "workers");
 		// The probe from the Pi's user root: its command starts a session's worker as the server.
 		await mkdir(dataDir, { mode: 0o700 });
 		await cp(PROBE, join(dataDir, "plugins", "probe"), { recursive: true });
-		const server = await launch(P4, dataDir);
+		const server = await launch(P4, dataDir, await homeEnv(t));
 		try {
 			const started = await askServer(dataDir, { kind: "command", name: "probe.start" }, 60_000);
 			assert.ok(started.kind === "answered" && started.answer.kind === "answer", JSON.stringify(started));
@@ -162,7 +165,7 @@ describe("the installed release", () => {
 
 	// Astra, ERNDL-1252 review round 1: npm hoisted quickjs-wasi, and pi-images since ERNDL-1340; a nested install left
 	// the bundle's wasm unresolved.
-	it("fits an image and runs a script under a nested install too: each wasm is p4's own dependency", async () => {
+	it("fits an image and runs a script under a nested install too: each wasm is p4's own dependency", async (t) => {
 		const nested = join(root, "nested");
 		await mkdir(nested);
 		await cp(join(P4_RELEASE, "package.json"), join(nested, "package.json"));
@@ -180,7 +183,7 @@ describe("the installed release", () => {
 		const dataDir = join(root, "nested-data");
 		await mkdir(dataDir, { mode: 0o700 });
 		await cp(PROBE, join(dataDir, "plugins", "probe"), { recursive: true });
-		const server = await launch([join(installed, "dist", "p4.js")], dataDir);
+		const server = await launch([join(installed, "dist", "p4.js")], dataDir, await homeEnv(t));
 		try {
 			const started = await askServer(dataDir, { kind: "command", name: "probe.start" }, 60_000);
 			assert.ok(started.kind === "answered" && started.answer.kind === "answer", JSON.stringify(started));
@@ -196,11 +199,34 @@ describe("the installed release", () => {
 		}
 	});
 
+	// The signed nightly's sign-in failed: pi-ai loads a flow (and Bedrock's request code) by a path next to its own
+	// module unless a host registers its literal imports, and the bundle has only its chunks there.
+	it("loads pi-ai's OAuth flows and Bedrock's request code from the bundle's own chunks, on the server and a worker", async (t) => {
+		const dataDir = join(root, "lazy");
+		await mkdir(dataDir, { mode: 0o700 });
+		await cp(PROBE, join(dataDir, "plugins", "probe"), { recursive: true });
+		const server = await launch(P4, dataDir, await homeEnv(t));
+		try {
+			const started = await askServer(dataDir, { kind: "command", name: "probe.start" }, 60_000);
+			assert.ok(started.kind === "answered" && started.answer.kind === "answer", JSON.stringify(started));
+			// On each host Anthropic's OAuth sign-in loads and asks its first question, and a Bedrock request's code loads
+			// and makes its payload, where the probe ends it.
+			const loaded = { oauth: ASKED, bedrock: PAYLOAD_MADE };
+			const late = await askServer(dataDir, { kind: "command", name: "probe.late-loads" }, 60_000);
+			assert.deepEqual(late, {
+				kind: "answered",
+				answer: { kind: "answer", value: { server: loaded, worker: loaded } },
+			});
+		} finally {
+			await server.stop();
+		}
+	});
+
 	// Astra M4, ERNDL-1295 review round 1: the case passed with no web step and no page entry.
-	it("builds the page's base bundle from the installed src/web and the compiled web API", async () => {
+	it("builds the page's base bundle from the installed src/web and the compiled web API", async (t) => {
 		const dataDir = join(root, "page");
-		const server = await launch(P4, dataDir);
-		// A shipped base file edited after the start, to one that does not parse: a release compares no base (D210; Opus,
+		const server = await launch(P4, dataDir, await homeEnv(t));
+		// A shipped base file edited after the start, to one that does not parse: a release compares no base (Opus,
 		// review round 6), where a scan would answer it not compared. A comment would not tell the two apart: Chord drops
 		// recorded files under `node_modules`, the install's layout (Astra, review round 7). No case forks a worker
 		// before the file is restored.
@@ -255,7 +281,7 @@ describe("the installed release", () => {
 		}
 	});
 
-	it("loads a third-party plugin written against the installed API alone, type-checked, tested and called", async () => {
+	it("loads a third-party plugin written against the installed API alone, type-checked, tested and called", async (t) => {
 		const dataDir = join(root, "third-party");
 		const plugin = join(dataDir, "plugins", "hello");
 		await mkdir(join(plugin, "test"), { recursive: true });
@@ -273,7 +299,7 @@ describe("the installed release", () => {
 			env,
 		}).catch((error: { stdout: string; stderr: string }) => assert.fail(`${error.stdout}\n${error.stderr}`));
 		assert.match(tested.stdout, /# pass 3\n/);
-		const server = await launch(P4, dataDir);
+		const server = await launch(P4, dataDir, await homeEnv(t));
 		try {
 			const said = await askServer(dataDir, { kind: "command", name: "hello.greet" }, 30_000);
 			assert.deepEqual(said, { kind: "answered", answer: { kind: "answer", value: "HELLO, P4" } });
@@ -474,7 +500,7 @@ const HELLO = {
 		'				fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),',
 		'				fauxAssistantMessage([fauxText("Greeted.")]),',
 		"			]);",
-		'			assert.equal((await h.ask("Greet p4.", context)).status, "done");',
+		'			assert.equal((await h.ask("Greet pi.", context)).status, "done");',
 		'			assert.match(h.results()[0]?.text ?? "", /hello, p4/);',
 		"			assert.deepEqual([h.errors, t.errors], [[], []]);",
 		"		} finally {",
