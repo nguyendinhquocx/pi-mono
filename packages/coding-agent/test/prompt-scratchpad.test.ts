@@ -367,7 +367,29 @@ describe("launcher script", () => {
 		const moveIdx = script.indexOf("[System.IO.File]::Move($tempMarker, $MarkerPath)");
 		expect(writeIdx).toBeGreaterThan(-1);
 		expect(moveIdx).toBeGreaterThan(writeIdx);
-		expect(script).toContain("& $MicroPath $PromptPath");
+		// C1 (SPEC-2026-12-10): micro is invoked with the EOF cursor arg when the
+		// prompt could be read; the bare legacy form remains as the read-failure path.
+		expect(script).toContain("& $MicroPath $PromptPath $cursorArg");
+		expect(script).toContain("    & $MicroPath $PromptPath\n");
+	});
+
+	it("places the cursor at end of content and derives the per-transaction micro config dir (SPEC-2026-12-10)", () => {
+		const script = buildLauncherScript();
+		// C1: EOF computed from the last non-empty line; empty file -> +1:1.
+		expect(script).toContain("[System.IO.File]::ReadAllLines($PromptPath)");
+		expect(script).toContain("$promptLines[$targetIndex].Length -eq 0");
+		expect(script).toContain('"+1:1"');
+		expect(script).toContain("($targetIndex + 1).ToString()");
+		expect(script).toContain(
+			"while ($targetIndex -ge 0 -and $promptLines[$targetIndex].Length -eq 0) { $targetIndex -= 1 }",
+		);
+		expect(script).toContain("($promptLines[$targetIndex].Length + 1).ToString()");
+		// Ctrl+G seed: config dir derived from $PromptPath (no embedded temp literal);
+		// MICRO_CONFIG_HOME is set only when the wrapper's seed sentinel exists.
+		expect(script).toContain("$cfg = Join-Path (Split-Path -Parent $PromptPath) 'micro-config'");
+		expect(script).toContain("if (Test-Path (Join-Path $cfg '.seed-ok')) { $env:MICRO_CONFIG_HOME = $cfg }");
+		// BOM-less .ps1 files are read as ANSI by PowerShell 5.1: body must stay ASCII.
+		expect(/^[\x00-\x7F]*$/u.test(script)).toBe(true);
 	});
 });
 
@@ -494,6 +516,85 @@ describe("wrapper script", () => {
 		// Cascade placement for overlapping live scratchpad windows.
 		expect(script).toContain("Find-CascadeOffset");
 		expect(script).toContain("$offset += 32");
+	});
+
+	it("records geometry on rect change every poll tick, guarded sane (SPEC-2026-12-10 G1)", () => {
+		const script = buildWrapperScript();
+		// The 1s sample gate is gone; every 250ms poll tick samples the rect.
+		expect(script).not.toContain("$nextGeometryCheck");
+		expect(script).toContain("function Write-Geometry($rect)");
+		expect(script).toContain("if (-not (Test-RectSane $rect)) { return $false }");
+		expect(script).toContain("Test-RectSane $sampleRect");
+		expect(script).toContain("$sampleRect.X -ne $lastWrittenRect.X");
+		expect(script).toContain("$sampleRect.Y -ne $lastWrittenRect.Y");
+		expect(script).toContain("$sampleRect.W -ne $lastWrittenRect.W");
+		expect(script).toContain("$sampleRect.H -ne $lastWrittenRect.H");
+		// First sane sample writes immediately; lastWrittenRect updates only on success.
+		expect(script).toContain("if (Write-Geometry $sampleRect) { $lastWrittenRect = $sampleRect }");
+		// Marker-time rect sample must not clobber the tracked sane rect.
+		expect(script).toContain("if (Test-RectSane $markerRect) { $lastRect = $markerRect }");
+		// Final outcome write is sane-guarded too (a minimized rect never poisons the ini).
+		expect(script).toContain("if ($null -ne $lastRect -and (Test-RectSane $lastRect))");
+		// Atomic temp write lives inside the helper try: failure returns $false so
+		// poll-tick callers retry instead of dying before publish.
+		const atomicIdx = script.indexOf("function Write-AtomicText");
+		const tryIdx = script.indexOf("  try {", atomicIdx);
+		const writeIdx = script.indexOf("[System.IO.File]::WriteAllText($temp, $text", atomicIdx);
+		expect(tryIdx).toBeGreaterThan(-1);
+		expect(writeIdx).toBeGreaterThan(tryIdx);
+	});
+
+	it("falls back to the newest sane geometry from any session (SPEC-2026-12-10 G2-lite)", () => {
+		const script = buildWrapperScript();
+		expect(script).toContain("function Find-NewestSaneGeometry");
+		expect(script).toContain('-Filter "geometry-*.ini"');
+		expect(script).toContain("$candidate.Name -gt $bestName");
+		expect(script).toContain('$null -eq $values["updatedAt"] -or');
+		// Missing/empty geometry keys skip the candidate (casts of $null/"" become 0).
+		expect(script).toContain('$($values["updatedAt"])');
+		expect(script).toContain('$null -eq $values["x"] -or $null -eq $values["y"]');
+		expect(script).toContain("function Read-GeometryIni");
+		// Own ini is read first; the cross-session fallback runs only behind the sane
+		// guard on the session's own rect.
+		const ownIdx = script.indexOf("$values = Read-GeometryIni $geometryPath");
+		const guardIdx = script.indexOf("if (-not (Test-RectSane $rect))", ownIdx);
+		const fallbackIdx = script.indexOf("$rect = Find-NewestSaneGeometry", ownIdx);
+		expect(ownIdx).toBeGreaterThan(-1);
+		expect(guardIdx).toBeGreaterThan(ownIdx);
+		expect(fallbackIdx).toBeGreaterThan(guardIdx);
+	});
+
+	it("seeds a per-transaction micro config with Ctrl-g Save,Quit behind a sentinel (SPEC-2026-12-10)", () => {
+		const script = buildWrapperScript();
+		expect(script).toContain("function Resolve-MicroConfigDir");
+		expect(script).toContain('"imagepaste.ps1"');
+		expect(script).toContain('"colorschemes", "syntax", "plug"');
+		expect(script).not.toContain('"buffers"');
+		expect(script).not.toContain('"backups"');
+		expect(script).toContain('-NotePropertyName "Ctrl-g" -NotePropertyValue "Save,Quit" -Force -ErrorAction Stop');
+		expect(script).toContain("ConvertTo-Json -Depth 10 -ErrorAction Stop");
+		// Sentinel is written last: after merge, after parse-validate of the output.
+		const mergeIdx = script.indexOf("ConvertTo-Json -Depth 10 -ErrorAction Stop");
+		const validateIdx = script.indexOf("$null = $seedMerged | ConvertFrom-Json -ErrorAction Stop");
+		const sentinelIdx = script.indexOf('[System.IO.File]::Move($sentinelTemp, (Join-Path $seedTarget ".seed-ok"))');
+		expect(mergeIdx).toBeGreaterThan(-1);
+		expect(validateIdx).toBeGreaterThan(mergeIdx);
+		expect(sentinelIdx).toBeGreaterThan(validateIdx);
+		// Seed failure removes the partial dir; seeding happens before the GUI launch.
+		expect(script).toContain("Remove-Item -LiteralPath $seedTarget -Recurse -Force");
+		const seedIdx = script.indexOf("$seedTarget = Join-Path $TempDir");
+		const launchIdx = script.indexOf("[System.Diagnostics.Process]::Start($psi)");
+		expect(seedIdx).toBeGreaterThan(-1);
+		expect(launchIdx).toBeGreaterThan(seedIdx);
+		// Every seed step fails fast instead of trusting the SilentlyContinue default.
+		expect(script).toContain(
+			"Copy-Item -LiteralPath $srcEntry -Destination (Join-Path $seedTarget $entry) -Force -ErrorAction Stop",
+		);
+		expect(script).toContain(
+			"Copy-Item -LiteralPath $srcEntry -Destination (Join-Path $seedTarget $entry) -Recurse -Force -ErrorAction Stop",
+		);
+		expect(script).toContain("$seedBindingsRaw | ConvertFrom-Json -ErrorAction Stop");
+		expect(/^[\x00-\x7F]*$/u.test(script)).toBe(true);
 	});
 });
 

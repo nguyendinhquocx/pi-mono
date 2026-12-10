@@ -307,9 +307,33 @@ export function buildLauncherScript(): string {
 		"$ErrorActionPreference = 'SilentlyContinue'",
 		"# Prompt scratchpad launcher: run micro on the prompt copy, then write the exit marker.",
 		"$env:QUOC_MICRO_ABS_IMAGES = '1'",
+		"# Ctrl+G seed (SPEC-2026-12-10): per-transaction micro config dir derived from",
+		"# $PromptPath (never an embedded literal temp path); only a completed seed",
+		"# (sentinel .seed-ok) may redirect MICRO_CONFIG_HOME, else inherit as-is.",
+		"$cfg = Join-Path (Split-Path -Parent $PromptPath) 'micro-config'",
+		"if (Test-Path (Join-Path $cfg '.seed-ok')) { $env:MICRO_CONFIG_HOME = $cfg }",
+		"# C1 (SPEC-2026-12-10): cursor at end of content via micro's +LINE:COL arg;",
+		"# empty/all-empty-lines file -> +1:1; read failure -> no arg (legacy head-of-file).",
+		'$cursorArg = ""',
+		"try {",
+		"  $promptLines = [System.IO.File]::ReadAllLines($PromptPath)",
+		"  $targetIndex = $promptLines.Count - 1",
+		"  while ($targetIndex -ge 0 -and $promptLines[$targetIndex].Length -eq 0) { $targetIndex -= 1 }",
+		"  if ($targetIndex -ge 0) {",
+		'    $cursorArg = "+" + ($targetIndex + 1).ToString() + ":" + ($promptLines[$targetIndex].Length + 1).ToString()',
+		"  } else {",
+		'    $cursorArg = "+1:1"',
+		"  }",
+		"} catch {",
+		'  $cursorArg = ""',
+		"}",
 		"$exitCode = 1",
 		"try {",
-		"  & $MicroPath $PromptPath",
+		'  if ($cursorArg -ne "") {',
+		"    & $MicroPath $PromptPath $cursorArg",
+		"  } else {",
+		"    & $MicroPath $PromptPath",
+		"  }",
 		"  if ($null -ne $LASTEXITCODE) { $exitCode = $LASTEXITCODE }",
 		"} catch {",
 		"  $exitCode = 1",
@@ -419,8 +443,10 @@ function Read-LockIni([string]$path) {
 function Write-AtomicText([string]$path, [string]$text) {
   $dir = Split-Path -Parent $path
   $temp = Join-Path $dir ((Split-Path -Leaf $path) + ".tmp-" + $PID + "-" + [Guid]::NewGuid().ToString('N'))
-  [System.IO.File]::WriteAllText($temp, $text, [System.Text.UTF8Encoding]::new($false))
   try {
+    # Inside the try: a failed temp write (disk full, AV lock) returns $false so
+    # callers retry next tick instead of dying mid-poll before publish.
+    [System.IO.File]::WriteAllText($temp, $text, [System.Text.UTF8Encoding]::new($false))
     if ([System.IO.File]::Exists($path)) {
       # Replace performs the atomic swap onto an existing target (handshake claim rewrite);
       # a plain Move would throw on the existing claim file. [NullString]::Value passes a
@@ -471,6 +497,70 @@ try {
 } catch {
   Remove-Item -LiteralPath $claimPath -Force -ErrorAction SilentlyContinue
   exit 4
+}
+
+function Resolve-MicroConfigDir {
+  # Micro's own config-dir resolution order (SPEC-2026-12-10 Ctrl+G seed):
+  # MICRO_CONFIG_HOME -> XDG_CONFIG_HOME/micro -> ~/.config/micro under $HOME or %USERPROFILE%.
+  if ($env:MICRO_CONFIG_HOME -and $env:MICRO_CONFIG_HOME.Trim().Length -gt 0) { return $env:MICRO_CONFIG_HOME }
+  if ($env:XDG_CONFIG_HOME -and $env:XDG_CONFIG_HOME.Trim().Length -gt 0) { return (Join-Path $env:XDG_CONFIG_HOME "micro" -ErrorAction Stop) }
+  $homeDir = $HOME
+  if (-not $homeDir -or "$homeDir".Trim().Length -eq 0) { $homeDir = $env:USERPROFILE }
+  if (-not $homeDir -or "$homeDir".Trim().Length -eq 0) { return $null }
+  return (Join-Path $homeDir ".config/micro" -ErrorAction Stop)
+}
+
+# --- Per-transaction micro config seed (SPEC-2026-12-10 Ctrl+G) ----------------
+# Seeds <TempDir>/micro-config from the owner's real config dir so the launcher can
+# point MICRO_CONFIG_HOME at it and bind Ctrl-G to Save,Quit inside THIS scratchpad
+# only. The owner's files are never modified. Sentinel .seed-ok is written last and
+# atomically: its presence means "seed complete". Any failure removes the partial
+# dir and the launcher falls back to the inherited config (fail-open).
+
+$seedConfigDir = $null
+$seedTarget = Join-Path $TempDir "micro-config"
+try {
+  $seedSource = Resolve-MicroConfigDir
+  if ($null -eq $seedSource -or -not [System.IO.Directory]::Exists($seedSource)) { throw "micro config dir not found" }
+  [System.IO.Directory]::CreateDirectory($seedTarget) | Out-Null
+  # Authority list (SPEC-2026-12-10 Scope): copy each entry only when it exists.
+  # buffers/backups are deliberately NOT copied (one-shot prompt; no file history).
+  foreach ($entry in @("settings.json", "bindings.json", "imagepaste.ps1", "imagepaste_dir.txt", "init.lua")) {
+    $srcEntry = Join-Path $seedSource $entry
+    if ([System.IO.File]::Exists($srcEntry)) {
+      Copy-Item -LiteralPath $srcEntry -Destination (Join-Path $seedTarget $entry) -Force -ErrorAction Stop
+    }
+  }
+  foreach ($entry in @("colorschemes", "syntax", "plug")) {
+    $srcEntry = Join-Path $seedSource $entry
+    if ([System.IO.Directory]::Exists($srcEntry)) {
+      Copy-Item -LiteralPath $srcEntry -Destination (Join-Path $seedTarget $entry) -Recurse -Force -ErrorAction Stop
+    }
+  }
+  $seedBindingsRaw = "{}"
+  $seedBindingsSource = Join-Path $seedSource "bindings.json"
+  if ([System.IO.File]::Exists($seedBindingsSource)) {
+    $seedBindingsRaw = [System.IO.File]::ReadAllText($seedBindingsSource)
+    if ($seedBindingsRaw.Trim().Length -eq 0) { $seedBindingsRaw = "{}" }
+  }
+  # The raw text must be a JSON object: PS 5.1 pipeline unwrapping and the
+  # collection-filter semantics of -is let []/null/arrays slip past type checks
+  # (and [PSCustomObject] type-literal equality is unreliable) -- gate on the text;
+  # a successful parse of a {...} document can only yield a PSCustomObject.
+  if (-not $seedBindingsRaw.Trim().StartsWith("{")) { throw "bindings.json is not a JSON object" }
+  $seedBindings = $seedBindingsRaw | ConvertFrom-Json -ErrorAction Stop
+  if ($null -eq $seedBindings) { throw "bindings.json is not a JSON object" }
+  $seedBindings | Add-Member -NotePropertyName "Ctrl-g" -NotePropertyValue "Save,Quit" -Force -ErrorAction Stop
+  $seedMerged = $seedBindings | ConvertTo-Json -Depth 10 -ErrorAction Stop
+  $null = $seedMerged | ConvertFrom-Json -ErrorAction Stop
+  [System.IO.File]::WriteAllText((Join-Path $seedTarget "bindings.json"), $seedMerged, [System.Text.UTF8Encoding]::new($false))
+  $sentinelTemp = Join-Path $seedTarget (".seed-ok.tmp-" + $PID + "-" + [Guid]::NewGuid().ToString('N'))
+  [System.IO.File]::WriteAllText($sentinelTemp, "ok", [System.Text.UTF8Encoding]::new($false))
+  [System.IO.File]::Move($sentinelTemp, (Join-Path $seedTarget ".seed-ok"))
+  $seedConfigDir = $seedTarget
+} catch {
+  Remove-Item -LiteralPath $seedTarget -Recurse -Force -ErrorAction SilentlyContinue
+  $seedConfigDir = $null
 }
 
 # --- Launch ------------------------------------------------------------------
@@ -541,6 +631,14 @@ function Test-RectSane($rect) {
   return ($cx -ge $bounds.L -and $cx -lt $bounds.R -and $cy -ge $bounds.T -and $cy -lt $bounds.B)
 }
 
+function Write-Geometry($rect) {
+  # Sole geometry writer (G1): refuses insane rects, then atomic-replaces the ini.
+  if (-not (Test-RectSane $rect)) { return $false }
+  $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
+  $body = "[window]\`nx=$($rect.X)\`ny=$($rect.Y)\`nw=$($rect.W)\`nh=$($rect.H)\`nupdatedAt=$stamp\`n"
+  return (Write-AtomicText $geometryPath $body)
+}
+
 function Find-CascadeOffsetFor($rect) {
   # Placement cascade: any other live quoc-li-prompt-* window overlapping $rect
   # pushes it by +32px steps; overlap is accepted when the work area is exhausted.
@@ -588,18 +686,64 @@ function Clamp-Rect($rect) {
   return $rect
 }
 
+function Read-GeometryIni([string]$path) {
+  # Per-candidate read for G2-lite: a candidate mid atomic-replace (sharing
+  # violation) or unreadable yields $null so the caller can skip just that file.
+  try {
+    $values = @{}
+    foreach ($line in [System.IO.File]::ReadAllLines($path)) {
+      $eq = $line.IndexOf("=")
+      if ($eq -gt 0) { $values[$line.Substring(0, $eq).Trim()] = $line.Substring($eq + 1).Trim() }
+    }
+    return $values
+  } catch { return $null }
+}
+
+function Find-NewestSaneGeometry {
+  # G2-lite (SPEC-2026-12-10): newest sane rect across ALL sessions' geometry ini
+  # files; ties broken by the lexicographically largest file name so the choice is
+  # deterministic. Each candidate is read in its own try/catch.
+  $best = $null
+  $bestUpdatedAt = [long]-1
+  $bestName = ""
+  $candidates = @()
+  try { $candidates = @(Get-ChildItem -LiteralPath $StateDir -Filter "geometry-*.ini" -ErrorAction Stop) } catch { return $null }
+  foreach ($candidate in $candidates) {
+    $candidateRect = $null
+    try {
+      $values = Read-GeometryIni $candidate.FullName
+      if ($null -eq $values) { continue }
+      # Missing/empty geometry keys must skip the candidate per spec:
+      # [long]/[int] casts of $null or "" quietly become 0 instead of throwing.
+      if ($null -eq $values["updatedAt"] -or "$($values["updatedAt"])".Trim().Length -eq 0) { continue }
+      if ($null -eq $values["x"] -or $null -eq $values["y"] -or $null -eq $values["w"] -or $null -eq $values["h"]) { continue }
+      $candidateUpdatedAt = [long]$values["updatedAt"]
+      $candidateRect = @{ X = [int]$values["x"]; Y = [int]$values["y"]; W = [int]$values["w"]; H = [int]$values["h"] }
+    } catch { continue }
+    if (-not (Test-RectSane $candidateRect)) { continue }
+    if ($candidateUpdatedAt -gt $bestUpdatedAt -or ($candidateUpdatedAt -eq $bestUpdatedAt -and $candidate.Name -gt $bestName)) {
+      $best = $candidateRect
+      $bestUpdatedAt = $candidateUpdatedAt
+      $bestName = $candidate.Name
+    }
+  }
+  return $best
+}
+
 function Restore-Geometry([System.IntPtr]$hwnd) {
   $rect = $null
   if ([System.IO.File]::Exists($geometryPath)) {
-    try {
-      $lines = [System.IO.File]::ReadAllLines($geometryPath)
-      $values = @{}
-      foreach ($line in $lines) {
-        $eq = $line.IndexOf("=")
-        if ($eq -gt 0) { $values[$line.Substring(0, $eq).Trim()] = $line.Substring($eq + 1).Trim() }
-      }
-      $rect = @{ X = [int]$values["x"]; Y = [int]$values["y"]; W = [int]$values["w"]; H = [int]$values["h"] }
-    } catch { $rect = $null }
+    $values = Read-GeometryIni $geometryPath
+    if ($null -ne $values) {
+      try {
+        $rect = @{ X = [int]$values["x"]; Y = [int]$values["y"]; W = [int]$values["w"]; H = [int]$values["h"] }
+      } catch { $rect = $null }
+    }
+  }
+  if (-not (Test-RectSane $rect)) {
+    # No sane own ini (missing or poisoned): fall back to the newest sane geometry
+    # from any previous session instead of the launch default (G2-lite).
+    $rect = Find-NewestSaneGeometry
   }
   $current = Get-RectFor $hwnd
   if (-not (Test-RectSane $rect)) {
@@ -622,8 +766,8 @@ function Restore-Geometry([System.IntPtr]$hwnd) {
   [QuocLiPrompt.Native]::MoveWindow($hwnd, $placed.X, $placed.Y, $placed.W, $placed.H, $true) | Out-Null
 }
 
-# (Geometry persistence happens at outcome resolution from the per-second tracked
-# rect below; the wrapper is the sole writer of geometry-<sessionId>.ini.)
+# (Geometry persistence: G1 writes on rect change every poll tick and once more at
+# outcome resolution; the wrapper is the sole writer of geometry-<sessionId>.ini.)
 
 # --- Outcome resolution (marker wins over window disappearance) ---------------
 
@@ -647,7 +791,7 @@ $sawWindow = $false
 $hwnd = [System.IntPtr]::Zero
 $windowDeadline = [DateTime]::UtcNow.AddSeconds(15)
 $lastRect = $null
-$nextGeometryCheck = [DateTime]::UtcNow.AddSeconds(1)
+$lastWrittenRect = $null
 
 while ($true) {
   $markerOutcome = Read-MarkerOutcome
@@ -663,7 +807,10 @@ while ($true) {
     }
     $hwnd = Get-ClassWindow $class
     if (Test-HwndAlive $hwnd) {
-      $lastRect = Get-RectFor $hwnd
+      # Keep the last SANE rect for the final write: a minimized/null rect here
+      # must not clobber the sane rect the poll ticks already tracked.
+      $markerRect = Get-RectFor $hwnd
+      if (Test-RectSane $markerRect) { $lastRect = $markerRect }
       Stop-GuiTree
     }
     break
@@ -675,9 +822,15 @@ while ($true) {
       $sawWindow = $true
       Restore-Geometry $hwnd
     }
-    if ([DateTime]::UtcNow -ge $nextGeometryCheck) {
-      $lastRect = Get-RectFor $hwnd
-      $nextGeometryCheck = [DateTime]::UtcNow.AddSeconds(1)
+    # G1 (SPEC-2026-12-10): sample rect every poll tick; write ini when a sane rect
+    # differs from the last written one (first sane sample writes immediately, even
+    # without a resize, which heals a poisoned ini on the next transaction).
+    $sampleRect = Get-RectFor $hwnd
+    if ($null -ne $sampleRect -and (Test-RectSane $sampleRect)) {
+      $lastRect = $sampleRect
+      if ($null -eq $lastWrittenRect -or $sampleRect.X -ne $lastWrittenRect.X -or $sampleRect.Y -ne $lastWrittenRect.Y -or $sampleRect.W -ne $lastWrittenRect.W -or $sampleRect.H -ne $lastWrittenRect.H) {
+        if (Write-Geometry $sampleRect) { $lastWrittenRect = $sampleRect }
+      }
     }
     Start-Sleep -Milliseconds 250
     continue
@@ -724,10 +877,8 @@ while ($true) {
 
 if ($null -eq $outcome) { exit 4 }
 
-if ($null -ne $lastRect) {
-  $stamp = [DateTimeOffset]::UtcNow.ToUnixTimeMilliseconds()
-  $body = "[window]\`nx=$($lastRect.X)\`ny=$($lastRect.Y)\`nw=$($lastRect.W)\`nh=$($lastRect.H)\`nupdatedAt=$stamp\`n"
-  Write-AtomicText $geometryPath $body | Out-Null
+if ($null -ne $lastRect -and (Test-RectSane $lastRect)) {
+  Write-Geometry $lastRect | Out-Null
 }
 
 # --- Publish protocol: publish BEFORE cleanup, LAUNCH_FAILURE never publishes ---
