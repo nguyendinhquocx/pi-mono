@@ -47,6 +47,12 @@ const listing = await env.listFiles(".", { exclude: ["node_modules"] }, context)
 // { ok: true, value: { entries: [{ path: "src", kind: "directory" }, { path: "src/a.ts", kind: "file" }], truncated } }
 ```
 
+The deployed daemon goes to the remote's Tools folder, where its system keeps such files
+([docs/paths.md](docs/paths.md)): `~/Library/Application Support/Pi/Tools` on macOS, `~/.local/share/pi/tools` on Linux and Android (pi-env
+follows no `XDG_*` variable), `%LOCALAPPDATA%\Pi\Tools` on Windows. `remoteToolsDir(remote)` names
+it for a detected system; `envPathsOn(platform, env, home)` gives pi-env's folders (data, state, Tools) on any
+platform, and `pi-env paths` prints them on a machine.
+
 `nodePlatform(await connection.info())` gives the remote system in Node's names (`win32`, `darwin`, `x64`, `arm64`),
 as `process.platform` and `process.arch` spell them.
 
@@ -54,6 +60,19 @@ as `process.platform` and `process.arch` spell them.
 daemon: raw output, input, resizing and its exit code, for interactive terminals. `localDaemon()` is the daemon for this
 machine, for terminals without SSH (`new Connection({ command: [localDaemon()] })`). Terminals are not supported on
 Windows yet.
+
+With `keep: { scope, tag? }`, the program outlives the connection, as under `dtach`: a holder process on the machine
+keeps it and the last 4 MiB of its output. `listTerminals(connection, scope)` lists a scope's kept terminals,
+`attachTerminal(connection, { scope, id, from, onData })` reattaches and replays the output from an offset (`onData`
+gets each chunk's offset), `terminal.detach()` ends an attachment and `closeTerminal` (or `terminal.close()`) kills the
+program. A daemon released before it, or on Windows, reports `not_supported` (`hello.features` lacks `keptPty`).
+
+```ts
+const terminal = await openTerminal(connection, { cwd, cols: 80, rows: 24, keep: { scope: "p4" }, onData });
+// Later, from another connection:
+const [kept] = await listTerminals(connection, "p4");
+const again = await attachTerminal(connection, { scope: "p4", id: kept.id, from: seen, onData });
+```
 
 `openProcess(connection, options)` runs a program with plain pipes, for programs that speak a protocol on stdin and
 stdout, such as an MCP server: `write()` and `closeStdin()` for its input, raw stdout and stderr bytes through

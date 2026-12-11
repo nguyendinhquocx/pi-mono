@@ -5,7 +5,8 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
-import { BACKGROUND_CONTEXT as context, SessionWorkspace, type Source, sessionOf } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type Source, sessionOf } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { BROWSER_SKIP, DESKTOP, ids } from "@earendil-works/p4/v1/testing";
 import { TranscriptProbe } from "../../../test/plugins/transcript-probe/contract.ts";
 import { pageWorld } from "../../things/test/page-world.ts";
@@ -74,7 +75,8 @@ describe("code mode's card in a transcript", { skip: BROWSER_SKIP }, () => {
 			})()`);
 			assert.equal(shown.calls, "2 calls, 1 failed");
 			assert.ok(shown.code.includes("tools.probe_tool"));
-			assert.deepEqual(shown.nested, ["Probed", "mystery"]);
+			// A short call's arguments, kept whole by code mode, reach its card: "Probed it".
+			assert.deepEqual(shown.nested, ["Probed it", "mystery"]);
 			assert.deepEqual(world.page.browser.errors, []);
 			assert.deepEqual(world.page.server.errors, []);
 		} finally {

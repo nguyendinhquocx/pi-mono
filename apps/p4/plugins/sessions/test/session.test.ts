@@ -18,10 +18,8 @@ import {
 	BACKGROUND_CONTEXT as context,
 	contribute,
 	defineFacet,
-	type MachineId,
-	MachineV1,
-	ModelProviderV1,
 	mayMake,
+	NO_KIND,
 	type P4Principal,
 	type Party,
 	type PluginFacet,
@@ -29,21 +27,22 @@ import {
 	sessionOf,
 	type ThingId,
 	ThingsList,
-	ThisDevice,
 	ticksOf,
 	until,
 	type ViewId,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { callerKey, MachineHosts, OneThing } from "@earendil-works/p4/v1/server";
+import { type MachineId, MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
+import { callerKey, OneThing } from "@earendil-works/p4/v1/server";
+import { MachineHosts } from "@earendil-works/p4/v1/server/environments";
 import { ids, testModelProvider } from "@earendil-works/p4/v1/testing";
+import { BY, refused } from "../../../test/things/kind-server.ts";
+import { TestArea } from "../../../test/things/kinds.ts";
 import { eventually, within } from "../../../test/until.ts";
 import { TestBox } from "../../environments/test/test-machine.ts";
-import { NotesKind } from "../../notes/contract.ts";
 import notesServer from "../../notes/server.ts";
-import { NO_KIND } from "../../things/contract.ts";
-import { BY, refused } from "../../things/test/kind-server.ts";
-import { TestArea } from "../../things/test/kinds.ts";
 import {
 	FIRST_DEFAULTS,
 	type SessionDefaults,
@@ -214,7 +213,7 @@ describe("making a session", () => {
 		await refused(
 			s.session("Refused", { model: { provider, model: ids.model("no-such-model"), thinking: "off" } }),
 			"forbidden",
-			"modelNotOffered",
+			"modelNotOfferedHere",
 		);
 		// The agent thing's `deleted` runs once the make is refused (the things layer's job).
 		await eventually(rows, (count) => count === before);
@@ -296,7 +295,7 @@ describe("making a session", () => {
 		assert.ok((await s.n.granted(ann, secret!, agent)).includes("stop"), "its maker: Admin");
 		assert.deepEqual(
 			await ticksOn(secret!, agent, { kind: "worker", session: secret! }),
-			["configure", "read"],
+			["archive", "configure", "read"],
 			"its own agents in it: Configure",
 		);
 		await assert.rejects(s.n.granted(bob, secret!, agent), "Bob, an Editor from above: nothing");
@@ -440,7 +439,7 @@ describe("a session's own agents and a setup agent (ERNDL-1503)", () => {
 		// Configure on their own agent thing.
 		assert.deepEqual(
 			await ticksOn(session, await s.agentOf(session), agents),
-			["configure", "read"],
+			["archive", "configure", "read"],
 			"own agents configure their agent thing",
 		);
 		await onWorkspace(

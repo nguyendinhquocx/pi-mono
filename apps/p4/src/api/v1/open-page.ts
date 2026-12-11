@@ -6,9 +6,9 @@
 
 import type { Context } from "@earendil-works/chord/context";
 import { type P4Principal, SIGN_IN_STORAGE } from "@earendil-works/p4/v1";
-import { SignIns } from "@earendil-works/p4/v1/server";
+import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
+import { type TestServer, testServer } from "@earendil-works/p4/v1/testing";
 import { Browser, type Viewport } from "./browser.ts";
-import { type TestServer, testServer } from "./testing.ts";
 
 /** A person a page is signed in as. */
 export type PagePerson = Extract<P4Principal, { readonly kind: "person" }>;

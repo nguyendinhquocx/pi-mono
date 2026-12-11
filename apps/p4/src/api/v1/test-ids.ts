@@ -2,14 +2,11 @@
 // (`ids.workspace("w1")`), so a test's ids are as typed as the code's. Types only: each returns its argument.
 
 import type { Brand, Contract } from "@earendil-works/chord";
-import type { EntryId } from "@earendil-works/pi-durable";
-import type { ConversationKey } from "../../../plugins/harness/contract.ts";
-import type { ModelId } from "../../../plugins/providers/contract.ts";
-import type { IdOf } from "../../../plugins/things/kind.ts";
 import type {
 	EpochMs,
 	FolderPath,
 	GroupId,
+	IdOf,
 	KindName,
 	PersonId,
 	PluginName,
@@ -18,7 +15,10 @@ import type {
 	SignInId,
 	ThingId,
 	WorkspaceId,
-} from "./ids.ts";
+} from "@earendil-works/p4/v1";
+import type { ConversationKey } from "@earendil-works/p4/v1/harness";
+import type { ModelId } from "@earendil-works/p4/v1/providers";
+import type { EntryId } from "@earendil-works/pi-durable";
 
 /** A kind or interface whose things' ids `ids.thing(id, Kind)` makes (`IdOf<typeof Kind>`). */
 type OfKind = { readonly contract: Contract; readonly "~interface"?: unknown };
@@ -49,7 +49,7 @@ export const ids = {
 	folder: (path: string) => path as FolderPath,
 	/** A view's or an app's id, its text kept in the type (as `plugin(...).view` keeps it). */
 	view: <const S extends string>(id: S) => id as Brand<S, "view">,
-	/** A conversation's key (Durable's conversation id as decimal text, `"1"` the main one). */
+	/** A conversation's key (Durable's conversation id as decimal text; `"1"` its root, `ROOT_CONVERSATION`). */
 	conversation: (key: string) => key as ConversationKey,
 	/** A transcript entry's id (Durable's `EntryId`). */
 	entry: (id: number) => id as EntryId,
@@ -62,3 +62,6 @@ export const ids = {
 	/** A sign-in's id (another authenticator's, a fixture's). */
 	signIn: (id: string) => id as SignInId,
 } as const;
+
+/** Durable's root conversation's key: a test session's main conversation, until a test names another main. */
+export const ROOT_CONVERSATION = ids.conversation("1");

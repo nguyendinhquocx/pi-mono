@@ -1,7 +1,7 @@
 // German catalog for pi.prompt.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../prompt/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/prompt";
 
 export const catalog = {
 	namespace: "pi.prompt",
@@ -18,6 +18,14 @@ export const catalog = {
 		saved: "Gespeichert",
 		agentsFilesTitle: "AGENTS.md-Dateien",
 		agentsFilesNote: "Fügt AGENTS.md-Dateien zum Prompt des Agenten hinzu.",
+		agentsFilesReading: "Wird gelesen…",
+		agentsFilesNone: "Hier gelten keine AGENTS.md-Dateien.",
+		agentsFilesFailed: "Die AGENTS.md-Dateien konnten nicht gelesen werden.",
+		agentsFilesOther: "Hier gilt eine nähere AGENTS.md-Einstellung.",
+		agentsFilesDenied: "Die AGENTS.md-Dateien auf diesem Rechner können nicht angezeigt werden.",
+		agentsFilesNowhere: "Diese Sitzung arbeitet auf keinem Rechner.",
+		agentsFilesSession: "Der Agent dieser Sitzung bekommt:",
+		agentsFilesNew: "Neue Sitzungen hier bekommen:",
 		serverGlobal: "Der Rechner dieses Pi (global)",
 		machineGlobal: "Der Rechner der Sitzung (global)",
 		workingFolder: "Vom Arbeitsordner aufwärts",

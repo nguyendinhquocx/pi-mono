@@ -1,10 +1,9 @@
 // The texts of the things plugin's page components (Settings, Share, Add, Invite, Move): the
-// plugin's own catalog, apart from the base's `messages.ts` (which `/v1` re-exports), so a live apply of the things
+// plugin's own catalog, apart from the base's `messages.ts` (which `/v1` exports), so a live apply of the things
 // plugin changes them with the components.
 
-import { formatTime } from "@earendil-works/p4/v1";
+import { formatTime, type Rung } from "@earendil-works/p4/v1";
 import { thingsPlugin } from "./plugin.ts";
-import type { Rung } from "./rungs.ts";
 
 /** How `linkUntil` shows a link's expiry: one options object, so Chord keeps one formatter per reader's language. */
 const UNTIL: Intl.DateTimeFormatOptions = { dateStyle: "medium", timeStyle: "short" };
@@ -33,8 +32,10 @@ export const page = thingsPlugin.messages(
 			showsThingsLine: (place: string) => `Off: nothing from ${place} is inherited here.`,
 			// A workspace's Settings face (`workspace-settings.tsx`).
 			hereHeading: "Here",
-			sharePeople: "People and agents",
 			searchPeople: "Search people and agents",
+			/** A party's row in Share: the reader's own, and the mark of someone who has the place open now. */
+			partyYou: (name: string) => `${name} (you)`,
+			hereNow: "Here now",
 			fromHeading: (place: string) => `From ${place}`,
 			newHere: "New here",
 			hiddenHere: (count: number) => `Disabled here (${count})`,
@@ -135,7 +136,7 @@ export const page = thingsPlugin.messages(
 			byRemoved: "someone removed",
 			bySystemOwner: "the system, as the owner",
 			bySystemMaker: "the system, as its maker",
-			bySystemOwnAgents: "the system, as this session's own agents",
+			bySystemOwnAgents: "the system, as this place's own agents",
 			byPlugin: (name: string) => `the plugin ${name}`,
 			privateLabel: "Private",
 			privateHint: "Inherited roles stop here; inherited Admins still come in.",
@@ -183,7 +184,7 @@ export const page = thingsPlugin.messages(
 			deleteTitle: (name: string) => `Delete “${name}”?`,
 			deleteOpen: "Delete…",
 			deletePlaceText:
-				"It goes with everything in it: the places and sessions below, and every thing living there, including ones you can't see. This can't be undone.",
+				"It goes with everything in it: the places below, and every thing living there, including ones you can't see. This can't be undone.",
 			deleteNote: "Delete removes it for everyone, everywhere.",
 			hideNote: (place: string) => `Disable here turns it off at this place and below; it stays in ${place}.`,
 			hiddenOverride: "Disabled here: none of these apply here and below.",
@@ -276,6 +277,7 @@ export const page = thingsPlugin.messages(
 			fromPlace: (place: string) => `from ${place}`,
 			readOnlyFrom: (place: string) => `From ${place} · read only here`,
 			hideFrom: (place: string) => `From ${place} · Disable here`,
+			editWhereItLives: "Edit where it lives ›",
 			manage: "Manage",
 			moveOpen: "Move…",
 			move: "Move",
@@ -318,28 +320,11 @@ export const page = thingsPlugin.messages(
 					: `${count} uses of groups that can't be used there are removed`,
 			moveChoices: (count: number, what: string, thing: string) => `${what}: ${count} here use ${thing}`,
 			moveUnseenThing: "a thing you can't see",
-			moveArchivedLeftOut: "Archived sessions below aren't counted.",
+			moveArchivedLeftOut: "Archived places below aren't counted.",
 			movedTo: (name: string, to: string) => `${name} moved to ${to}`,
 			moveUndo: "Undo",
 			// A row's ⋯ where its tap opens the thing (`HereRows`' `tap: "open"`).
 			rowActions: (name: string) => `Actions for ${name}`,
-			// The agents' `open` tool's card (`open-card.tsx`).
-			cardShowed: "Showed a thing",
-			cardShowing: "Showing a thing",
-			cardShowedThings: (count: number) => (count === 1 ? "Showed a thing" : `Showed ${count} things`),
-			cardShownTo: (name: string) => `shown to ${name}`,
-			cardShown: "shown",
-			cardShowedSomething: "Showed something",
-			cardOpen: "Open",
-			// The agents' `rename` tool's card (`rename-card.ts`).
-			cardRenamed: "Renamed to",
-			cardRenaming: "Renaming to",
-			cardRenamedTimes: (count: number) => (count === 1 ? "Renamed once" : `Renamed ${count} times`),
-			// The agents' `remove` tool's card (`remove-card.ts`).
-			cardRemovedThing: "Removed a thing",
-			cardRemovedPlace: "Removed a place",
-			cardRemoving: "Removing",
-			cardRemovedTimes: (count: number) => (count === 1 ? "Removed one" : `Removed ${count}`),
 		},
 	},
 	"page",

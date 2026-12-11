@@ -27,21 +27,14 @@ import * as Elanor from "@earendil-works/elanor-react";
 import * as v1 from "@earendil-works/p4/v1";
 import { type ConnectionState, contribute, defineFacet, type P4Principal } from "@earendil-works/p4/v1";
 import * as v1web from "@earendil-works/p4/v1/web";
-import {
-	Components,
-	followLinks,
-	HostProvider,
-	LinkBase,
-	PageConnection,
-	PageRoot,
-	startPageHistory,
-	useRegistry,
-} from "@earendil-works/p4/v1/web";
+import { Components, HostProvider, LinkBase, PageConnection, PageRoot, useRegistry } from "@earendil-works/p4/v1/web";
 import * as Marked from "marked";
 import * as React from "react";
 import * as jsx from "react/jsx-runtime";
 import * as ReactDom from "react-dom";
-import { createRoot } from "react-dom/client";
+import * as ReactDomClient from "react-dom/client";
+import { followLinks } from "../api/v1/follow-links.ts";
+import { startPageHistory } from "../api/v1/route.ts";
 import {
 	forgetSignIn,
 	HEAD_SIGNED_OUT,
@@ -52,6 +45,7 @@ import {
 	SIGNED_IN_PATH,
 	TOKEN_PROTOCOL,
 } from "../app.ts";
+import { thingsPageFacet } from "../things/page-registries.ts";
 import { composedComponents } from "./components.ts";
 import { SignedOut } from "./signed-out.tsx";
 import { TooOld } from "./too-old.tsx";
@@ -94,7 +88,7 @@ const pageFacet = defineFacet((host) => {
 });
 
 /** The page's one React root (the entry's page template has the element): the page, or the signed-out view. */
-const root = createRoot(document.getElementById("root")!);
+const root = ReactDomClient.createRoot(document.getElementById("root")!);
 
 /**
  * Renders `page` into the page's root. The page's CSP (`style-src 'self'`) blocks the inline `<style>` Base UI renders
@@ -175,6 +169,7 @@ function start(token: string): void {
 			react: React,
 			"react/jsx-runtime": jsx,
 			"react-dom": ReactDom,
+			"react-dom/client": ReactDomClient,
 			"@earendil-works/elanor-react": Elanor,
 			marked: Marked,
 			"@base-ui/react/accordion": BaseUiAccordion,
@@ -184,7 +179,10 @@ function start(token: string): void {
 			"@base-ui/react/popover": BaseUiPopover,
 			"@base-ui/react/tooltip": BaseUiTooltip,
 		} satisfies Record<(typeof KINDS.web.hostPackages)[number], object>,
-		core: [{ name: "pi.page", facet: pageFacet }],
+		core: [
+			{ name: "pi.page", facet: pageFacet },
+			{ name: "pi.things", facet: thingsPageFacet },
+		],
 		themes: false,
 		onConnection: (state) => {
 			connection = state;

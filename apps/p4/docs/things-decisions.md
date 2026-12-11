@@ -1,6 +1,6 @@
 # Things, workspaces and access: decisions
 
-The decisions behind the target API ([`target-api.md`](target-api.md)), items 1 to 238, newest last, with who decided
+The decisions behind the target API ([`target-api.md`](target-api.md)), items 1 to 247, newest last, with who decided
 and why. Later items win over earlier ones; `target-api.md` states the result and wins where an old item differs. Items
 marked RECOMMENDED or "main session, reversible" were decided without Mario and stand unless he overturns them. Items
 228 and 229 (roles, making) list the items they supersede in their own text; of those, only the newest two (225, 227)
@@ -613,7 +613,7 @@ problem and recommendation.
      120 addendum: the coding tools keep Durable's tool names read, write, edit, bash (recorded exception); in a plugin
      with several kinds, tools are named after the kind's noun (`skills_read`), not the plugin's.
      120 addendum 2: a store's contract moves from store.ts to contract.server.ts as soon as another plugin or the API
-     (/v1/server re-exports) reads it (providers: LoginStore, SignIns, CatalogStore), to keep the base graph free of
+     (/v1/server re-exports; since 245, the plugin's own entry point `/v1/server/<plugin>`) reads it (providers: LoginStore, SignIns, CatalogStore), to keep the base graph free of
      the plugin's server implementation.
 121. DECIDED (main session, 2026-11-26 night, slice 3 push A round 1; reversible, for Mario to confirm): the picker
      offers parties by the caller's effective presence (inheritance and hides, the owner skipping presence); `Group`
@@ -689,7 +689,8 @@ problem and recommendation.
      a task, ConversationHandle submit/abort/waitForIdle, Submission.wait, api.agent().tools, api.models); the core's
      special cases become a generic `HarnessPlugins` registry (extension always installed, opened before resume, held
      on every HeldThings value unfolded with its published grant, givable). /v1/worker exports the things plugin's
-     worker contract (base file, so third-party plugins can give the agent tools). Stored names move to `subagents.*`
+     worker contract (base file, so third-party plugins can give the agent tools; since 247 the harness's own
+     contract, `/v1/worker/harness`). Stored names move to `subagents.*`
      with migrations (kind, doc, task names; decision 125; collapsed at release, ERNDL-1192), no harness.* deviation;
      if Durable cannot migrate a stored task's name cleanly, harness2 reports before keeping the old task names.
 136. DECIDED (main session, 2026-11-27 morning, amends 135's names; reversible): harness2's option (a). New names:
@@ -877,8 +878,8 @@ problem and recommendation.
      - **Request answer type:** `RequestOutcome` (`/v1`), `{ kind: "made"; request; thing } | { kind: "declined";
        request; why? }`.
      - **Conversation keys:** `ConversationKey` (main's `str({ max: 20, pattern: "^[1-9][0-9]*$" })`) is Durable's
-       `ConversationId` as decimal text; `conversationKey(id)` in `/v1` is the one helper; `MAIN_CONVERSATION` is
-       `conversationKey(ROOT_CONVERSATION_ID)`.
+       `ConversationId` as decimal text; `conversationKey(id)` in `/v1` is the one helper; the main conversation is
+       the agent thing's `main`, not a key (item 241).
      - **Target tables:** `things.things` gains `familyMember`, `version`, `config`; new `things.pending-makes`,
        `things.seeds`, `things.requests`, `things.approvals`, `things.secrets` (a vault reservation is a row with
        `reserved: true`), `things.preferences`; deletion keeps `things.pending` (since T1's polish a persisted job,
@@ -977,7 +978,8 @@ problem and recommendation.
        nothing (D153 Q1). Chord's shared entries go ([ERNDL-1292 Chord: `<package>/kind` resolves to the loaded plugin
        across roots](https://linear.app/earendil/issue/ERNDL-1292) reversed in part by [ERNDL-1305 Chord: remove shared
        entries](https://linear.app/earendil/issue/ERNDL-1305)). Cost: a built-in kind re-exported by `/v1` is a base
-       input, so editing its `contract.ts` needs a restart.
+       input, so editing its `contract.ts` needs a restart. (Built-in kinds through `/v1` and this cost are superseded
+       by 245: a built-in's contract is its own entry point, bundled as a copy, and an edit of it is a reload.)
      - **Make naming:** `input` and `resolved` (was `create.input`, `create.resolved`), the hook `making` (was
        `created`), `makeThing` (was `createThing`), the page part `Make` with `MakeProps` and `FamilyMemberMake`,
        `Things.make`, the pending make's phase `making`; agent tools keep `<kind>_create` (149, model-facing English).
@@ -992,7 +994,8 @@ problem and recommendation.
      needed with the files](https://linear.app/earendil/issue/ERNDL-1294); reverses 139's rebuild, 139's imports through
      `/v1` stand): **a base change answers "restart needed"; nothing is rebuilt or restarted live.** Any change of what
      a base read (the page's, the terminal's, the session workers', the server's own: the API's modules with every
-     built-in kind's `contract.ts` they re-export, the base files, Chord) makes the apply answer "restart needed" with
+     built-in kind's `contract.ts` they re-export (since 245: the API's modules and the things layer, no plugin's
+     contract), the base files, Chord) makes the apply answer "restart needed" with
      the changed files (Chord's `Plugins.changedBase`; the kit's `restartNeeded`), every save completed before the apply
      counted; the server's restart applies it: workers resume through Durable, pages reload on the new base. Why
      (Mario): "if the server needs a restart in that case anyways, machinery to restart the pages and workers is kinda
@@ -1241,12 +1244,14 @@ problem and recommendation.
      commit that makes them due (`tx.start`; the first three keyed by the thing or the workspace, one run each; a
      sign-out unkeyed, one run per commit that removed persons), persisted with `resume: "rerun"` (the work is safe to
      repeat). A run waits for what it needs with `until` (a plugin serving the kind with a member that reads the thing's
-     declaration; the sign-in plugin's `SignOuts`), looks each hook up as it calls it (a plugin reloaded during the one
+     declaration; some plugin's step in `PersonsRemoved`), looks each hook up as it calls it (a plugin reloaded during the one
      before is called on its new code, one gone is skipped), retries what throws with backoff (1 s doubling to 60 s,
      without end, its attempts and last error in the run's state), and is never given up: Chord ends a run cut off by
      five crashes in a row (`restart_limit`, across process starts, since a crash kills the process), and its finish
      starts it again carrying the incarnation of the process the finish ran in; in that process the run waits for new
-     code (another registration of the kind's hooks or family member, of any hooks for a telling, another `SignOuts`;
+     code (another registration of the kind's hooks or family member, or of the cleanup of an owner holding a record of
+     the thing, for a retirement; of any hooks for a telling; another `PersonsRemoved` contributor or step; each
+     compared by value;
      the removal, the store's own code, for the next process), and a later process start retries it at once (possibly
      new code), so a hook still broken crashes at most five times per process start, each reported. A kind's
      registration is compared by its contribution's value: a registry composes new entries for every kind when one
@@ -1829,7 +1834,8 @@ builds it.
        wait whose settings changed meanwhile, so a submit never runs on a model chosen before. Rejected: readiness
        taking the settings value (two waiters holding values read at different times re-asked each other endlessly).
      - **The `model` requirement** checked as the server just before a make's commit, not in it: the models a new
-       session's agents are offered come from the providers plugin's objects, which no commit reads.
+       session's agents are offered come from the providers plugin's objects, which no commit reads. (Since 250 a
+       generic `check` requirement the sessions plugin supplies; the timing stands.)
      - **A test kind for other plugins' tests** (`testModelProvider`, `/v1/testing`): its own store and its own
        `ModelDefinitions` and `ModelProviderCode` entries, shipped as source with the API so an installed release finds
        it.
@@ -2164,7 +2170,9 @@ builds it.
        run, each call's slot, queued inputs, a failure, compactions); a value marks only the slices whose object
        changed, and listeners hear once per animation frame. A token re-renders the streaming row alone.
      - **Markdown by block:** settled blocks are lexed once and drawn once (memoized by their source); only the open
-       last block is lexed again as text arrives.
+       blocks are lexed again as text arrives: the last, and the one before it while the last one's first line is
+       incomplete (`#` alone is a heading, `#12959` continues the paragraph above). A reference link whose definition
+       comes later resolves once the answer is committed.
      - **Only rows near the viewport:** those within 1.5 viewports each way, between two spacers; a row's height
        measured in the commit that draws it, before the rows are placed again (a row far taller than its estimate
        drawn above the viewport moves the scroll position by the difference, the browser's anchoring: placed against
@@ -2353,7 +2361,7 @@ builds it.
      - **The trust boundary is the invite route:** the posted name must be a text, 1 to 200 characters once trimmed,
        else 400 and nothing written; the store's schema bounds it again.
      - **The link page stays plain HTML** (it runs before any sign-in, without the page's bundle; the CSP allows
-       stylesheets from the origin only): its name form links the page's own stylesheets (Inter, the brand's tokens)
+       stylesheets from the origin only): its name form links the page's own stylesheets (Niphra Sans, the brand's tokens)
        and a stylesheet the sign-in plugin serves beside each provider's page (`link.css`), setting it in Elanor's
        tokens as Elanor's Field, Input and primary Button do. Rejected: drawing the link page through the React page
        (a base change for one form).
@@ -2815,9 +2823,10 @@ builds it.
      their acts on a person, are `AllPeople`'s** (target §10). `AllPeople {}` lists every person with their roles by
      live place and their groups (owners only, one of the World's Pi-wide lists); the sign-in plugin's
      `PeopleSignIns {}` counts each person's sign-ins, joined on the page. `removePerson({ person })` removes them in one
-     commit (row, role rows, memberships, marks, the links they made) and ends their sign-ins after it;
-     `endSignIns({ person })` ends them only; both refuse an owner as the person, the caller included (one's own
-     sign-ins end on `/me`). The acts are not `Person`'s: removing a person ends every hold of them, so a call over one
+     commit (row, role rows, memberships, marks, the links they made), and the plugins' steps for removed persons end
+     their sign-ins after it (`PersonsRemoved`); the sign-in plugin's `PeopleSignIns.endSignIns({ person })` ends them
+     only; both refuse an owner as the person, the caller included (one's own sign-ins end on `/me`). Removal is not
+     `Person`'s: removing a person ends every hold of them, so a call over one
      could not answer. **A newcomer's person is made by the link** (`madeBy` the link's source): a revoke with
      `removePeople` retires the link for the write's cleanup, which removes the persons it made of whom nothing else is
      left (the automated sources' rule), their sign-ins ended; a link's people (`LinkRow.people`) list those it made too,
@@ -2973,5 +2982,157 @@ builds it.
        kind's things are (184).
      - **The backup's "new Pi"** is one with no session anywhere: a workspace of another kind leaves it new.
      - **Tests** use the test kinds instead: tests on an in-process host the area (`test.area`,
-       `plugins/things/test/kinds.ts`), tests on a real server the places test plugin (`test/plugins/places`, with a
+       `test/things/kinds.ts`), tests on a real server the places test plugin (`test/plugins/places`, with a
        make form and a make tool).
+
+## Subagents (ERNDL-1631, 2026-12-09)
+
+241. DECIDED (Mario, ERNDL-1631): **the main conversation is a choice on the agent thing: A's `main`.** Stored on A's
+     row (the server the one writer, Durable's root at the make and for sessions stored before), changed with `setMain`,
+     followed by the worker in `SessionSettings` like a conversation's model and location; no Durable document of its
+     own. Pages read it from A and draw nothing of another conversation until A answers. "Main only" is a
+     conversation's record (`owner` unset), never its id. Why: a fork of main gets a new id; every place that assumed
+     main = 1 would act on the wrong conversation, and the server already holds the session's choices.
+242. DECIDED (Mario, ERNDL-1631): **the subagents' registry is A's per-conversation rows**, with no Durable document of
+     our own for what the server holds. On his behalf (the main session, ERNDL-1631): a subagent's row of choices
+     carries its name, unique in the session (index `by_name`), the entry a fork read up to (`forkedAt`) and a one-shot's
+     reply schema, beside its model, location and tools allowlist; `addAgent` registers it with those first choices in
+     one write, for the session's agents only; whether it is archived is its conversations row's (`archived`, the one
+     place: A's two lists split by it and the worker follows it). The spawn's order: the Durable conversation (idle,
+     nothing submitted) and its anchor, then A's row, then the task. A spawn cut off before A's row leaves an idle
+     conversation and its anchor that no row names; the worker ends such anchors when the harness opens.
+243. DECIDED (Mario, ERNDL-1631, from ERNDL-726: "single shot codemode agent() should get a tool to return its
+     structured response that automatically terminates the run"): **a one-shot subagent with a schema answers through
+     `reply`**, a direct tool of its conversation alone whose parameters are the schema: Durable checks the arguments as
+     for every tool, a valid call ends the run, and `answer` gives the value as `result`. A run that ends without it is
+     asked once more ("Call the reply tool with your result; your answer must be its arguments."); a second run
+     without it answers its last text and no result.
+
+## The AGENTS.md files a session reads, shown in its Settings (ERNDL-1629)
+
+244. SUPERSEDED by 247. DECIDED (David, ERNDL-1629): **seen from a session, the AGENTS.md files' Settings part shows the files the
+     session's main conversation's agent gets now in one row under the switches, read only, from a worker object.**
+     One `TextRow` (`whole`) lists them, one path a line, in prompt order, each path whole and wrapped, the home of the
+     machine it was read on shown as `~`. One line under the switches instead for "Reading…", a failed read, "No
+     AGENTS.md files apply here." when none is held or none is found; Not available when the object can't be held. At
+     Global or a project the part shows only the note and the switches. Why one row: the paths say where each file
+     comes from, so a list per switch added rows without telling more.
+     - **Only under the thing in effect:** the read names the AGENTS.md files thing it comes from (the agents' nearest
+       held one); seen under another (a nearer one overrides it), the part says in one line that a nearer setting
+       applies instead of showing files that are not this thing's.
+     - **Where it comes from:** `PromptContext` (`pi.prompt.context`, plugin-internal), served on the session's worker
+       and admitted with `admitBySessionAccess` (anyone who may read the session). Its `agentsFiles` are what the
+       worker's loads read for the conversation's location, by the switches of the nearest AGENTS.md files thing the
+       agents hold: the same read a request takes. It reads again on every watcher report, a switch turned, a change
+       of what the agents hold or of where the conversation works: no timers. One local object per conversation
+       follows them, however many people hold the context.
+     - **Why a worker object, not a report to the server:** nothing is stored, and a holder always sees the worker's
+       current read, which is what the agent gets; a report would be a copy that goes stale and needs a table.
+     - **The cost:** holding it wakes the session's worker, as the transcript does. Subagents' files later.
+
+245. DECIDED (David, ERNDL-1629), pending Mario's yes for the Durable part: **an AGENTS.md file's prompt section is
+     keyed by the file's full path, prefixed with its machine's name on another machine than the server's.** The part
+     gives a heading section (`project_context`, "Project-specific instructions and guidelines:", or the one line "No
+     AGENTS.md files apply here.") and one untagged section per file the worker's loads know at any place. A file read
+     on This device (the server's machine) is keyed by its plain path; one read on another machine by `<machine
+     name>:<path>` (`gpu:/Users/david/.pi/p4/AGENTS.md`), the name people gave the machine, as the agents hold it (a
+     rename changes the keys: accepted). A request renders the sections of its conversation's files and leaves the
+     others out. Why path keys: with numbered keys a file inserted in a middle folder shifted every later file into
+     another section, re-sending them all; keyed by path, an edit or a new file sends only that file's section, and
+     the model's update line names the file. Why the machine: two machines may have a file at one path (the same home
+     path on both), which then needs two sections. What replaced the count: the loads keep the set of keys
+     (`AgentsLoads.keys`, merged in prompt order) and tell its changes (`onKeys`), so the part is given again with a
+     section more or less; a file gone from every place drops its section. Durable takes any non-empty key for an
+     untagged section (the tag-name pattern only for tagged ones), which is the part needing Mario's yes.
+
+246. DECIDED (David, ERNDL-1629): **no "none" lines in the prompt; a load reads again as soon as a watcher reports.**
+     With no AGENTS.md file for a conversation the heading section `project_context` is left out, and with no
+     instructions text left `workspace_instructions` is too: nothing is sent, as pi does. The one-line "none" texts
+     kept those sections present because a section that came back out of order made Durable re-send the whole prompt;
+     since Durable appends a section that comes back, that reason is gone. The page keeps its own line ("No AGENTS.md
+     files apply here." in the Settings list). A load reads again in the background at each watcher report (every
+     switch on, one read at a time, one more when a report came during it), not at the next request: a request's
+     sections are fixed before they render, so a file created between two requests found only at the second's render
+     reached the model a request late.
+
+247. DECIDED (David, ERNDL-1629; supersedes 244): **the AGENTS.md files' Settings list comes from the server, at every
+     place.** The list under the switches shows the files an agent there gets: in a session its main conversation's,
+     at a project or Global a new session's, where its Session defaults start it (else This device's home).
+     - **From the server, never the worker** (Mario, Armin and David, 2026-12-10: completion and UI data never rely on a
+       session's worker, so they work before a session exists, as the skills in a first message will). The page holds
+       `AgentsFilesList { workspace, machine, folder }`, admitted by the machine rule; one server-local
+       `AgentsFilesAt` per location reaches the machine through the keeper, watches the candidates and looks again at
+       each report, for every holder. `PromptContext` on the worker goes, and Settings no longer wake a worker.
+     - **The switches applied on the page**, from the thing in effect at the place as the reader sees it. The agents'
+       nearest held thing differs only where roles differ (a None row on a nearer thing for the agents): accepted, as
+       the line then names the wrong thing in a rare case, against asking the server what a session's agents hold.
+     - **Checked, never read:** a file's size, through a link, says whether it counts; no file's text passes through
+       the server. Only an absence means no file; a machine that fails a check otherwise fails the look, so a lost
+       connection never shows as fewer files. The prompt still reads its own files on the worker (`loads.ts`,
+       unchanged).
+     - **Full paths:** the list shows each file's path as the prompt names it, no `~` for a home: one value, nothing
+       to resolve per machine.
+     - **Simple over rare cases:** a list that failed (a machine down at the first look) looks again only at the
+       keeper's next change or a later holder after the linger, with no retry timer; a stalled remote may hold up a
+       reload until its connection is declared lost.
+
+
+## The plugin API: contracts as entry points, the things layer in the base (ERNDL-1704, 2026-12-10)
+
+248. DECIDED (Mario, ERNDL-1704): **a plugin's public API is its contract files; built-ins and third-party plugins use
+     the same API, with no internal tier.** `@earendil-works/p4/v1`, `/v1/server`, `/v1/worker`, `/v1/web` and
+     `/v1/testing` export the base's own names and the package roots p4 pins (Chord's root less its raw definers,
+     Durable's, pi-ai's and pi-schema's whole), one instance per process. A built-in plugin's `contract.ts` and
+     `contract.<facet>.ts` are `@earendil-works/p4/v1/<plugin>` and `/v1/<facet>/<plugin>`, through four `exports`
+     patterns in `apps/p4/package.json`; nothing is generated. A plugin importing another's contract gets it bundled as
+     a tracked copy (Chord's build resolves an API subpath that is no host package through the patterns), so an edit of
+     a built-in's contract is a reload of its importers, never a restart. What must be one object across copies is
+     named: a registry by Chord, a React context by `namedContext(name, fallback)` (`/v1/web`). `test/api-surface.test.ts`
+     holds the boundaries (the entry points reach only `src/`, the base imports no plugin but in `/v1/testing`'s helpers,
+     no plugin's production code imports by path outside its folder); tests' deeper imports are pinned in
+     `test/api-surface-tests.json`, a list that may only shrink. Why (Mario): reloads stay leak-free with no module maps
+     to keep by hand, and what we ship in `/v1*` is what we support. Supersedes 172's built-in kinds through `/v1` and
+     its cost, 174's base input of the built-in kinds' contracts, 120 addendum 2's `/v1/server` re-exports and 135's
+     `/v1/worker` export of the things plugin's worker contract.
+249. DECIDED (Mario, ERNDL-1704): **the things layer is the base's** (`apps/p4/src/things`, served by the core facets
+     `pi.things` on the server and the page): the definitions behind `plugin()` (kinds, interfaces, workspaces, roles
+     and ticks, marks, selections), the runtime plugins call (`thingServer`, `thingPage`, hooks, lists) and its server
+     side (the store, tables, caches, access rules, server objects), exported from the base's entry points; the store
+     (`ThingsStore`) is internal to the base. The things plugin keeps its pages and components (Settings, Share, the
+     dialogs, the person and group pages) and its catalog (`/v1/things`). Why: as a plugin bundled into every importer,
+     its contexts and module state would be one per copy. Its names stay `pi.things.*`.
+250. DECIDED (the main session on Mario's behalf, ERNDL-1704): **the harness owns what a kind gives the agent:**
+     `thingHarness`, `thingTools`, `workspaceTools`, `SessionObjects`, `defineTool`, `getThing`, `makeAsAgents` and
+     their registries (`pi.harness.parts`, `pi.harness.interface-parts`, `pi.harness.kind-tools`) are the harness
+     plugin's worker contract (`/v1/worker/harness`), and the agents' things tools are its extension
+     `pi.harness.things` (namespace `pi__things__workspace`, the `Workspace` contract's agent form, unchanged), their
+     cards its web facet's. Registries live in memory: nothing stored changes.
+251. DECIDED (Mario: a generic record; its shape on his behalf, ERNDL-1704): **records any plugin binds to a thing,
+     with owners.** `ThingRecords` (`/v1/server`) reserves and commits a row (`owner`, `token`, `thing`) on the things
+     store's transaction line, atomic with the thing's make; the table keeps its stored name `pi.things.secrets` at
+     version 3 (an `owner` column, every older row the secrets plugin's; migrated, old stores tested). When the thing
+     is retired, `pi.things.retire` runs after the kind's `deleted` each record owner's `ThingCleanups` step, waiting
+     for an owner's step until its plugin contributes it. The things layer knows nothing of what a record holds; the
+     secrets plugin is its first owner (target §15). Replaces the things store's secret records.
+252. DECIDED (the main session on Mario's behalf, ERNDL-1704): **`PersonsRemoved`**: every plugin's step for persons
+     removed from the Pi, run by the things store's job after the commit that removed them (stored name
+     `pi.things.sign-out` kept), the job waiting until some plugin contributed one. Kept apart from `ThingCleanups`: no
+     stored row names whose step a removed person needs, and it runs after the commit, not inside a thing's
+     retirement. End sign-ins is the sign-in plugin's act: `PeopleSignIns.endSignIns({ person })` (owners only,
+     refusing an owner's sign-ins), no longer the things store's. Replaces the sign-in plugin's sign-out hook.
+253. DECIDED (Mario, ERNDL-1704: "why is anything model related in things?"): **a make's requirements are generic:**
+     `answer` (checked in the commit) and `check` (the workspace kind's own question, run as the server just before
+     the commit). The sessions plugin supplies its model check (`modelOfferedCheck`, `/v1/server/sessions`) and its
+     refusal `modelNotOfferedHere`; model choices, thinking levels and provider ids stay the harness's and the
+     providers'. Replaces 203's `model` requirement.
+254. DECIDED (the main session on Mario's behalf, ERNDL-1704): **`appView`'s `frame?: "own" | "app"`** replaces an
+     app's three chrome flags: `"own"` the app draws the page's top bar and the account; `"app"` the app says whether
+     the chrome shows, with `useChrome(visible)`. An own bar without the own account (only test apps used it) is gone.
+     `ChromeChoice` and `useChrome` are the chrome's (`/v1/web/chrome`, a named context).
+255. DECIDED (the main session on Mario's behalf, ERNDL-1704): **the invite address is the base's:** `INVITE_PATH`,
+     `/_p4/invite/` in `/v1` (beside `SIGN_OUT_PATH`), the page behind it served by the sign-in plugin, whose `invite`
+     provider keeps only its title. Links made under the old address stop working (no redirect: links expire, and
+     the test instance's data may be reset).
+256. DECIDED (Mario, ERNDL-1704): **host packages:** `react-dom/client` is one; any other path of a host package
+     (`@base-ui/react/menu`) is refused by Chord's build instead of bundled as a second copy, and offered on request (a
+     base change).

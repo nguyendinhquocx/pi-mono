@@ -29,6 +29,10 @@ jobs:
           sudo apt-get install -y libcairo2-dev libpango1.0-dev libjpeg-dev libgif-dev librsvg2-dev fd-find ripgrep
           sudo ln -s $(which fdfind) /usr/local/bin/fd
 
+      - name: Install system dependencies (macOS)
+        if: runner.os == 'macOS' && matrix.name != 'durable' && matrix.name != 'chord'
+        run: brew install fd ripgrep
+
       - name: Install dependencies
         run: npm ci --ignore-scripts
 

@@ -6,14 +6,12 @@
 
 import { join } from "node:path";
 import type { Context } from "@earendil-works/chord/context";
-import type { ProviderId } from "../../../plugins/providers/contract.ts";
-import { Things } from "../../../plugins/things/contract.server.ts";
-import { makeThing } from "../../../plugins/things/things-object.ts";
-import type { P4Principal } from "../../app.ts";
+import type { P4Principal, WorkspaceId } from "@earendil-works/p4/v1";
+import type { ProviderId } from "@earendil-works/p4/v1/providers";
+import { makeThing, Things } from "@earendil-works/p4/v1/server";
+import type { TestServer } from "@earendil-works/p4/v1/testing";
 import { ROOT } from "../../install.ts";
 import { FauxModelProvider } from "./faux-model-provider/contract.ts";
-import type { WorkspaceId } from "./ids.ts";
-import type { TestServer } from "./testing.ts";
 
 /** The test model provider plugin's directory, for `testServer({ plugins: [TEST_MODEL_PROVIDER] })`. */
 export const TEST_MODEL_PROVIDER = join(ROOT, "src", "api", "v1", "faux-model-provider");

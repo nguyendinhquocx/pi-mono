@@ -61,7 +61,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a sign-out the server refuses rejects, the page signed in",
-		file: "src/api/v1/sign-out.ts",
+		file: "plugins/sign-in/contract.web.ts",
 		find: "if (!response.ok && response.status !== 401) throw",
 		replace: "if (false) throw",
 		tests: [`${C}/test/account-menu.test.ts`],
@@ -82,7 +82,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "/me marks the row of the page's own sign-in",
-		file: "src/api/v1/sign-out.ts",
+		file: "plugins/sign-in/contract.web.ts",
 		find: "return token === null ? undefined : signInOf(token);",
 		replace: "return token === null ? undefined : token;",
 		tests: [`${C}/test/me-page.test.ts`],
@@ -416,7 +416,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "the page's holds are keyed by plugin and place",
-		file: "plugins/things/page-holds.ts",
+		file: "src/things/page-holds.ts",
 		// biome-ignore lint/suspicious/noTemplateCurlyInString: the source text searched for, a template literal there.
 		find: "key: `${item.plugin}:${place}`",
 		replace: "key: item.plugin",
@@ -438,7 +438,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "Sign out ends the sign-in the page started with",
-		file: "src/api/v1/sign-out.ts",
+		file: "plugins/sign-in/contract.web.ts",
 		find: "const token = sessionStorage.getItem(PAGE_SIGN_IN_STORAGE);\n\tif (token !== null) {",
 		replace: "const token = localStorage.getItem(SIGN_IN_STORAGE);\n\tif (token !== null) {",
 		tests: ["test/sign-out.test.ts"],

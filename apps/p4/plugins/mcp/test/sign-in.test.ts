@@ -15,36 +15,36 @@ import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import {
-	type AttemptId,
 	BACKGROUND_CONTEXT as context,
 	defineFacet,
-	FileVaultKind,
 	isChordError,
 	type P4Principal,
 	type PluginFacet,
 	until,
 	withTicks,
 } from "@earendil-works/p4/v1";
-import {
-	CredentialSignIns,
-	OneThing,
-	SecretRecords,
-	Secrets,
-	ServerRuntime,
-	withSecret,
-} from "@earendil-works/p4/v1/server";
+import type { Attempt, AttemptId } from "@earendil-works/p4/v1/providers";
+import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
+import { OneThing, ServerRuntime, ThingRecords } from "@earendil-works/p4/v1/server";
+import { CredentialSignIns } from "@earendil-works/p4/v1/server/providers";
+import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
+import { ids } from "@earendil-works/p4/v1/testing";
+import { type KindServer, kindServer, type Person } from "../../../test/things/kind-server.ts";
 import { eventually, within } from "../../../test/until.ts";
 import environmentsServer from "../../environments/server.ts";
-import { type Attempt, CredentialSignIn } from "../../providers/contract.ts";
 import { serveCredentialFlows } from "../../providers/credential-flows.ts";
 import { serveCredentialSignIns } from "../../providers/credential-sign-ins.ts";
+import { CredentialSignIn } from "../../providers/own.ts";
 import secretsServer from "../../secrets/server.ts";
-import { type KindServer, kindServer, type Person } from "../../things/test/kind-server.ts";
-import { MCP_FLOW, type McpServerId, McpServerKind, type McpStatus, type McpTransport } from "../contract.ts";
+import { type McpServerId, McpServerKind, type McpStatus, type McpTransport } from "../contract.ts";
+import { MCP_FLOW } from "../own.ts";
 import { mcpPlugin } from "../plugin.ts";
 import mcpServer from "../server.ts";
 import { McpStore } from "../store.ts";
 import { browse, type OAuthMcp, oauthMcp } from "./oauth-server.ts";
+
+/** The secrets plugin's records' owner on the things store: its name. */
+const SECRETS_OWNER = ids.plugin("pi.secrets");
 
 const ROOT = fileURLToPath(new URL("../", import.meta.url));
 
@@ -197,9 +197,11 @@ async function inSecrets(server: McpServerId, token: string): Promise<boolean> {
 
 /** The Secrets tokens bound to `server`. */
 async function bound(server: McpServerId): Promise<string[]> {
-	const records = await k.host.get(SecretRecords, {}, context);
+	const records = await k.host.get(ThingRecords, {}, context);
 	try {
-		return (await records.secrets.ofThing.page({ thing: server }, 50, context)).items.map(({ token }) => token);
+		return (await records.records.ofThing.page({ owner: SECRETS_OWNER, thing: server }, 50, context)).items.map(
+			({ token }) => token,
+		);
 	} finally {
 		records.release();
 	}

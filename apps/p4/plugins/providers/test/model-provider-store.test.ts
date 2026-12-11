@@ -16,29 +16,26 @@ import {
 	type WorkspaceId,
 	withCancel,
 } from "@earendil-works/p4/v1";
-import {
-	MAX_SECRET_VALUE_BYTES,
-	OneThing,
-	openNodeSqliteDatabase,
-	SecretRecords,
-	Secrets,
-	withSecret,
-} from "@earendil-works/p4/v1/server";
+import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
+import { OneThing, openNodeSqliteDatabase, ThingRecords } from "@earendil-works/p4/v1/server";
+import { MAX_SECRET_VALUE_BYTES, Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { fauxProvider } from "@earendil-works/p4/v1/worker";
 import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
+import { ThingsStore } from "../../../src/things/contract.server.ts";
+import { RecordWrites } from "../../../src/things/thing-records.ts";
 import { eventually } from "../../../test/until.ts";
-import { FileVaultKind } from "../../secrets/contract.ts";
 import { FileVaults, fileVaultKeyPath } from "../../secrets/file-vault.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { SecretRecordWrites } from "../../things/secret-records.ts";
-import { ModelProviderStore } from "../contract.server.ts";
 import { flowOf, ModelProviderInput, ModelProviderV1, type ProviderId } from "../contract.ts";
 import { serveBuiltInKind } from "../model-provider.ts";
+import { ModelProviderStore } from "../own.server.ts";
 import { providersPlugin } from "../plugin.ts";
 import { own } from "./own-ids.ts";
 import { type Person, type ProvidersServer, providersServer, storedProvider } from "./server-world.ts";
 import { workerWorld } from "./worker-world.ts";
+
+/** The secrets plugin's records' owner on the things store: its name. */
+const SECRETS_OWNER = ids.plugin("pi.secrets");
 
 const Kind = providersPlugin.thing("test-oauth", {
 	implements: ModelProviderV1,
@@ -713,11 +710,11 @@ describe("a new credential", () => {
 		const queued = Promise.withResolvers<void>();
 		const release = Promise.withResolvers<void>();
 		let armed = false;
-		const promote = SecretRecordWrites.prototype.commit;
+		const promote = RecordWrites.prototype.commit;
 		const promoteGate = t.mock.method(
-			SecretRecordWrites.prototype,
+			RecordWrites.prototype,
 			"commit",
-			async function (this: SecretRecordWrites, ...args: Parameters<typeof promote>) {
+			async function (this: RecordWrites, ...args: Parameters<typeof promote>) {
 				const result = await promote.apply(this, args);
 				if (result.kind === "committed") {
 					armed = true;
@@ -788,7 +785,7 @@ describe("a new credential", () => {
 								span.name === "chord.method" &&
 								!span.settled &&
 								span.attributes.type === ThingsStore.name &&
-								span.attributes.member === "pendingSecret",
+								span.attributes.member === "pendingRecord",
 						),
 				Boolean,
 			);
@@ -800,7 +797,7 @@ describe("a new credential", () => {
 			release.resolve();
 			await reloading;
 			const next = await getting;
-			await (await s.host.get(SecretRecords, {}, context)).pending({}, context);
+			await (await s.host.get(ThingRecords, {}, context)).pending({ owner: SECRETS_OWNER }, context);
 			await competing;
 			assert.equal((await next.authorize({ provider: thing }, context)).auth.apiKey, "faux-winner");
 			assert.deepEqual(credentialCounts(thing), ONE_CREDENTIAL, "activation missed a queued credential promotion");

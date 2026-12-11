@@ -10,7 +10,7 @@ import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import type { PersonId } from "@earendil-works/p4/v1";
 import { BROWSER_SKIP, DESKTOP, ids, PHONE } from "@earendil-works/p4/v1/testing";
-import { partyKey } from "../contract.ts";
+import { partyKey } from "../../../src/things/contract.ts";
 import { pageWorld } from "./page-world.ts";
 import { closeParty, holder, openParty, person, press, reads, rowOf, sheetOf, why } from "./share-page.ts";
 
@@ -82,11 +82,11 @@ for (const [form, viewport] of [
 				assert.equal(await why(w, partyKey(person(unnamed!))), "Viewer, set here by an agent");
 				await w.probe("share", { w: chat });
 				await holder(w);
-				// Seven parties: past a handful, one row opening their list.
-				await w.shows(`[data-things-share-all="7"]`);
+				// Seven parties, one list.
+				await w.page.browser.wait(`document.querySelectorAll("[data-things-share-row]").length === 7`);
 				assert.equal(
 					await why(w, partyKey({ kind: "agent", session: ids.session(chat) })),
-					"Editor, set here by the system, as this session's own agents",
+					"Editor, set here by the system, as this place's own agents",
 				);
 				assert.deepEqual(w.page.browser.errors, []);
 			} finally {

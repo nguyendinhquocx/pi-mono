@@ -30,15 +30,24 @@ import {
 	type TestedPlugin,
 } from "@earendil-works/chord/plugins";
 import { BuildMemo } from "@earendil-works/chord/surfaces";
-import { Server, Session } from "@earendil-works/p4/v1";
+import {
+	constant,
+	defineFacet,
+	type FolderPath,
+	forbidden,
+	LocaleChoice,
+	Server,
+	Session,
+	type SessionId,
+} from "@earendil-works/p4/v1";
 import type { ApplyResult, ServerRuntime, WorkerState } from "@earendil-works/p4/v1/server";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
-import { API, callerKey, KINDS, type P4Principal, SERVER, workerPrincipal } from "../../app.ts";
+import { callerKey, KINDS, type P4Principal, SERVER, workerPrincipal } from "../../app.ts";
+import { inOneDirectory, type PiDirs } from "../../files.ts";
 import { idlePluginsView } from "../../idle-plugins-view.ts";
-import { INSTALLED, PLUGINS, ROOT, WORKER } from "../../install.ts";
+import { INSTALLED, PLUGIN_API, PLUGINS, ROOT, WORKER } from "../../install.ts";
 import { PluginFailures } from "../../plugin-failures.ts";
-// The processes' own maps: a worker facet gets a worker's modules (never the server's), as in a real worker.
 import {
 	admitRoute,
 	IDLE_MS,
@@ -49,19 +58,39 @@ import {
 	startServer,
 	usedRunner,
 } from "../../server.ts";
+// The processes' own maps: a worker facet gets a worker's modules (never the server's), as in a real worker.
 import { WORKER_MODULES, workerCoreFacet, workerRuntime } from "../../worker.ts";
-import type { FolderPath, SessionId } from "./ids.ts";
 import { testSignIns } from "./test-sign-in.ts";
 
 export type { TestedPlugin } from "@earendil-works/chord/plugins";
 export type { ServerError } from "../../server.ts";
 export { BROWSER_SKIP, Browser, DESKTOP, PHONE, SHOTS, type Viewport } from "./browser.ts";
 export { callAnswer } from "./faux-model-provider/contract.ts";
+// The contract test kits of the interfaces plugins implement: a machine kind's connector, a model provider kind, a
+// vault's key custody.
+export { type MachineUnderTest, machineConnectorCases } from "./machine-kit.ts";
+export { type ModelProviderUnderTest, modelProviderCases } from "./model-provider-kit.ts";
 export { type OpenedPage, type OpenPageOptions, openPage, type PagePerson } from "./open-page.ts";
 export { type TestHarness, type TestHarnessOptions, type ToolResultText, testHarness } from "./test-harness.ts";
-export { ids } from "./test-ids.ts";
+export { ids, ROOT_CONVERSATION } from "./test-ids.ts";
 export { TEST_MODEL_PROVIDER, testModelProvider } from "./test-model-provider.ts";
 export { owner, person } from "./test-people.ts";
+export { type VaultUnderTest, vaultBackendCases } from "./vault-kit.ts";
+
+/**
+ * Chord's `LocaleChoice` with no pick, served for a test server whose chrome a test left out. Every page holds it from
+ * its start and only the chrome serves it (the chrome is on every Pi: the page renders only the `PageRoot` it fills),
+ * so without the chrome the hold would wait unbound and Chord report it after 5 s. Here the page follows the browser's
+ * languages.
+ */
+const NO_LANGUAGE_PICK = defineFacet((host) => {
+	host.serve(LocaleChoice, () => ({
+		pick: constant(null),
+		choose: () => {
+			throw forbidden("testServer: the chrome is left out, and with it the language preference");
+		},
+	}));
+});
 
 /**
  * Which facet of a plugin a test loads: its server facet, or its worker facet on session `session`'s worker. Each gets
@@ -96,12 +125,13 @@ export async function testPlugin(
 	facet: TestedFacet,
 	context: Context,
 ): Promise<TestedPlugin<P4Principal>> {
-	// The test's own folder: its data directory and This device's home inside, so its close removes only what it made
-	// and nothing works in the real home. A real path, as `ServerRuntime.dataDir` promises (on macOS the temporary
-	// folder is behind a link).
+	// The test's own folder: its directories and This device's home inside, so its close removes only what it made and
+	// nothing works in the real home. Real paths, private, as `ServerRuntime` promises (on macOS the temporary folder is
+	// behind a link).
 	const own = await realpath(await mkdtemp(join(tmpdir(), "p4-test-plugin-")));
-	const dir = join(own, "data");
-	await mkdir(dir, { mode: 0o700 });
+	const dirs = testDirs(own);
+	for (const made of [dirs.data, dirs.state, dirs.cache]) await mkdir(made, { mode: 0o700 });
+	const dir = dirs.data;
 	const home = await homeIn(own);
 	let server: Host<P4Principal> | undefined;
 	// A worker's processor, as a real worker has one (nothing of it loads before its first image); a server has none.
@@ -119,12 +149,12 @@ export async function testPlugin(
 			root,
 			{
 				kind: facet.kind,
-				api: API,
+				api: PLUGIN_API,
 				kinds: Object.keys(KINDS),
 				platform: KINDS[facet.kind].platform,
 				stubs: facet.stubs ?? [],
 				hostStubs: (tested, store) => {
-					if (worker === undefined) return serverStubs(tested, store, dir, home, context);
+					if (worker === undefined) return serverStubs(tested, store, dirs, home, context);
 					if (worker.facet.server !== undefined)
 						server = standInServer(tested, worker.facet.session, worker.facet.server, context);
 					return workerStubs(worker.facet, tested, store, dir, worker.images);
@@ -173,8 +203,17 @@ function standInServer(
 	return server;
 }
 
+/**
+ * A `testPlugin`'s directories in its folder `own`: the state and cache directories apart from the data directory, so
+ * a test tells them apart; the config is the data directory's, as with `--dir` (only the base reads it).
+ */
+function testDirs(own: string): PiDirs {
+	const data = join(own, "data");
+	return { config: data, data, state: join(own, "state"), cache: join(own, "cache") };
+}
+
 /** The base's facet of the server on the test's host, with a runtime whose server does not listen. */
-function serverStubs(host: Host<P4Principal>, store: ChordStore, dataDir: string, home: FolderPath, context: Context) {
+function serverStubs(host: Host<P4Principal>, store: ChordStore, dirs: PiDirs, home: FolderPath, context: Context) {
 	const sessions = host.route(
 		Session,
 		{
@@ -187,7 +226,9 @@ function serverStubs(host: Host<P4Principal>, store: ChordStore, dataDir: string
 	const failures = new PluginFailures();
 	const used = usedRunner(host, context);
 	const runtime: ServerRuntime = {
-		dataDir,
+		dataDir: dirs.data,
+		stateDir: dirs.state,
+		cacheDir: dirs.cache,
 		home,
 		machine: { user: userInfo().username, hostname: hostname() },
 		host,
@@ -243,7 +284,7 @@ function workerStubs(
 export async function workerScripts(root: string, context: Context): Promise<readonly PluginScript[]> {
 	// One build, closed at once: the watcher it starts has nothing to report before then.
 	const plugins = createPlugins(
-		{ roots: [{ path: root, required: true }], api: API, kinds: KINDS, onError: () => {} },
+		{ roots: [{ path: root, required: true }], api: PLUGIN_API, kinds: KINDS, onError: () => {} },
 		context,
 	);
 	try {
@@ -269,7 +310,8 @@ export type TestServerOptions = {
 	readonly builtIn?: string;
 	/**
 	 * Built-in plugins left out, by name (their directory's): a component test whose plugin brings its own page root
-	 * leaves out the chrome. A name that is no built-in plugin is refused (a typo in a test).
+	 * leaves out the chrome (the server then serves the page's `LocaleChoice` with no pick in its place). A name that is
+	 * no built-in plugin is refused (a typo in a test).
 	 */
 	readonly leaveOut?: readonly string[];
 	/**
@@ -394,7 +436,7 @@ async function startTestServer(
 		if (kept !== undefined) await linkBuiltIn(builtIn, options.leaveOut ?? [], kept, context);
 		const server = await startServer(
 			{
-				dataDir,
+				dirs: inOneDirectory(dataDir),
 				home,
 				roots: [
 					// A release's own plugins are installed; a copy a test edits, or a checkout's, is source.
@@ -411,7 +453,12 @@ async function startTestServer(
 				worker: WORKER,
 				workerIdleMs: idleMs,
 				memo: MEMO,
-				facets: [{ name: "pi.test-sign-in", facet: signIns.facet }],
+				facets: [
+					{ name: "pi.test-sign-in", facet: signIns.facet },
+					...(options.leaveOut?.includes("chrome") === true
+						? [{ name: "pi.test-locale-choice", facet: NO_LANGUAGE_PICK }]
+						: []),
+				],
 				onStop: () => {},
 				supervised: false,
 				onError: (error) => errors.push(error),

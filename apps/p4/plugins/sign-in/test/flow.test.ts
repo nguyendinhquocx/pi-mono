@@ -16,10 +16,11 @@ import {
 	type Reference,
 	type SignInId,
 } from "@earendil-works/p4/v1";
+import { PersonsRemoved } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
+import { ThingsStore } from "../../../src/things/contract.server.ts";
+import { world } from "../../../test/things/world.ts";
 import { eventually } from "../../../test/until.ts";
-import { SignOuts, ThingsStore } from "../../things/contract.server.ts";
-import { world } from "../../things/test/world.ts";
 import { SignInFlow, SignIns } from "../contract.server.ts";
 import { serveFlow } from "../flow.ts";
 import { SignInsTable } from "../sign-ins.ts";
@@ -151,7 +152,7 @@ describe("a completion racing a removal (Astra's rule, main's link.test)", () =>
 		const ISSUED = ids.signIn("issued");
 		const journal = defineFacet((host, self) => {
 			serveFlow(host);
-			self.contribute(SignOuts, async (persons) => {
+			self.contribute(PersonsRemoved, async (persons) => {
 				for (const [signIn, person] of recorded) if (persons.includes(person)) recorded.delete(signIn);
 				signOutsFinished.resolve();
 			});

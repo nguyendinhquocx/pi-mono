@@ -21,6 +21,7 @@ import {
 	agentTool,
 	BACKGROUND_CONTEXT,
 	type Context,
+	type Provider,
 	reportError,
 	type SessionId,
 	type TableItem,
@@ -30,27 +31,25 @@ import {
 	createModels,
 	type ExecutionEnv,
 	type Extension,
-	type HarnessEffects,
-	type HarnessLocation,
-	type HarnessPart,
-	type HarnessTool,
-	type HeldThing,
-	type Holding,
-	type InterfaceHarness,
-	interfaceSlot,
-	type KindPart,
-	type KindToolsEntry,
 	type Models,
 	type PromptSection,
-	type Provider,
 	type Registry,
-	type SessionObjects,
-	type ThingHarness,
 } from "@earendil-works/p4/v1/worker";
+import type { Holding } from "./contract.worker.ts";
 import { GivenWaits } from "./given-waits.ts";
+import type {
+	HarnessEffects,
+	HarnessLocation,
+	HarnessPart,
+	HarnessTool,
+	HeldThing,
+	SessionObjects,
+} from "./harness-part.ts";
 import { installedTool } from "./installed-tool.ts";
 import { Installs, type Own } from "./installs.ts";
 import { pairState } from "./pair.ts";
+import { type InterfaceHarness, interfaceSlot, type KindPart, type ThingHarness } from "./thing-harness.ts";
+import type { KindToolsEntry } from "./thing-tools.ts";
 import { type ToolNaming, toolNameRefusal, verbRefusal } from "./tool-names.ts";
 import { Completion } from "./waits.ts";
 

@@ -7,24 +7,20 @@
 import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import {
-	AgentKind,
-	type AgentThingId,
 	BACKGROUND_CONTEXT as context,
-	MAIN_CONVERSATION,
-	type MachineId,
-	MachineV1,
 	type MessageData,
-	ModelProviderV1,
 	type SessionId,
 	type ThingId,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import type { SubtreeSessions } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { type MachineId, MachineV1 } from "@earendil-works/p4/v1/environments";
+import { ModelProviderV1 } from "@earendil-works/p4/v1/providers";
+import type { Subtree } from "@earendil-works/p4/v1/server";
+import { ids, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
+import { BY } from "../../../test/things/kind-server.ts";
+import { TestArea } from "../../../test/things/kinds.ts";
 import { TestBox } from "../../environments/test/test-machine.ts";
-import { BY } from "../../things/test/kind-server.ts";
-import { TestArea } from "../../things/test/kinds.ts";
-import { type SessionDefaults, SessionDefaultsKind } from "../contract.ts";
+import { AgentKind, type AgentThingId, type SessionDefaults, SessionDefaultsKind } from "../contract.ts";
 import { DefaultsStore } from "../defaults.ts";
 import { defaultsChoices, sessionChoices } from "../references.ts";
 import { type SessionsServer, sessionsServer, WITH_MACHINES } from "./sessions.ts";
@@ -78,7 +74,7 @@ describe("a move's report", () => {
 		await s.store.moveLocation(
 			{
 				agentThing: first.agentThing,
-				conversation: MAIN_CONVERSATION,
+				conversation: ROOT_CONVERSATION,
 				location: { machine: box, folder: ids.folder("/main") },
 			},
 			context,
@@ -103,7 +99,7 @@ describe("a move's report", () => {
 
 describe("the two reads", () => {
 	/** The subtree holding `workspaces` and the defaults things `defaults`. */
-	const subtree = (workspaces: readonly string[], defaults: readonly ThingId[]): SubtreeSessions => ({
+	const subtree = (workspaces: readonly string[], defaults: readonly ThingId[]): Subtree => ({
 		workspaces: new Set(workspaces.map((workspace) => ids.workspace(workspace))),
 		things: new Set(defaults),
 		thingsOfKind: new Map([[SessionDefaultsKind.name, defaults]]),
@@ -136,7 +132,7 @@ describe("the two reads", () => {
 		await s.store.moveLocation(
 			{
 				agentThing: agent("a2"),
-				conversation: MAIN_CONVERSATION,
+				conversation: ROOT_CONVERSATION,
 				location: { machine: ids.thing("m1", MachineV1), folder: ids.folder("/x") },
 			},
 			context,

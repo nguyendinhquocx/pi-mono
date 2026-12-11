@@ -9,14 +9,12 @@
 
 import { Skeleton } from "@earendil-works/elanor-react";
 import type { SessionId, ThingId } from "@earendil-works/p4/v1";
+import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import {
 	ChatBubbleIcon,
 	HostedView,
 	NotAvailable,
 	type OnPiece,
-	type Pane,
-	type PaneId,
-	PaneLayout,
 	Settings,
 	type Target,
 	useMessages,
@@ -24,6 +22,7 @@ import {
 	usePathRows,
 	useViewOrder,
 } from "@earendil-works/p4/v1/web";
+import { type Pane, type PaneId, PaneLayout } from "@earendil-works/p4/v1/web/layout";
 import { memo, type ReactNode, useCallback, useEffect, useState } from "react";
 import { TRANSCRIPT, viewEntries } from "./area-grid.ts";
 import type { AreaActions, AreaMoves } from "./area-moves.ts";
@@ -34,20 +33,23 @@ import { SessionStrip } from "./session-strip.tsx";
 import { useThingPlace } from "./thing-place.ts";
 
 /**
- * Session `session`'s area from `moves`, the registry's side `entries`, `conversation` the transcript with its
- * composer, and `stripEnd` what the phone's strip ends with (Things · N).
+ * Session `session`'s area of `conversation` (`undefined` until the main one is known: its side entries wait for it)
+ * from `moves`, the registry's side `entries`, `transcript` the transcript with its composer, and `stripEnd` what the
+ * phone's strip ends with (Things · N).
  */
 export function SessionArea({
 	session,
+	conversation,
 	moves,
 	entries,
-	conversation,
+	transcript,
 	stripEnd,
 }: {
 	readonly session: SessionId;
+	readonly conversation: ConversationKey | undefined;
 	readonly moves: AreaMoves;
 	readonly entries: readonly SidePart[];
-	readonly conversation: ReactNode;
+	readonly transcript: ReactNode;
 	readonly stripEnd?: ReactNode;
 }) {
 	const { t } = useMessages(messages);
@@ -55,7 +57,7 @@ export function SessionArea({
 	const { grid, focused, act } = moves;
 	const names = useNames();
 	const panes: Pane[] = [
-		{ pane: TRANSCRIPT, title: t("chat"), Icon: ChatBubbleIcon, closable: false, render: () => conversation },
+		{ pane: TRANSCRIPT, title: t("chat"), Icon: ChatBubbleIcon, closable: false, render: () => transcript },
 		...viewEntries(grid).flatMap(([pane, view]): Pane[] => {
 			const entry = view.kind === "part" ? entries.find((each) => each.part === view.part) : undefined;
 			if (view.kind === "part" && entry === undefined) return [];
@@ -69,6 +71,7 @@ export function SessionArea({
 					render: () => (
 						<ViewContent
 							act={act}
+							conversation={conversation}
 							entry={entry}
 							pane={pane}
 							piece={view.piece}
@@ -153,6 +156,7 @@ function ThingName({
  */
 export const ViewContent = memo(function ViewContent({
 	session,
+	conversation,
 	pane,
 	entry,
 	thing,
@@ -160,6 +164,7 @@ export const ViewContent = memo(function ViewContent({
 	act,
 }: {
 	readonly session: SessionId;
+	readonly conversation: ConversationKey | undefined;
 	readonly pane: PaneId;
 	readonly entry: SidePart | undefined;
 	readonly thing: ThingId | undefined;
@@ -171,7 +176,11 @@ export const ViewContent = memo(function ViewContent({
 	if (entry !== undefined)
 		return (
 			<div className={styles.areaView} data-coding-view={pane}>
-				<entry.component onPiece={onPiece} piece={piece} session={session} />
+				{conversation === undefined ? (
+					<Skeleton data-coding-view-loading="" />
+				) : (
+					<entry.component conversation={conversation} onPiece={onPiece} piece={piece} session={session} />
+				)}
 			</div>
 		);
 	if (thing === undefined) return null;

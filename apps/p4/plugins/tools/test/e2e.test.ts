@@ -15,25 +15,17 @@ import { join } from "node:path";
 import { afterEach, describe, it } from "node:test";
 import { deflateSync } from "node:zlib";
 import {
-	type CodingToolsId,
 	BACKGROUND_CONTEXT as context,
 	contribute,
 	defineFacet,
 	type JsonObject,
-	MachineV1,
-	ThisDevice,
 	type Writable,
 } from "@earendil-works/p4/v1";
+import { MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { ids } from "@earendil-works/p4/v1/testing";
-import {
-	fauxAssistantMessage,
-	fauxText,
-	fauxToolCall,
-	type HeldThing,
-	interfaceSlot,
-	type OpenHarness,
-	ROOT_CONVERSATION_ID,
-} from "@earendil-works/p4/v1/worker";
+import { fauxAssistantMessage, fauxText, fauxToolCall, ROOT_CONVERSATION_ID } from "@earendil-works/p4/v1/worker";
+import type { OpenHarness } from "@earendil-works/p4/v1/worker/harness";
+import { type HeldThing, interfaceSlot } from "@earendil-works/p4/v1/worker/harness";
 import { eventually } from "../../../test/until.ts";
 import environmentsWorker from "../../environments/worker.ts";
 import {
@@ -46,7 +38,7 @@ import {
 	SENDER,
 	SETTINGS,
 } from "../../harness/test/world.ts";
-import { type CodingTool, CodingToolsKind } from "../contract.ts";
+import { type CodingTool, type CodingToolsId, CodingToolsKind } from "../contract.ts";
 import toolsWorker from "../worker.ts";
 
 /** This device's thing in the fixture. */

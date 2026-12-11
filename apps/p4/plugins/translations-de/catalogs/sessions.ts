@@ -1,7 +1,7 @@
 // German catalog for pi.sessions.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../sessions/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/sessions";
 
 export const catalog = {
 	namespace: "pi.sessions",
@@ -18,10 +18,18 @@ export const catalog = {
 		tickSend: "Senden",
 		tickStop: "Stoppen",
 		tickConfigure: "Konfigurieren",
+		tickArchive: "Subagenten archivieren",
 		tickEdit: "Bearbeiten",
+		mainNotArchived: "Die Hauptunterhaltung kann nicht archiviert werden.",
+		subagentNotMain: "Ein Subagent kann nicht die Hauptunterhaltung sein.",
+		toolsAgentsOnly: "Nur der Hauptagent wählt die Werkzeuge eines Subagenten.",
+		spawnAgentsOnly: "Nur der Hauptagent startet Subagenten.",
+		agentNameTaken: (name: string) => `Ein Subagent namens ${name} existiert bereits.`,
 		noConversation: "Diese Unterhaltung gehört nicht zu dieser Sitzung.",
 		tooManyMentions: (max: number) => `Eine Nachricht kann höchstens ${max} Personen und Dinge erwähnen.`,
 		modelNotOffered: "Dieses Modell wird für diese Sitzung nicht angeboten.",
+		modelNotOfferedHere:
+			"Dies konnte nicht erstellt werden: Das Modell wird hier nicht mehr angeboten. Wähle ein anderes.",
 		notFullPath: "Der Ordner muss ein vollständiger Pfad sein.",
 		workEnded: "Die Arbeit dieser Sitzung ist beendet: Sie wurde archiviert oder entfernt.",
 		noRecent: "Nur Personen haben zuletzt verwendete Ordner.",

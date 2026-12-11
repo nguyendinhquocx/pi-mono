@@ -7,24 +7,22 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import {
 	BACKGROUND_CONTEXT as context,
-	type MachineId,
-	MachineV1,
 	type SessionId,
-	SessionWorkspace,
 	sessionOf,
-	ThisDevice,
 	until,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { Project } from "@earendil-works/p4/v1/coding";
+import { type MachineId, MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { OneThing } from "@earendil-works/p4/v1/server";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { ids, type OpenedPage, openPage, TEST_MODEL_PROVIDER, type Viewport } from "@earendil-works/p4/v1/testing";
+import { ThingsStore } from "../../../src/things/contract.server.ts";
+import { NO_PARENT } from "../../../src/things/tables.ts";
+import { BY } from "../../../test/things/kind-server.ts";
 import { within } from "../../../test/until.ts";
-import { Project } from "../../coding/contract.ts";
 import { starterOpensWith } from "../../coding/test/starter-coding.ts";
 import { AgentStore } from "../../sessions/store.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import { NO_PARENT } from "../../things/tables.ts";
-import { BY } from "../../things/test/kind-server.ts";
 import { recordHistory } from "../../things/test/test-app-page.ts";
 
 /**
@@ -32,6 +30,9 @@ import { recordHistory } from "../../things/test/test-app-page.ts";
  * can't load outside a page (its components are `.tsx`).
  */
 export const PANE = "pi.files.pane";
+
+/** The File pane's part (`FilePane.part`), spelled out as `PANE` is. */
+export const FILE = "pi.files.file";
 
 /** Writes a finished tool call into a session's conversation. */
 const ANSWER = "test/plugins/transcript-answer";
@@ -114,8 +115,13 @@ export async function filesWorld(viewport: Viewport, start: Start = "at"): Promi
 	};
 }
 
-/** The pane's piece for `path` on This device. */
-export const piece = (w: FilesWorld, path: string) => ["~side", PANE, w.device, ...path.split("/").filter(Boolean)];
+/** The piece of pane `part` (the Files pane's, else the File pane's) for `path` on This device. */
+export const piece = (w: FilesWorld, path: string, part = PANE) => [
+	"~side",
+	part,
+	w.device,
+	...path.split("/").filter(Boolean),
+];
 
 /** Waits until the pane shows `path`. */
 export const showing = (w: FilesWorld, path: string) =>

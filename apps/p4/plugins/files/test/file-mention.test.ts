@@ -9,23 +9,14 @@ import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, it } from "node:test";
-import {
-	BACKGROUND_CONTEXT as context,
-	INPUT_ENTRY,
-	inputMentions,
-	MAIN_CONVERSATION,
-	MachineV1,
-	type MentionTypeName,
-	ThisDevice,
-} from "@earendil-works/p4/v1";
-import { ids } from "@earendil-works/p4/v1/testing";
-import {
-	type EntryRecord,
-	Expansion,
-	fauxAssistantMessage,
-	type HeldThing,
-	interfaceSlot,
-} from "@earendil-works/p4/v1/worker";
+import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { MachineV1, ThisDevice } from "@earendil-works/p4/v1/environments";
+import { INPUT_ENTRY, inputMentions } from "@earendil-works/p4/v1/harness";
+import type { MentionTypeName } from "@earendil-works/p4/v1/mentions";
+import { ids, ROOT_CONVERSATION } from "@earendil-works/p4/v1/testing";
+import { type EntryRecord, fauxAssistantMessage } from "@earendil-works/p4/v1/worker";
+import { type HeldThing, interfaceSlot } from "@earendil-works/p4/v1/worker/harness";
+import { Expansion } from "@earendil-works/p4/v1/worker/mentions";
 import environmentsWorker from "../../environments/worker.ts";
 import {
 	FAUX,
@@ -98,7 +89,7 @@ async function send(w: HarnessWorld, path: string, requestId: string): Promise<E
 				text: "@deploy.md",
 				requestId,
 				author: SENDER,
-				mentions: (deadline, c) => expansion.expand({ conversation: MAIN_CONVERSATION, mentions, deadline }, c),
+				mentions: (deadline, c) => expansion.expand({ conversation: ROOT_CONVERSATION, mentions, deadline }, c),
 			},
 			ctx,
 		);

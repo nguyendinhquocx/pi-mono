@@ -1,7 +1,7 @@
 // German catalog for pi.radius.
 
 import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
-import type { messages } from "../../radius/messages.ts";
+import type { messages } from "@earendil-works/p4/v1/radius";
 
 export const catalog = {
 	namespace: "pi.radius",
@@ -69,6 +69,14 @@ export const catalog = {
 		modelsSwitch: "Radius-Modelle zu Pi hinzufügen",
 		modelsHint:
 			"Ein Radius-Modellanbieter erscheint in Pi, solange dieses Pi angemeldet ist. Wenn du ihn in Pi löschst, wird dies ausgeschaltet; wenn du dies ausschaltest, wird er gelöscht.",
+		tools: "Radius-Werkzeuge",
+		toolsSwitch: "Radius-Werkzeuge zu Pi hinzufügen",
+		toolsHint:
+			"Ein MCP-Server namens radius erscheint in Pi, solange dieses Pi angemeldet ist, damit Agenten die Werkzeuge von Radius mit dieser Anmeldung verwenden können. Wenn du ihn in Pi löschst, wird dies ausgeschaltet; wenn du dies ausschaltest, wird er gelöscht.",
+		ownerOnlyTools:
+			"Nur ein Eigentümer darf ändern, ob Radius-Werkzeuge in Pi sind: Sie handeln mit der Radius-Anmeldung des Eigentümers.",
+		mcpSource: "die Radius-Anmeldung dieses Pi",
+		mcpSignedOut: "Dieses Pi ist nicht bei Radius angemeldet: Melde es über Radius in Pis Dingen an.",
 		noMachines: "Noch keine Rechner bei Radius: Füge oben einen hinzu.",
 		listing: "Rechner werden bei Radius abgefragt…",
 		online: "Online",

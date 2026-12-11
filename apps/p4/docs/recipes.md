@@ -2,19 +2,255 @@
 
 Each recipe is a task: how, the code, the rules that bite, a test, and where to read more. Read them by heading;
 [`plugins.md`](plugins.md), [`things.md`](things.md) and the other area docs keep the rules, and
-[`target-api.md`](target-api.md) is the design. The code is four small plugins in [`recipes/`](recipes/): `rc-tally` (a
-kind: a number people and agents count up), `rc-team` (workspace kinds, apps and the page), `rc-gauge` (an interface)
-and `rc-ops` (server code and people driving a real server). Every block below is an excerpt from those checked files,
+[`target-api.md`](target-api.md) is the design. The code is five small plugins in [`recipes/`](recipes/): `rc-counter`
+(the smallest whole plugin: a kind with a view), `rc-tally` (a kind: a number people and agents count up), `rc-team`
+(workspace kinds, apps and the page), `rc-gauge` (an interface) and `rc-ops` (server code and people driving a real
+server). Every block below is an excerpt from those checked files,
 with the imports it uses; `cd apps/p4 && npm run check` type-checks them and `npm run test:recipes` runs their tests.
 They aren't installed: copy one into a plugin root (its own repository: one plugin, no `package.json` needed
 without dependencies), or into `apps/p4/plugins/<name>/` (fixing its relative test imports), and rename. Every name they
-declare is their plugin name's (`acme.tally`, `acme.team`, `acme.gauge`, `acme.ops`), made by their maker in `plugin.ts`
-(`tallyPlugin`, `teamPlugin`, `gaugePlugin`; [target-api.md](target-api.md) §2 "Names"): rename it in `plugin(...)`
+declare is their plugin name's (`acme.counter`, `acme.tally`, `acme.team`, `acme.gauge`, `acme.ops`), made by their
+maker in `plugin.ts` (`counterPlugin`, `tallyPlugin`, `teamPlugin`, `gaugePlugin`; [target-api.md](target-api.md) §2 "Names"): rename it in `plugin(...)`
 when you copy one.
 
 ---
 
 ## Kinds
+
+### I want the smallest plugin: a counter
+
+A kind whose thing holds a number, a view showing it with a "+1", Read for whoever sees it and Write to add one:
+nothing else (no Settings part, agent tool, route, event or later version). Five files and one test:
+
+```text
+rc-counter/
+  plugin.ts        the maker of its names (`plugin("acme.counter")`): its own module, so contract.ts and messages.ts
+                   both import it without a cycle
+  messages.ts      the texts people read: the ticks' labels, the kind's and view's titles, the button
+  contract.ts      the kind: its state, its method, its two ticks, its view's id
+  server.ts        the store (a table keyed by the counter, read by a named query) and `thingServer`
+  web.tsx          `thingPage` with the one view; the catalog
+  test/server.test.ts
+```
+
+```ts
+// rc-counter/contract.ts
+// The counter kind (`acme.counter.counter`): a number. Read sees it; Write adds one and includes Read. An Editor of a
+// place may make one there. Data only: every facet imports it.
+import { editor, type IdOf, int, method, participant, str, viewer } from "@earendil-works/p4/v1";
+import { messages } from "./messages.ts";
+import { counterPlugin } from "./plugin.ts";
+
+/** A counter's one view (`acme.counter.counter`). */
+export const CounterView = counterPlugin.view("counter");
+
+/** A counter: its count and a method adding one. */
+export const CounterKind = counterPlugin.thing("counter", {
+  version: 1,
+  make: { atLeast: editor },
+  views: [CounterView],
+  state: { count: int() },
+  methods: {
+    /** Adds one to the count. */
+    increment: method(),
+  },
+  ticks: {
+    read: { label: messages.message("tickRead"), gives: ["count"], atLeast: viewer },
+    write: { label: messages.message("tickWrite"), gives: ["read", "increment"], atLeast: participant },
+  },
+});
+
+/** A counter's id. */
+export type CounterId = IdOf<typeof CounterKind>;
+export const CounterId = str<CounterId>();
+```
+
+```ts
+// rc-counter/messages.ts
+// The counter plugin's texts people read: its ticks' labels, its kind's and view's titles, its button.
+
+import { counterPlugin } from "./plugin.ts";
+
+export const messages = counterPlugin.messages({
+  en: {
+    kindTitle: "Counter",
+    view: "Count",
+    tickRead: "Read",
+    tickWrite: "Count",
+    increment: "+1",
+  },
+});
+```
+
+```ts
+// rc-counter/server.ts
+// The counter kind on the server: its store (one row per counter, keyed by the thing's id; it checks no caller, the
+// things layer admits them) and what a counter is for one caller.
+import { defineFacet, eq, int, method, obj, queries, query } from "@earendil-works/p4/v1";
+import { thingServer } from "@earendil-works/p4/v1/server";
+import { CounterId, CounterKind } from "./contract.ts";
+import { counterPlugin } from "./plugin.ts";
+
+/** Every counter's count, its named query and its writes. */
+const CounterStore = counterPlugin.local("store", {
+  version: 1,
+  params: {},
+  members: {
+    /** Counter `counter`'s row; none until it was first incremented. */
+    counts: queries(obj({ count: int() }), { one: obj({ counter: CounterId }) }),
+    /** Adds one to counter `counter`'s count. */
+    increment: method(obj({ counter: CounterId })),
+    /** Removes counter `counter`'s row. Safe to repeat. */
+    clear: method(obj({ counter: CounterId })),
+  },
+});
+
+/** One row per counter. */
+const Counts = counterPlugin.table("counts", {
+  version: 1,
+  columns: { counter: CounterId, count: int() },
+  key: ["counter"],
+});
+
+export default defineFacet((host) => {
+  host.serve(CounterStore, (_params, self) => {
+    const counts = self.table(Counts);
+    return {
+      counts: self.queries(
+        counts,
+        { map: ({ count }) => ({ count }), reads: ["count"] },
+        // The key.
+        { one: ({ counter }: { counter: CounterId }) => query(Counts).where((row) => eq(row.counter, counter)) },
+      ),
+      increment: ({ counter }, ctx) =>
+        self.tx(async (tx) => {
+          const row = await tx.get(counts, { counter });
+          if (row === undefined) tx.put(counts, { counter, count: 1 });
+          else tx.update(counts, { counter }, { count: row.count + 1 });
+          return null;
+        }, ctx),
+      clear: ({ counter }, ctx) =>
+        self.tx(async (tx) => {
+          tx.delete(counts, { counter });
+          return null;
+        }, ctx),
+    };
+  });
+  thingServer(host, CounterKind, {
+    implement: ({ thing, self }) => {
+      const store = self.get(CounterStore, {});
+      return {
+        count: () =>
+          self.derive(
+            [self.liveQuery(store.counts.one, { counter: thing }, { first: 1 })],
+            ([{ rows }]) => rows[0]?.count ?? 0,
+          ),
+        increment: (ctx) => store.increment({ counter: thing }, ctx),
+      };
+    },
+    /** Its row goes with it. The things layer may run this again: `clear` is safe to repeat. */
+    deleted: async (thing, ctx) => {
+      await (await ctx.get(CounterStore, {})).clear({ counter: thing }, ctx);
+    },
+  });
+});
+```
+
+```tsx
+// rc-counter/web.tsx
+// The counter on the page: the kind's title and icon, its one view (the count, and +1 for those who may count), its
+// texts.
+import { Button, Stack, Text } from "@earendil-works/elanor-react";
+import { defineFacet, Translations, withTicks } from "@earendil-works/p4/v1";
+import { AddIcon, type ThingViewProps, thingPage, useAction, useMessages, useWatch } from "@earendil-works/p4/v1/web";
+import { CounterKind, CounterView } from "./contract.ts";
+import { messages } from "./messages.ts";
+
+export default defineFacet((_host, self) => {
+  thingPage(self, CounterKind, {
+    title: messages.message("kindTitle"),
+    Icon: AddIcon,
+    views: [{ view: CounterView, title: messages.message("view"), area: "main", View: CounterScreen }],
+  });
+  self.contribute(Translations, messages.translations);
+});
+
+/** A counter: its count for a reader, +1 for a counter. */
+function CounterScreen({ ref }: ThingViewProps<typeof CounterKind>) {
+  const count = useWatch(withTicks(ref, "read")?.count); // every tick of the kind includes Read
+  const write = withTicks(ref, "write"); // undefined without Write
+  const action = useAction();
+  const { t } = useMessages(messages);
+  return (
+    <Stack gap="small">
+      <Text data-counter-count={count}>{count}</Text>
+      {write !== undefined && (
+        <Button
+          data-counter-increment
+          pending={action.pending}
+          onClick={() => action.run((ctx) => write.increment(ctx))}
+        >
+          {t("increment")}
+        </Button>
+      )}
+      {action.error && <Text role="alert">{action.error}</Text>}
+    </Stack>
+  );
+}
+```
+
+- The count lives in a store of its own, not in the kind's object: Chord keeps tables only in a `local` object with
+  empty params, and the kind's object is one per thing and caller. The object reads the row live through the store's
+  named query and writes through its method ([`plugins.md`](plugins.md) §3).
+- Tick labels and titles are messages, so the plugin has a catalog even with one language; `web.tsx` contributes it.
+- `deleted` takes the row with the thing; without it a deleted counter's row stays forever.
+- `thingPage` draws loading and denied; the view needs no layout of its own for a phone: Elanor's `Stack` fits both.
+
+```ts
+// rc-counter/test/server.test.ts
+// The counter kind on the server: Write increments and the count follows; a Viewer reads it and can't increment.
+import assert from "node:assert/strict";
+import { afterEach, beforeEach, it } from "node:test";
+import { fileURLToPath } from "node:url";
+import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
+import { type KindServer, kindServer } from "../../../../test/things/kind-server.ts";
+import { within } from "../../../../test/until.ts";
+import { CounterKind } from "../contract.ts";
+import { counterPlugin } from "../plugin.ts";
+import counterServer from "../server.ts";
+
+const ROOT = fileURLToPath(new URL("../", import.meta.url));
+
+let k: KindServer<typeof CounterKind>;
+beforeEach(async () => {
+  k = await kindServer({ name: counterPlugin.name, root: ROOT, server: counterServer }, CounterKind, context);
+});
+afterEach(() => k.close());
+
+it("increments for a Participant (Write)", async () => {
+  const ann = await k.person("Ann");
+  const counter = await k.thingIn(k.pi);
+  await k.role(k.pi, counter, { kind: "person", person: ann.person }, "participant");
+  await k.holding(ann, k.pi, counter, async (ref, ctx) => {
+    await ref.increment!(ctx);
+    await ref.increment!(ctx);
+    await until(ref.count!, (count) => count === 2, within("the count", ctx));
+  });
+});
+
+it("lets a Viewer read the count, not increment it", async () => {
+  const ann = await k.person("Ann");
+  const counter = await k.thingIn(k.pi);
+  await k.role(k.pi, counter, { kind: "person", person: ann.person }, "viewer");
+  await k.holding(ann, k.pi, counter, async (ref, ctx) => {
+    assert.equal(ref.increment, undefined);
+    await until(ref.count!, (count) => count === 0, within("the count", ctx));
+  });
+});
+```
+
+Next: [a kind with a state and a method](#i-want-a-kind-with-a-state-and-a-method) (`rc-tally`: input, events, a
+setting, an agent tool, a later version).
 
 ### I want a kind with a state and a method
 
@@ -493,7 +729,7 @@ import { messages } from "./messages.ts";
 ```
 ```ts
 // rc-gauge/worker.ts
-import { thingHarness } from "@earendil-works/p4/v1/worker";
+import { thingHarness } from "@earendil-works/p4/v1/worker/harness";
 import { ManualMeter } from "./contract.ts";
 
   thingHarness(self, ManualMeter);
@@ -690,7 +926,7 @@ shows").
 
 ### I want a header item or a side pane in a session
 
-What any plugin adds to a session view is `SessionParts` (`/v1/web`): header items, and side entries with their own
+What any plugin adds to a session view is `SessionParts` (`/v1/web/transcript`): header items, and side entries with their own
 piece of the address. The coding app's session frame shows them; the session's own view shows none of them yet. A side
 entry has a token in your `contract.web.ts`, its type parameter the value its piece holds; contribute from your web
 facet (`rc-team/web.tsx`, `rc-team/session-chip.tsx` for a header item):
@@ -707,7 +943,9 @@ self.contribute(SessionParts, [
 ```
 
 - `header` items show before the gear, every plugin's, in plugin order. Each `side` entry gets a toggle in the header
-  and opens as a view of the session's area: beside the transcript, as a tab, or wherever the person drags it.
+  and opens as a view of the session's area: beside the transcript, as a tab, or wherever the person drags it. An
+  entry that only opens at something (the File pane, at a file) takes `opens: "open"`: no toggle; `placement`
+  `"below"` opens it the first time under the transcript, `"apart"` in a pane of its own under the views before it.
 - The token's part is `<plugin>.<short>`: the address carries the focused entry's, `~side/<part>/<piece…>`.
 - A side entry's piece is its own: declare its `RouteShape` of the token's type (as a view's), read `route.value`,
   move with `route.go` (opening a file: a Back step on a desktop) or `route.replace` (another folder). On a phone one
@@ -721,6 +959,32 @@ self.contribute(SessionParts, [
 
 See: target [§18](target-api.md#18-reusing-built-ins) (`SessionParts`), [§20](target-api.md#20-writing-an-app-the-coding-app)
 ("The session frame", "The session's area").
+
+### I want files of a type shown my way
+
+A file shows in a card (the File pane, a tool card's preview) by every viewer listing its extension. Add yours from
+your web facet with `fileViewer` (`/v1/web/files`); your component draws inside the card's media and reports how it stands:
+
+```tsx
+// md/web.tsx
+fileViewer(self, {
+	viewer: mdPlugin.id("rendered"), title: messages.message("rendered"), extensions: ["md", "markdown"],
+	holds: "text", // the text viewer stays a tab after yours; "bytes" leaves it out
+	Viewer: ({ file, place, onStatus }) => { /* file.text(ctx), file.url("once", ctx); onStatus({ kind: "shown" }) */ },
+});
+```
+
+- The viewers listing an extension are the card's tabs, in plugin order; the first shows at the start.
+- `onStatus`: nothing reported is loading (the card's placeholder); `{ kind: "shown" }` shows your media;
+  `{ kind: "failed", text }` says `text` in its place. Your component stays mounted through all three.
+- Read through `file`: `text(ctx)` (the text up to `Files.read`'s limit), `url(lasts, ctx)` (a download address:
+  `"once"` for a fetch, `"day"` for a player's ranged reads), `page(ctx)` (an HTML file as a sandboxed page). The page's
+  CSP is the page's: a blob URL shows in an `img`, a frame or a player; anything else a plugin's own `Http` `csp`.
+- `place` is `"pane"` (the File pane: the whole file) or `"inline"` (cut to the card's height).
+- `FilePreview { session, path }` shows a file in place by its viewers (nothing for a file only the text viewer
+  shows); `FileLink` opens it in the File pane.
+
+See: target [§18](target-api.md#18-reusing-built-ins) (`FileViewers`, `FilePreview`).
 
 ### I want another transcript or composer for every session
 
@@ -799,7 +1063,7 @@ screens"](apps.md#settings-screens).
 A contribution to the coding app's registries (this recipe and the two after it) needs the coding plugin installed:
 on a Pi without it, it is reported (`registry_undeclared`) and ignored.
 
-The coding rail draws a row's icon and its line (its end: a count, a status, a time) from `CodingRailRows` (`/v1/web`),
+The coding rail draws a row's icon and its line (its end: a count, a status, a time) from `CodingRailRows` (`/v1/web/coding`),
 one entry per kind, the first in plugin order winning a kind; without one, the kind's own icon and no line.
 
 ```tsx
@@ -819,7 +1083,7 @@ See: target [§20](target-api.md#20-writing-an-app-the-coding-app) ("The coding 
 ### I want a menu item on the coding rail's rows
 
 A row's menu (right click or ⋯; on a phone ⋯ only) shows the base items by the roles rules, then your
-`CodingRailActions` (`/v1/web`) by `order` (50-89 sit between Copy link and Hide): on every row, or where `appliesTo`
+`CodingRailActions` (`/v1/web/coding`) by `order` (50-89 sit between Copy link and Hide): on every row, or where `appliesTo`
 holds; a kind's own items go in its `CodingRailRows` entry's `actions`.
 
 ```tsx
@@ -843,7 +1107,7 @@ See: target [§20](target-api.md#20-writing-an-app-the-coding-app) ("The rail").
 
 ### I want my own group in the coding rail
 
-The rail draws the groups `CodingRailSections` (`/v1/web`) holds, by `order`: Active is 10 and Places (the tree) 50,
+The rail draws the groups `CodingRailSections` (`/v1/web/coding`) holds, by `order`: Active is 10 and Places (the tree) 50,
 the coding plugin's own entries, so yours sits above, between or below them; a person who hides the tree leaves the
 rail to the other groups.
 
@@ -896,7 +1160,8 @@ server](#i-want-to-test-against-a-real-server-with-a-model); commands: [`testing
 
 ```ts
 // rc-ops/setup.ts
-import { type Context, type NotebookId, NotesKind, type PersonId, type Reference, type WorkspaceId } from "@earendil-works/p4/v1";
+import { type Context, type PersonId, type Reference, type WorkspaceId } from "@earendil-works/p4/v1";
+import { type NotebookId, NotesKind } from "@earendil-works/p4/v1/notes";
 import { makeThing, makeWorkspace, type Things } from "@earendil-works/p4/v1/server";
 import { Team } from "../rc-team/contract.ts";
 
@@ -966,7 +1231,8 @@ same checks as the add dialog. Offer it only while the workspace's `makes` offer
 
 ```tsx
 // rc-team/new-notebook.tsx
-import { mayMake, NotesKind, type WorkspaceId } from "@earendil-works/p4/v1";
+import { mayMake, type WorkspaceId } from "@earendil-works/p4/v1";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { useWatch, useWorkspace } from "@earendil-works/p4/v1/web";
 
 export function NewNotebook({ workspace }: { readonly workspace: WorkspaceId }) {
@@ -1214,7 +1480,8 @@ commit) and `removeThing` (removing is deleting: its kind's `deleted` runs).
 ```ts
 // rc-ops/test/ops.test.ts
 import { it } from "node:test";
-import { NotesKind, Workspace, withTicks } from "@earendil-works/p4/v1";
+import { Workspace, withTicks } from "@earendil-works/p4/v1";
+import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { callerKey } from "@earendil-works/p4/v1/server";
 
   it("moves a thing below in one commit, and deletes it", async () => {
@@ -1416,9 +1683,9 @@ asking the same list shares one.
 ```tsx
 // rc-team/team-board.tsx
 import { Button, IconButton, Stack, Text } from "@earendil-works/elanor-react";
-import { NotesKind, NotesView, type ThingId, type ThingListRow } from "@earendil-works/p4/v1";
+import { type ThingId, type ThingListRow } from "@earendil-works/p4/v1";
+import { NotesKind, NotesView } from "@earendil-works/p4/v1/notes";
 import {
-  compareNames,
   SettingsIcon,
   useMessages,
   useNarrowViewport,
@@ -1426,6 +1693,7 @@ import {
   useViewHost,
   type WorkspaceViewProps,
 } from "@earendil-works/p4/v1/web";
+import { compareNames } from "@earendil-works/p4/v1";
 import { memo, useMemo } from "react";
 import { InviteButton } from "./invite-button.tsx";
 import { messages } from "./messages.ts";
@@ -1494,7 +1762,6 @@ one below that a restore brings back: `useArchived(workspace)`.
 import { Button, Stack, Text } from "@earendil-works/elanor-react";
 import {
   type AppProps,
-  compareNames,
   Share,
   useMessages,
   useViewHost,
@@ -1502,6 +1769,7 @@ import {
   useWorkspace,
   type WorkspaceViewProps,
 } from "@earendil-works/p4/v1/web";
+import { compareNames } from "@earendil-works/p4/v1";
 import { messages } from "./messages.ts";
 
 export function Overview({ workspace }: WorkspaceViewProps<undefined>) {
@@ -1629,11 +1897,11 @@ See: target [§14 "Row facts, summaries and marks"](target-api.md#row-facts-summ
 
 Every row of a Selection, and every present child of a level, carries every mark its viewer has stored on it
 (`row.marks`, by name). So a list that draws unread dots needs no filter on the read mark: it reads the mark from the
-row. `markOf` and `SessionMark` (`/v1/web`) do it for sessions, here over a Selection of a workspace's sessions.
+row. `markOf` and `SessionMark` (`/v1/web/sessions`) do it for sessions, here over a Selection of a workspace's sessions.
 
 ```ts
 // rc-team/contract.ts
-import { SessionWorkspace } from "@earendil-works/p4/v1";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { teamPlugin } from "./plugin.ts";
 
 /** The sessions right in a workspace, each row with its marks (unread among them), newest first. */
@@ -1647,7 +1915,6 @@ export const TeamSessions = teamPlugin.selection("sessions", {
 // rc-team/sessions.tsx
 import { Button, Stack } from "@earendil-works/elanor-react";
 import {
-  SessionMark,
   useAction,
   useComponent,
   useMessages,
@@ -1655,6 +1922,7 @@ import {
   useViewHost,
   type WorkspaceViewProps,
 } from "@earendil-works/p4/v1/web";
+import { SessionMark } from "@earendil-works/p4/v1/web/sessions";
 import type { WorkspaceId } from "@earendil-works/p4/v1";
 import { useMemo } from "react";
 import { TeamSessions } from "./contract.ts";
@@ -1698,7 +1966,7 @@ See: target [§14](target-api.md#14-lists-finding-things) ("Selections"),
 
 A session is a workspace of kind `SessionWorkspace` (`pi.sessions.session`, a leaf); server code makes
 one like any workspace, its input naming what the session defaults don't (`model`, `location`, `shared`, `opensWith`).
-Its agents live in its fixed agent thing; a person with Send there writes to them through `AgentConversation` (`/v1`),
+Its agents live in its fixed agent thing; a person with Send there writes to them through `AgentConversation` (`/v1/sessions`),
 one conversation of the session on its worker: `submit({ parts, requestId })` (Send: words, and mentions as
 `{ kind: "mention", type, subject, label }`), `abort()` (Stop). The first hold
 starts the worker.
@@ -1707,14 +1975,14 @@ starts the worker.
 // rc-ops/setup.ts
 import {
   type Context,
-  type ModelChoice,
   type PersonId,
   type Reference,
   type SessionId,
-  SessionWorkspace,
   sessionOf,
   type WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { type ModelChoice } from "@earendil-works/p4/v1/harness";
+import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { makeWorkspace, type Things } from "@earendil-works/p4/v1/server";
 
 /** Makes session `name` in `workspace` for person `owner`, its agents on `model`; its id. */
@@ -1738,7 +2006,8 @@ export async function startSession(
 import assert from "node:assert/strict";
 import { randomUUID } from "node:crypto";
 import { describe, it } from "node:test";
-import { AgentConversation, MAIN_CONVERSATION, until, Workspace, withTicks } from "@earendil-works/p4/v1";
+import { idOf, ThingsList, until, Workspace, withTicks } from "@earendil-works/p4/v1";
+import { AgentConversation, AgentKind } from "@earendil-works/p4/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/p4/v1/web";
 import { within } from "../../../../test/until.ts";
 
@@ -1750,7 +2019,13 @@ describe("a session", () => {
       await share.setRole({ party: { kind: "person", person: ann.person }, role: "participant" }, ctx);
     });
     const answer = await as(ann, async (ctx) => {
-      const feed = await ctx.get(AgentConversation, { session, conversation: MAIN_CONVERSATION });
+      // The session's main conversation is its agent thing's `main` (A: the one thing of its kind living in it; once A
+      // has the session's id, ERNDL-1484, held by that id directly).
+      const things = await ctx.get(ThingsList, { workspace: session, kind: AgentKind.name, from: "" });
+      const [row] = (await until(things.list, (list) => list.rows.length > 0, within("A's row", ctx))).rows;
+      const agent = await ctx.get(AgentKind.contract, { workspace: session, thing: idOf(AgentKind, row!)! });
+      const main = (await until(agent.main, (key) => key !== null, within("A's main", ctx)))!;
+      const feed = await ctx.get(AgentConversation, { session, conversation: main });
       // A random id per input: a retry with the same id is taken once.
       await withTicks(feed, "send")!.submit({ parts: ["Hi!"], requestId: randomUUID() }, ctx);
       const read = withTicks(feed, "read")!;
@@ -1807,8 +2082,9 @@ function textOf(entry: EntryRecord | undefined): string | undefined {
 ```
 
 - Wait on `view`, which follows each commit; `entries` pages back from it.
-- `MAIN_CONVERSATION` is the main conversation; subagents' keys are in the agent thing's `conversations`.
-- On the page, `<Transcript>` and `SessionComposer` (`/v1/web`) draw and write it; don't build a transcript of your own.
+- The main conversation is the agent thing's `main` (`useMainConversation(session)` on a page); subagents' keys are in
+  the agent thing's `conversations`.
+- On the page, `<Transcript>` and `SessionComposer` (`/v1/web/transcript`) draw and write it; don't build a transcript of your own.
 - The feed sends Durable's shapes as `unknown()`: type them with `ConversationView` and `EntryRecord` from
   `/v1/web` (an `import type` in a server test loads nothing).
 
@@ -1821,7 +2097,7 @@ See: target [§9 "Reaching the worker"](target-api.md#reaching-the-worker),
 
 ### I want to keep a secret for a thing
 
-`Secrets` (`/v1/server`, server code only) keeps bytes for an ordinary thing in Pi's file vault: `put` answers an opaque
+`Secrets` (`/v1/server/secrets`, server code only) keeps bytes for an ordinary thing in Pi's file vault: `put` answers an opaque
 `token` that your plugin keeps in its store; `withSecret` hands the value to a callback and zeroes it
 after; `replace` and `remove` change it. The secret goes with its thing.
 
@@ -1829,8 +2105,10 @@ after; `replace` and `remove` change it. The secret goes with its thing.
 // rc-ops/test/ops.test.ts
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { FileVaultKind, until } from "@earendil-works/p4/v1";
-import { OneThing, Secrets, withSecret } from "@earendil-works/p4/v1/server";
+import { until } from "@earendil-works/p4/v1";
+import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
+import { OneThing } from "@earendil-works/p4/v1/server";
+import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
 import { within } from "../../../../test/until.ts";
 
 describe("a secret", () => {
@@ -1878,7 +2156,7 @@ See: target [§15](target-api.md#15-secrets-the-vault).
 
 ### I want to give the backup a target
 
-The backup is Pi's one `BackupKind` thing (`/v1`), found with `OneThing`; Manage on it (the owner's until given)
+The backup is Pi's one `BackupKind` thing (`/v1/backup`), found with `OneThing`; Manage on it (the owner's until given)
 gives `setTarget({ type, settings })` and `setEnabled`. The `folder` target type takes a machine living in Pi (This
 device's one thing) and a full path on it.
 
@@ -1889,7 +2167,9 @@ import { mkdtemp, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it } from "node:test";
-import { BackupKind, ThisDevice, until, withTicks } from "@earendil-works/p4/v1";
+import { until, withTicks } from "@earendil-works/p4/v1";
+import { BackupKind } from "@earendil-works/p4/v1/backup";
+import { ThisDevice } from "@earendil-works/p4/v1/environments";
 import { OneThing, Things } from "@earendil-works/p4/v1/server";
 import { within } from "../../../../test/until.ts";
 
@@ -1946,9 +2226,21 @@ named by its verb and installed under the kind's agent form (`acme__tally__tally
 // rc-tally/worker.ts
 import { agentTool, bool, defineFacet, int, obj, opt, str, Workspace, WorkspaceId } from "@earendil-works/p4/v1";
 import {
-  answered, chord, defineSignal, defineTool, getThingWith, hook, MAKER_NOTE, makeAsAgents, type SessionObjects,
-  ToolTask, thingTools, WORKSPACE_FROM,
+  chord,
+  defineSignal,
+  defineTool,
+  hook,
+  ToolTask,
 } from "@earendil-works/p4/v1/worker";
+import {
+  answered,
+  getThingWith,
+  MAKER_NOTE,
+  makeAsAgents,
+  type SessionObjects,
+  thingTools,
+  WORKSPACE_FROM,
+} from "@earendil-works/p4/v1/worker/harness";
 import { ADD_TOOL, TallyId, TallyKind } from "./contract.ts";
 import { tallyPlugin } from "./plugin.ts";
 
@@ -2085,7 +2377,8 @@ export const ADD_TOOL = agentTool(TallyKind.name, "add");
 ```ts
 // rc-tally/worker.ts
 import { bool, defineFacet, obj } from "@earendil-works/p4/v1";
-import { defineSignal, hook, thingTools, ToolTask } from "@earendil-works/p4/v1/worker";
+import { defineSignal, hook, ToolTask } from "@earendil-works/p4/v1/worker";
+import { thingTools } from "@earendil-works/p4/v1/worker/harness";
 import { ADD_TOOL, TallyKind } from "./contract.ts";
 import { tallyPlugin } from "./plugin.ts";
 
@@ -2403,7 +2696,7 @@ import { messages } from "./messages.ts";
 // The gauge plugin's texts: every key has a text, and a second catalog renders in its place.
 import { it } from "node:test";
 import "@earendil-works/p4/v1";
-import { checkCatalog } from "../../../../plugins/things/test/catalog.ts";
+import { checkCatalog } from "../../../../test/things/catalog.ts";
 import { messages } from "../messages.ts";
 
 it("has every text", () => checkCatalog(messages));
@@ -2420,7 +2713,7 @@ run's line takes the same words for the call's step (its `kind` picks the icon) 
 
 ```tsx
 // rc-tally/web.tsx
-import { toolCard } from "@earendil-works/p4/v1/web";
+import { toolCard } from "@earendil-works/p4/v1/web/transcript";
 import { ADD_TOOL } from "./contract.ts"; // the add tool's installed name, as nested script calls carry it
 import { messages } from "./messages.ts";
 
@@ -2446,7 +2739,7 @@ import { messages } from "./messages.ts";
   row of its own right after the script's, drawn by `CallDetail`; a top-level call is a card row outside the activity.
 - To react when a call ends while someone watches (not on a reload): `arrived(call, { reader, side })`, once per call
   that ends without error; the agents' `open` opens its thing for the person it was shown to there
-  (`apps/p4/plugins/things/open-card.tsx`).
+  (`apps/p4/plugins/harness/open-card.tsx`).
 
 Test: `apps/p4/plugins/transcript/test/transcript-view.test.ts`, "tool cards", with the probe's card
 (`apps/p4/test/plugins/transcript-probe/web.tsx`). See: target [§18](target-api.md#tool-cards).
@@ -2466,7 +2759,7 @@ export const TallyNote = tallyPlugin.entry<{ from: string; text: string }>("note
 ```
 ```tsx
 // rc-tally/web.tsx
-import { entryRenderer } from "@earendil-works/p4/v1/web";
+import { entryRenderer } from "@earendil-works/p4/v1/web/transcript";
 import { TallyNote } from "./contract.ts";
 
   entryRenderer(self, TallyNote, ({ entry }) => <p>{`${entry.data.from}: ${entry.data.text}`}</p>);
@@ -2488,7 +2781,8 @@ model gets the thing's id and kind only).
 
 ```tsx
 // rc-tally/web.tsx
-import { BuildIcon, thingMention } from "@earendil-works/p4/v1/web";
+import { BuildIcon } from "@earendil-works/p4/v1/web";
+import { thingMention } from "@earendil-works/p4/v1/web/mentions";
 import { TallyKind } from "./contract.ts";
 import { messages } from "./messages.ts";
 
@@ -2498,7 +2792,7 @@ import { messages } from "./messages.ts";
 ```ts
 // rc-tally/worker.ts
 import { withTicks } from "@earendil-works/p4/v1";
-import { thingMention } from "@earendil-works/p4/v1/worker";
+import { thingMention } from "@earendil-works/p4/v1/worker/mentions";
 import { TallyKind } from "./contract.ts";
 
   // A tally mentioned in an input: what the model reads of it, within the mention's budget (a line here).
@@ -2516,7 +2810,9 @@ import { TallyKind } from "./contract.ts";
   model reads a snapshot and the id to read it again with your tools.
 - `expand` gets the tally opened for this call as the agents (`getThing`, as your tools open it; released when the call
   settles), the budget, and the call scope `ctx` for what you read with it. Answer `{ kind: "unavailable" }` when the
-  tick you read with is not on it: the model gets the label and `available="false"`, no id. Don't throw for it: a thrown error is reported as a bug and the model reads
+  tick you read with is not on it: the model gets the label, `available="false"` and a `reason` (yours, `{ kind:
+  "unavailable", reason }`: why, and what would let the agents read it, naming nothing they may not know; else the
+  plugin's own), no id. Don't throw for it: a thrown error is reported as a bug and the model reads
   "it could not be read".
 - Stay within `budget` (`expand`'s second argument: at most 50 KB, less when the input mentions several things, 2,000
   lines, one image) and say what you left out in `cut` ("312 more items; checklist__read gives them"); past it the
@@ -2525,7 +2821,10 @@ import { TallyKind } from "./contract.ts";
   mentionable and nothing else. A thing the agents can't open with a tick is never expanded. Don't check the sender:
   the agents read as themselves.
 - A mention type that is no thing (a file, a person) is `defineMentionType` in your contract with `mentionType` on the
-  page and `mentionExpander` on the worker (target §6, "Mentions"; §18, "Mentions on the page").
+  page and `mentionExpander` on the worker (target §6, "Mentions"; §18, "Mentions on the page"). The list renders its
+  source once per place the composer looks in (`SourceProps.scope`: the composer's own, `base`, then each a chip adds),
+  so key items by what they name; a type naming a place gives `scope`, so a chip of it widens where the others look
+  (§18, "Scopes: where a source looks").
 
 Test: `apps/p4/plugins/mentions/test/things-type.test.ts` (a kind mentionable alone, never held, its agents taken out,
 the hard rule), `apps/p4/plugins/mentions/test/worker.test.ts` (budgets, failures) and `rc-tally/test/worker.test.ts`
@@ -2540,7 +2839,8 @@ composer that takes the slot, in plugin order; it gets where the composer writes
 ```tsx
 // rc-tally/web.tsx
 import { IconButton } from "@earendil-works/elanor-react";
-import { type ComposerButtonProps, composerPart, HowToVoteIcon, useMessages } from "@earendil-works/p4/v1/web";
+import { HowToVoteIcon, useMessages } from "@earendil-works/p4/v1/web";
+import { type ComposerButtonProps, composerPart } from "@earendil-works/p4/v1/web/transcript";
 import { messages } from "./messages.ts";
 import { tallyPlugin } from "./plugin.ts";
 
@@ -2579,8 +2879,8 @@ Test: `apps/p4/plugins/mentions/test/web.test.ts`, "the composer's parts". See: 
 
 ### I want to test my kind's server side
 
-`kindServer` (the things plugin's test helper) starts the kind's server facet beside the things plugin's on a counted
-host: make people and things, give roles (`k.role(where, thing, party, role)`), hold the thing as anyone.
+`kindServer` (the base's test helper, `apps/p4/test/things/kind-server.ts`) starts the kind's server facet beside the
+things layer's core facet on a counted host: make people and things, give roles (`k.role(where, thing, party, role)`), hold the thing as anyone.
 
 ```ts
 // rc-tally/test/server.test.ts
@@ -2588,7 +2888,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/p4/v1";
-import { type KindServer, kindServer, refused } from "../../../../plugins/things/test/kind-server.ts";
+import { type KindServer, kindServer, refused } from "../../../../test/things/kind-server.ts";
 import { within } from "../../../../test/until.ts";
 import { TallyKind } from "../contract.ts";
 import { tallyPlugin } from "../plugin.ts";
@@ -2624,11 +2924,11 @@ describe("counting", () => {
 - One `describe` per mechanism, the `it` names the rule; shared setup in `beforeEach`.
 - Test who gets what (a row per rung), a role changed while held, refusals (`refused(promise, code, key)`), `deleted` twice, reload
   while held, GC of holds and counted work ([`testing.md`](testing.md) "The rules").
-- A workspace kind or several plugins: `world(context, [facets])` (`plugins/things/test/world.ts`).
-- These helpers are the built-in plugins' (`apps/p4/plugins/things/test/`); a plugin of another root tests through
+- A workspace kind or several plugins: `world(context, [facets])` (`test/things/world.ts`).
+- These helpers are the built-in plugins' (`apps/p4/test/things/`); a plugin of another root tests through
   `/v1/testing` (`testPlugin`, `testServer`, `testHarness`).
 - The recipe plugins have no plan test and no browser test: copy notes' plans (the `notes.ofNotebook` rows of
-  `plugins/things/test/plans.test.ts`) and its view's browser test (`plugins/notes/test/notes-view.test.ts`).
+  `test/things/plans.test.ts`) and its view's browser test (`plugins/notes/test/notes-view.test.ts`).
 
 See: [`testing.md`](testing.md).
 

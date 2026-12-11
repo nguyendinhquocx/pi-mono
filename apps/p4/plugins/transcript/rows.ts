@@ -9,14 +9,8 @@
 // keyed alike so the list keeps their place). Each call carries the author of the input that began its turn, when the
 // loaded entries show it. Every row comes from the row cache: an unchanged row is the same object.
 
-import {
-	type EpochMs,
-	epochOf,
-	INPUT_ENTRY,
-	type InputAuthor,
-	inputAuthor,
-	type JsonObject,
-} from "@earendil-works/p4/v1";
+import { type EpochMs, epochOf, type JsonObject } from "@earendil-works/p4/v1";
+import { INPUT_ENTRY, type InputAuthor, inputAuthor } from "@earendil-works/p4/v1/harness";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
 import { CODEMODE_TOOL } from "./cards.ts";
 import { entryTime } from "./content.ts";
@@ -69,6 +63,7 @@ export type Row =
 	/** The top edge: earlier entries to load (`more`), or the conversation's start. */
 	| { readonly kind: "edge"; readonly key: "edge"; readonly more: boolean }
 	| { readonly kind: "gap"; readonly key: string; readonly gap: Gap }
+	/** A message to the agent. */
 	| { readonly kind: "user"; readonly key: string; readonly entry: EntryRecord }
 	/** An answer's text (its thinking is its run's); `final` when its turn is over (no calls follow), with its foot. */
 	| { readonly kind: "answer"; readonly key: string; readonly entry: EntryRecord; readonly final: boolean }

@@ -12,8 +12,8 @@ import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context, isChordError, type SessionId } from "@earendil-works/p4/v1";
 import { FileSystemSyncRemote, NodeExecutionEnv } from "@earendil-works/p4/v1/server";
 import { ids } from "@earendil-works/p4/v1/testing";
+import { ThingsStore } from "../../../src/things/contract.server.ts";
 import { eventually } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
 import {
 	type CopyId,
 	INVALID_TARGET,
@@ -22,7 +22,7 @@ import {
 	SessionBackup,
 	UNREACHABLE,
 	type UploadId,
-} from "../contract.ts";
+} from "../own.ts";
 
 /** A copy's id: the backup's own brand, made here for the test. */
 const COPY = "7f3a2c1e" as CopyId;

@@ -28,6 +28,7 @@ import {
 	type Party,
 	type Presence,
 	type Reference,
+	type Role,
 	sessionOf,
 	type ThingId,
 	ThingsList,
@@ -43,18 +44,11 @@ import {
 	testHarness,
 	testServer,
 } from "@earendil-works/p4/v1/testing";
-import {
-	fauxAssistantMessage,
-	fauxText,
-	fauxToolCall,
-	type GivenAnswer,
-	type SessionObjects,
-	withChordHost,
-} from "@earendil-works/p4/v1/worker";
+import { fauxAssistantMessage, fauxText, fauxToolCall, withChordHost } from "@earendil-works/p4/v1/worker";
+import type { GivenAnswer, SessionObjects } from "@earendil-works/p4/v1/worker/harness";
+import { ThingsStore } from "../../../src/things/contract.server.ts";
 import { Place } from "../../../test/plugins/places/contract.ts";
 import { eventually } from "../../../test/until.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
-import type { Role } from "../../things/rungs.ts";
 import { AGENT_TOOLS } from "../agent-tools.ts";
 import { CodingToolsKind } from "../contract.ts";
 

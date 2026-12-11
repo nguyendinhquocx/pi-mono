@@ -13,8 +13,8 @@ import { join } from "node:path";
 import { describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { BROWSER_SKIP, ids, type OpenedPage, PHONE, SHOTS } from "@earendil-works/p4/v1/testing";
+import { ThingsStore } from "../../../src/things/contract.server.ts";
 import { HOLD_TRAVERSALS, TRACK_TRAVERSALS, TRAVERSALS_SETTLED } from "../../../test/held-traversals.ts";
-import { ThingsStore } from "../../things/contract.server.ts";
 import { at, chromePage, ownerPage, press } from "./chrome-page.ts";
 
 /**
@@ -26,10 +26,8 @@ const OTHER_HOME = `import {
 	plugin,
 	Translations,
 } from "@earendil-works/p4/v1";
-import {
-	appView,
-	TopBarSlot,
-} from "@earendil-works/p4/v1/web";
+import { appView } from "@earendil-works/p4/v1/web";
+import { TopBarSlot } from "@earendil-works/p4/v1/web/chrome";
 
 const otherPlugin = plugin("other");
 const messages = otherPlugin.messages({ en: { title: "Other" } });

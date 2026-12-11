@@ -1,45 +1,45 @@
-// The mentions plugin's contract for worker facets (target §6, §19; `/v1/worker` re-exports it): how a mention type
-// expands for the session's agents. A type's worker side (`mentionExpander`) answers whether the agents may read a
-// subject now (`available`: no content read; the composer's marks) and what the model reads of it within a budget
-// (`expand`), both run as the agents: in a call scope of the session's worker of their own (`ctx`, its references
-// released when the call settles), with the session's objects (`ExpandAt.objects`), never as the person who sent it.
-// `MentionExpanders` holds them by type name (the first by plugin name wins a name, a second is reported). `Expansion`
-// is the worker's local object that turns a send's mentions into the blocks the harness places after the said text,
-// within the input's budget. Types and registrations only. `collect` is the things layer's setup-scoped collector,
-// imported from its file as `/v1` doesn't export it (the same rule for every collected registry; exporting it is
-// Mario's to decide).
+// The mentions plugin's contract for worker facets (`@earendil-works/p4/v1/worker/mentions`, target §6, §19): how a
+// mention type expands for the session's agents. A type's worker side (`mentionExpander`) answers whether the agents
+// may read a subject now (`available`: no content read; the composer's marks) and what the model reads of it within a
+// budget (`expand`), both run as the agents: in a call scope of the session's worker of their own (`ctx`, its
+// references released when the call settles), with the session's objects (`ExpandAt.objects`), never as the person who
+// sent it. `MentionExpanders` holds them by type name (the first by plugin name wins a name, a second is reported).
+// `Expansion` is the worker's local object that turns a send's mentions into the blocks the harness places after the
+// said text, within the input's budget. Types and registrations only.
 
 import {
 	arr,
 	type Context,
-	ConversationKey,
 	type Ctx,
+	collect,
 	EpochMs,
-	ExpandedMention,
 	type FacetSelf,
 	type JsonValue,
-	type Location,
 	method,
 	obj,
 	type P4Principal,
-	PlacedMention,
 	type TableItem,
 } from "@earendil-works/p4/v1";
-import type { ExecutionEnv, SessionObjects } from "@earendil-works/p4/v1/worker";
+import { ConversationKey, ExpandedMention, type Location, PlacedMention } from "@earendil-works/p4/v1/harness";
+import type { ExecutionEnv } from "@earendil-works/p4/v1/worker";
+import type { SessionObjects } from "@earendil-works/p4/v1/worker/harness";
 import type { ImageContent, TextContent } from "@earendil-works/pi-ai";
-import { collect } from "../things/collect.ts";
 import { MENTIONS_MAX, type MentionType } from "./contract.ts";
 import { mentionsPlugin } from "./plugin.ts";
 
+export { type ThingMentionWorker, thingMention } from "./things-type.ts";
+
 /**
- * Where a mention is expanded: the session's objects (its workspace, its agent thing), the conversation sent to, and
+ * Where a mention is expanded: the session's objects (its workspace, its agent thing), the conversation sent to,
  * where that conversation's tools run now (`tools`: its location and the environment its tools get there, a machine
- * held with Work now; `undefined` without either), for a type that reads as a tool would (a file).
+ * held with Work now; `undefined` without either), for a type that reads as a tool would (a file), and the environment
+ * the agents get at another location (`envAt`: a machine they hold with Work now; `undefined` elsewhere).
  */
 export type ExpandAt = {
 	readonly objects: SessionObjects;
 	readonly conversation: ConversationKey;
 	readonly tools: (context: Context) => Promise<ToolsAt | undefined>;
+	readonly envAt: (location: Location, context: Context) => Promise<ExecutionEnv | undefined>;
 };
 
 /** Where a conversation's tools run: its location (a machine and a folder) and their environment there. */
@@ -53,19 +53,23 @@ export type Budget = { readonly bytes: number; readonly lines: number; readonly 
 
 /**
  * What a type's `expand` answers: the subject expanded (the ids with their kind as attributes of its `<mention>` block,
- * the content within the budget, and what was left out and how to get it, in `cut`), unavailable to the agent, or
- * failed with a reason the model reads.
+ * the content within the budget, and what was left out and how to get it, in `cut`), unavailable to the agent (with
+ * why and what would make it readable, `reason`: fixed words naming nothing the agents may not know; none: the
+ * plugin's own), or failed with a reason the model reads.
  */
 export type Expanded =
 	| {
 			readonly kind: "expanded";
-			/** Attribute names and values for the `<mention>` block: the ids with their kind (`thing`, `kind`, `path`). */
+			/**
+			 * Attribute names and values for the `<mention>` block: the ids with their kind (`thing`, `kind`, `path`),
+			 * and fixed words the model needs to use them (`note`: a file read on another machine than its tools').
+			 */
 			readonly attributes: readonly (readonly [string, string])[];
 			readonly content: readonly (TextContent | ImageContent)[];
 			/** What was left out and how to get it ("312 more items; checklist__read gives them"). */
 			readonly cut?: string;
 	  }
-	| { readonly kind: "unavailable" }
+	| { readonly kind: "unavailable"; readonly reason?: string }
 	| { readonly kind: "failed"; readonly reason: string };
 
 /**
