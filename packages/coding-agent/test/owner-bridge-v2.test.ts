@@ -287,6 +287,104 @@ describe("owner bridge v2", () => {
 		expect(v2.data?.resync_required).toBe(true);
 	});
 
+	it("reclaims a discovery pair stranded by a dead predecessor and publishes fresh", async () => {
+		const dir2 = mkdtempSync(join(tmpdir(), "pi-bridge-stale-"));
+		const store2 = join(dir2, "owner-bridge-attachments");
+		mkdirSync(store2, { recursive: true });
+		const file2 = join(dir2, "session.jsonl");
+		writeFileSync(file2, "", "utf8");
+		const session2 = new FakeBridgeSession(file2, "session-stale");
+		const bridgeDir2 = join(dir2, "owner-bridge");
+		// First publisher creates the bridge dir with proper ACLs; then strand a
+		// dead owner's pair inside it (simulating SIGKILL skipping exit cleanup).
+		const first = new OwnerBridgeServer(dir2, { attachmentStoreDir: store2 });
+		await first.start(session2);
+		const deadToken = "ab".repeat(32);
+		const deadPid = 999_991;
+		const deadIdentity = "2026-01-01T00:00:00.000000Z";
+		writeFileSync(join(bridgeDir2, `${session2.pathHash}.token`), `${deadToken}\n`, "utf8");
+		writeFileSync(
+			join(bridgeDir2, `${session2.pathHash}.json`),
+			`${JSON.stringify({
+				pid: deadPid,
+				port: 49_152,
+				tokenFingerprint: createHash("sha256").update(deadToken, "utf8").digest("hex").slice(0, 32),
+				sessionId: "session-stale",
+				writerState: "idle",
+				protocolVersion: 2,
+				generation: 1,
+				pidStartIdentity: deadIdentity,
+				attachmentStoreDir: store2,
+			})}\n`,
+			"utf8",
+		);
+		const inventory = {
+			getProcessStartUtc: () => "2026-01-01T00:00:00.000000Z",
+			isProcessAlive: (_pid: number, startUtc: string) => startUtc !== deadIdentity,
+		};
+		const second = new OwnerBridgeServer(dir2, { attachmentStoreDir: store2, processInventory: inventory });
+		try {
+			await second.start(session2);
+			const advertisement = JSON.parse(
+				readFileSync(join(bridgeDir2, `${session2.pathHash}.json`), "utf8"),
+			) as Record<string, unknown>;
+			expect(advertisement.pid).toBe(process.pid);
+			const token = readFileSync(join(bridgeDir2, `${session2.pathHash}.token`), "utf8").trim();
+			expect(advertisement.tokenFingerprint).toBe(
+				createHash("sha256").update(token, "utf8").digest("hex").slice(0, 32),
+			);
+		} finally {
+			await second.close().catch(() => {});
+			await first.close().catch(() => {});
+			rmSync(dir2, { recursive: true, force: true });
+		}
+	});
+
+	it("never reclaims a discovery pair whose owner is still alive", async () => {
+		const dir2 = mkdtempSync(join(tmpdir(), "pi-bridge-live-"));
+		const store2 = join(dir2, "owner-bridge-attachments");
+		mkdirSync(store2, { recursive: true });
+		const file2 = join(dir2, "session.jsonl");
+		writeFileSync(file2, "", "utf8");
+		const session2 = new FakeBridgeSession(file2, "session-live");
+		const bridgeDir2 = join(dir2, "owner-bridge");
+		const first = new OwnerBridgeServer(dir2, { attachmentStoreDir: store2 });
+		await first.start(session2);
+		const liveToken = "cd".repeat(32);
+		const livePid = 999_992;
+		writeFileSync(join(bridgeDir2, `${session2.pathHash}.token`), `${liveToken}\n`, "utf8");
+		writeFileSync(
+			join(bridgeDir2, `${session2.pathHash}.json`),
+			`${JSON.stringify({
+				pid: livePid,
+				port: 49_153,
+				tokenFingerprint: createHash("sha256").update(liveToken, "utf8").digest("hex").slice(0, 32),
+				sessionId: "session-live",
+				writerState: "idle",
+				protocolVersion: 2,
+				generation: 1,
+				pidStartIdentity: "2026-01-01T00:00:00.000000Z",
+				attachmentStoreDir: store2,
+			})}\n`,
+			"utf8",
+		);
+		const second = new OwnerBridgeServer(dir2, {
+			attachmentStoreDir: store2,
+			processInventory: { getProcessStartUtc: () => "2026-01-01T00:00:00.000000Z", isProcessAlive: () => true },
+		});
+		try {
+			await second.start(session2);
+			const advertisement = JSON.parse(
+				readFileSync(join(bridgeDir2, `${session2.pathHash}.json`), "utf8"),
+			) as Record<string, unknown>;
+			expect(advertisement.pid).toBe(livePid);
+		} finally {
+			await second.close().catch(() => {});
+			await first.close().catch(() => {});
+			rmSync(dir2, { recursive: true, force: true });
+		}
+	});
+
 	it("idle wire matrix: every mode admits as scheduled with the exact envelope", async () => {
 		client = await connectAuthed(session);
 		for (const mode of ["prompt", "steer", "followUp"]) {

@@ -165,6 +165,7 @@ export class OwnerBridgeServer {
 	private generation = 0;
 	private readonly attachmentStoreDir: string;
 	private readonly pidStartIdentity: string;
+	private readonly processInventory: ProcessInventory;
 	private readonly dedupe = new Map<string, DedupeEntry>();
 	private readonly rateWindows = new WeakMap<Socket, number[]>();
 	/** True when the discovery file on disk still belongs to THIS bridge process and the given token epoch. */
@@ -230,6 +231,48 @@ export class OwnerBridgeServer {
 		if (this.tokenPath === tokenPath) this.tokenPath = undefined;
 	}
 
+	/**
+	 * Reclaim a discovery pair stranded by an ungracefully killed predecessor
+	 * (SIGKILL skips the exit-handler cleanup, leaving token+advertisement
+	 * behind; the `wx` token write then EEXISTs forever and publish wedges).
+	 * Reclaim only when BOTH files provably belong to the same DEAD owner: the
+	 * advertisement parses, its tokenFingerprint matches the token file's
+	 * content hash, the advertised pid is not this process, and the process
+	 * inventory proves that pid+start identity dead (`isProcessAlive` false =
+	 * provably dead; alive-or-unprovable stays fail-closed). A live successor's
+	 * pair is never touched. File identities are re-checked immediately
+	 * before unlink, mirroring #removeOwnedDiscoverySync; the cross-process
+	 * swap residual is the documented A2 class.
+	 */
+	#reclaimStaleDiscoveryPairSync(advertisedPath: string, tokenPath: string): boolean {
+		try {
+			if (this.#isSymlink(advertisedPath) || this.#isSymlink(tokenPath)) return false;
+			const parsed = JSON.parse(readFileSync(advertisedPath, "utf8")) as Partial<BridgeAdvertisement>;
+			if (typeof parsed.pid !== "number" || !Number.isInteger(parsed.pid) || parsed.pid <= 0) return false;
+			if (typeof parsed.pidStartIdentity !== "string" || typeof parsed.tokenFingerprint !== "string") return false;
+			if (parsed.pid === process.pid) return false;
+			const token = readFileSync(tokenPath, "utf8").trim();
+			const fingerprint = createHash("sha256").update(token, "utf8").digest("hex").slice(0, 32);
+			if (fingerprint !== parsed.tokenFingerprint) return false;
+			if (this.processInventory.isProcessAlive(parsed.pid, parsed.pidStartIdentity)) return false;
+		} catch {
+			return false;
+		}
+		const advertisedIdentity = this.#statIdentity(advertisedPath);
+		const tokenIdentity = this.#statIdentity(tokenPath);
+		if (!advertisedIdentity || !tokenIdentity) return false;
+		if (!this.#isSameFile(advertisedPath, advertisedIdentity) || !this.#isSameFile(tokenPath, tokenIdentity)) {
+			return false;
+		}
+		try {
+			unlinkSync(advertisedPath);
+			unlinkSync(tokenPath);
+		} catch {
+			return false;
+		}
+		return true;
+	}
+
 	#statIdentity(path: string): { dev: number; ino: number } | undefined {
 		try {
 			const stat = statSync(path);
@@ -247,6 +290,7 @@ export class OwnerBridgeServer {
 		this.bridgeDir = join(agentDir, "owner-bridge");
 		this.attachmentStoreDir = resolve(options?.attachmentStoreDir ?? join(agentDir, "owner-bridge-attachments"));
 		const inventory = options?.processInventory ?? createDefaultProcessInventory();
+		this.processInventory = inventory;
 		try {
 			this.pidStartIdentity = inventory.getProcessStartUtc(process.pid) ?? "UNKNOWN";
 		} catch {
@@ -342,7 +386,20 @@ export class OwnerBridgeServer {
 				pidStartIdentity: this.pidStartIdentity,
 				attachmentStoreDir: this.attachmentStoreDir,
 			};
-			await writeFile(this.tokenPath, `${this.token}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+			try {
+				await writeFile(this.tokenPath, `${this.token}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+			} catch (error) {
+				// A pair stranded by an ungracefully killed predecessor (SIGKILL skips
+				// the exit-handler cleanup) wedges publish via EEXIST forever; reclaim
+				// it only when both files provably belong to that dead owner.
+				if (
+					(error as NodeJS.ErrnoException).code !== "EEXIST" ||
+					!this.#reclaimStaleDiscoveryPairSync(advertisedPath, this.tokenPath)
+				) {
+					throw error;
+				}
+				await writeFile(this.tokenPath, `${this.token}\n`, { encoding: "utf8", mode: 0o600, flag: "wx" });
+			}
 			// Create the temp with wx and keep the fd: identity comes from fstat
 			// on the descriptor we wrote through, never from a path re-stat that
 			// a swap could win. A pre-existing temp fails closed untouched.
