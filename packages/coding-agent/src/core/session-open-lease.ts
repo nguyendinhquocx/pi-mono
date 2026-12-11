@@ -770,6 +770,18 @@ export function parseRegistryFile(value: unknown): LeaseRegistryFile | null {
 	return parsed;
 }
 
+/**
+ * The path_hash a JSON value claims, when it is a well-formed canonical
+ * transcript hash (lowercase SHA-256 hex). Used only to attribute
+ * schema-invalid records to their owning path during lease scans; anything
+ * malformed returns null (unattributable -> fail-closed).
+ */
+function attributablePathHash(value: unknown): string | null {
+	if (!isRecord(value)) return null;
+	const pathHash = value.path_hash;
+	return typeof pathHash === "string" && /^[0-9a-f]{64}$/.test(pathHash) ? pathHash : null;
+}
+
 export function parseLeaseRecord(value: unknown): LeaseRecord | null {
 	if (!isRecord(value)) return null;
 	const leaseId = requireString(value, "lease_id");
@@ -1069,16 +1081,37 @@ function writeJsonFileSync(filePath: string, payload: unknown, replaceExisting =
 	}
 }
 
+// Transient IO error codes worth a bounded retry: heartbeat renewals rewrite lease
+// records via tmp+rename, and a reader racing the replace on Windows can eat a
+// one-shot EBUSY/EPERM/EACCES. Retrying a few times with short backoff absorbs the
+// race; ENOENT is definitive (record genuinely absent) and never retried.
+const TRANSIENT_READ_ERROR_CODES = new Set(["EBUSY", "EPERM", "EACCES", "EAGAIN"]);
+const READ_RETRY_DELAYS_MS = [5, 15, 40];
+
+function sleepSyncMs(ms: number): void {
+	Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms);
+}
+
 function readJsonFileSync(
 	filePath: string,
 ): { ok: true; value: unknown } | { ok: false; missing?: boolean; message: string } {
-	let raw: string;
-	try {
-		raw = readFileSync(filePath, "utf8");
-	} catch (error) {
-		const code = (error as NodeJS.ErrnoException).code;
-		if (code === "ENOENT") return { ok: false, missing: true, message: `record not found: ${filePath}` };
-		return { ok: false, message: `unreadable record ${filePath}: ${String(error)}` };
+	let raw: string | undefined;
+	let lastError: unknown;
+	for (let attempt = 0; attempt <= READ_RETRY_DELAYS_MS.length; attempt++) {
+		try {
+			raw = readFileSync(filePath, "utf8");
+			lastError = undefined;
+			break;
+		} catch (error) {
+			lastError = error;
+			const code = (error as NodeJS.ErrnoException).code;
+			if (code === "ENOENT") return { ok: false, missing: true, message: `record not found: ${filePath}` };
+			if (!code || !TRANSIENT_READ_ERROR_CODES.has(code) || attempt === READ_RETRY_DELAYS_MS.length) break;
+			sleepSyncMs(READ_RETRY_DELAYS_MS[attempt]);
+		}
+	}
+	if (raw === undefined) {
+		return { ok: false, message: `unreadable record ${filePath}: ${String(lastError)}` };
 	}
 	try {
 		return { ok: true, value: parseJsonStrict(raw) };
@@ -1422,6 +1455,13 @@ export class SessionOpenLeaseRegistry {
 			}
 			const parsed = parseLeaseRecord(read.value);
 			if (!parsed) {
+				// Schema-invalid but JSON-parseable records carrying a well-formed
+				// path_hash for a DIFFERENT path are that path's problem, not this
+				// lookup's: one path's corrupt record must not poison every other
+				// path's lease scan. Unattributable corruption (unparseable JSON is
+				// handled above; missing/malformed path_hash here) stays fail-closed.
+				const ownerPathHash = attributablePathHash(read.value);
+				if (ownerPathHash !== null && ownerPathHash !== pathHash) continue;
 				invalidRecords++;
 				continue;
 			}

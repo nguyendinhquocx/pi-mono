@@ -2,7 +2,30 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
+
+// Transient-read injection for the lease store: when failNext > 0, the next that
+// many reads of session-open-leases records throw EBUSY (simulating a reader
+// racing a heartbeat tmp+rename replace on Windows). All other reads delegate
+// to the real fs.
+const leaseReadControl = vi.hoisted(() => ({ failNext: 0 }));
+
+vi.mock("node:fs", async (importOriginal) => {
+	const orig = await importOriginal<typeof import("node:fs")>();
+	return {
+		...orig,
+		readFileSync: ((...args: unknown[]) => {
+			if (leaseReadControl.failNext > 0 && String(args[0]).includes("session-open-leases")) {
+				leaseReadControl.failNext--;
+				const error = new Error("EBUSY: resource busy or locked") as NodeJS.ErrnoException;
+				error.code = "EBUSY";
+				throw error;
+			}
+			return (orig.readFileSync as (...a: unknown[]) => unknown)(...args);
+		}) as typeof orig.readFileSync,
+	};
+});
+
 import {
 	canonicalTranscriptIdentity,
 	fileFingerprint,
@@ -20,6 +43,7 @@ import { TranscriptWriteGuard } from "../src/core/transcript-write-guard.ts";
 const testRoots: string[] = [];
 
 afterEach(() => {
+	leaseReadControl.failNext = 0;
 	while (testRoots.length > 0) rmSync(testRoots.pop()!, { recursive: true, force: true });
 });
 
@@ -123,6 +147,62 @@ describe("SessionOpenLeaseRegistry", () => {
 		expect(registry.inspectLeaseUniqueness({ sessionId: "session-a", transcriptPath: transcript })).toMatchObject({
 			ok: false,
 			code: "lease_conflict",
+		});
+	});
+
+	it("retries transient lease read errors instead of failing closed on a rename race", () => {
+		const root = makeRoot();
+		const transcript = join(root, "session.jsonl");
+		writeFileSync(transcript, "synthetic\n");
+		const registry = createRegistry(root);
+		const lease = registry.acquireLease({ sessionId: "session-a", transcriptPath: transcript });
+		expect(lease.ok).toBe(true);
+		if (!lease.ok) return;
+
+		leaseReadControl.failNext = 2;
+		expect(registry.getLeaseForPath(lease.value.path_hash)).toMatchObject({
+			ok: true,
+			value: { lease_id: lease.value.lease_id },
+		});
+	});
+
+	it("still fails closed when lease reads keep failing transiently", () => {
+		const root = makeRoot();
+		const transcript = join(root, "session.jsonl");
+		writeFileSync(transcript, "synthetic\n");
+		const registry = createRegistry(root);
+		const lease = registry.acquireLease({ sessionId: "session-a", transcriptPath: transcript });
+		expect(lease.ok).toBe(true);
+		if (!lease.ok) return;
+
+		leaseReadControl.failNext = 99;
+		expect(registry.getLeaseForPath(lease.value.path_hash)).toMatchObject({
+			ok: false,
+			code: "registry_invalid",
+		});
+	});
+
+	it("ignores a schema-invalid record belonging to another path, but not unattributable corruption", () => {
+		const root = makeRoot();
+		const transcript = join(root, "session.jsonl");
+		writeFileSync(transcript, "synthetic\n");
+		const registry = createRegistry(root);
+		const lease = registry.acquireLease({ sessionId: "session-a", transcriptPath: transcript });
+		expect(lease.ok).toBe(true);
+		if (!lease.ok) return;
+
+		const otherPathHash = createHash("sha256").update("some/other/transcript.jsonl").digest("hex");
+		writeFileSync(
+			join(root, "session-open-leases", "leases", "other-path-broken.json"),
+			JSON.stringify({ path_hash: otherPathHash, lease_id: "broken" }),
+		);
+		expect(registry.getLeaseForPath(lease.value.path_hash)).toMatchObject({ ok: true });
+
+		// Unattributable corruption (JSON does not even parse) still fails closed.
+		writeFileSync(join(root, "session-open-leases", "leases", "unattributable.json"), '{"partial":');
+		expect(registry.getLeaseForPath(lease.value.path_hash)).toMatchObject({
+			ok: false,
+			code: "registry_invalid",
 		});
 	});
 
