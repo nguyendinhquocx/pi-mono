@@ -676,6 +676,20 @@ return { docs, sameForAliases: aliases.every((alias) => JSON.stringify(alias) ==
 		]);
 	});
 
+	it("does not warn about unreachable MCP tools inside a subagent-tab child", async () => {
+		process.env.PI_SUBAGENT_TAB_ID = "test-child";
+		try {
+			const { harness, notifications } = await setup("deferred", undefined, { withoutToolSearch: true });
+			harness.setResponses([fauxAssistantMessage("ready")]);
+			await harness.session.prompt("start");
+
+			expect(harness.session.getActiveToolNames()).toEqual([]);
+			expect(notifications).toEqual([]);
+		} finally {
+			delete process.env.PI_SUBAGENT_TAB_ID;
+		}
+	});
+
 	it("tells scripts what directly exposed MCP tools resolve to", async () => {
 		const { harness } = await setup("direct");
 		harness.session.setActiveToolsByName([...harness.session.getActiveToolNames(), "codemode"]);

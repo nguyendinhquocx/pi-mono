@@ -525,6 +525,9 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			if (hasCodemode && reachable.includes(CODEMODE_TOOL_NAME)) return;
 			if (hasToolSearch && reachable.includes(TOOL_SEARCH_TOOL_NAME)) return;
 			if (warnedUnreachable) return;
+			// Subagent-tab children run a deliberately restricted toolset (no codemode/tool_search
+			// by design); the warning is unactionable noise there. Main sessions keep it.
+			if (process.env.PI_SUBAGENT_TAB_ID) return;
 			warnedUnreachable = true;
 			const reason = needsCodemode && hasCodemode && !autoEnableCodemode ? " (autoEnableCodemode is false)" : "";
 			ctx.ui.notify(
