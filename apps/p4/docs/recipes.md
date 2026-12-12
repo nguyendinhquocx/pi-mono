@@ -28,7 +28,7 @@ rc-counter/
                    both import it without a cycle
   messages.ts      the texts people read: the ticks' labels, the kind's and view's titles, the button
   contract.ts      the kind: its state, its method, its two ticks, its view's id
-  server.ts        the store (a table keyed by the counter, read by a named query) and `thingServer`
+  server.ts        the count (a value per counter, `counterPlugin.thingValue`) and `thingServer`
   web.tsx          `thingPage` with the one view; the catalog
   test/server.test.ts
 ```
@@ -37,7 +37,7 @@ rc-counter/
 // rc-counter/contract.ts
 // The counter kind (`acme.counter.counter`): a number. Read sees it; Write adds one and includes Read. An Editor of a
 // place may make one there. Data only: every facet imports it.
-import { editor, type IdOf, int, method, participant, str, viewer } from "@earendil-works/p4/v1";
+import { editor, int, method, participant, viewer } from "@earendil-works/p4/v1";
 import { messages } from "./messages.ts";
 import { counterPlugin } from "./plugin.ts";
 
@@ -59,10 +59,6 @@ export const CounterKind = counterPlugin.thing("counter", {
     write: { label: messages.message("tickWrite"), gives: ["read", "increment"], atLeast: participant },
   },
 });
-
-/** A counter's id. */
-export type CounterId = IdOf<typeof CounterKind>;
-export const CounterId = str<CounterId>();
 ```
 
 ```ts
@@ -84,73 +80,25 @@ export const messages = counterPlugin.messages({
 
 ```ts
 // rc-counter/server.ts
-// The counter kind on the server: its store (one row per counter, keyed by the thing's id; it checks no caller, the
-// things layer admits them) and what a counter is for one caller.
-import { defineFacet, eq, int, method, obj, queries, query } from "@earendil-works/p4/v1";
+// The counter kind on the server: its count, a value per counter that the base stores, versions and retires with the
+// counter, and what a counter is for one caller (the things layer admits; nothing here checks a caller).
+import { defineFacet, int } from "@earendil-works/p4/v1";
 import { thingServer } from "@earendil-works/p4/v1/server";
-import { CounterId, CounterKind } from "./contract.ts";
+import { CounterKind } from "./contract.ts";
 import { counterPlugin } from "./plugin.ts";
 
-/** Every counter's count, its named query and its writes. */
-const CounterStore = counterPlugin.local("store", {
-  version: 1,
-  params: {},
-  members: {
-    /** Counter `counter`'s row; none until it was first incremented. */
-    counts: queries(obj({ count: int() }), { one: obj({ counter: CounterId }) }),
-    /** Adds one to counter `counter`'s count. */
-    increment: method(obj({ counter: CounterId })),
-    /** Removes counter `counter`'s row. Safe to repeat. */
-    clear: method(obj({ counter: CounterId })),
-  },
-});
-
-/** One row per counter. */
-const Counts = counterPlugin.table("counts", {
-  version: 1,
-  columns: { counter: CounterId, count: int() },
-  key: ["counter"],
-});
+/** A counter's count: 0 until first incremented. */
+const Count = counterPlugin.thingValue(CounterKind, "count", { version: 1, schema: int(), empty: 0 });
 
 export default defineFacet((host) => {
-  host.serve(CounterStore, (_params, self) => {
-    const counts = self.table(Counts);
-    return {
-      counts: self.queries(
-        counts,
-        { map: ({ count }) => ({ count }), reads: ["count"] },
-        // The key.
-        { one: ({ counter }: { counter: CounterId }) => query(Counts).where((row) => eq(row.counter, counter)) },
-      ),
-      increment: ({ counter }, ctx) =>
-        self.tx(async (tx) => {
-          const row = await tx.get(counts, { counter });
-          if (row === undefined) tx.put(counts, { counter, count: 1 });
-          else tx.update(counts, { counter }, { count: row.count + 1 });
-          return null;
-        }, ctx),
-      clear: ({ counter }, ctx) =>
-        self.tx(async (tx) => {
-          tx.delete(counts, { counter });
-          return null;
-        }, ctx),
-    };
-  });
   thingServer(host, CounterKind, {
+    values: [Count],
     implement: ({ thing, self }) => {
-      const store = self.get(CounterStore, {});
+      const count = Count.at(self, thing);
       return {
-        count: () =>
-          self.derive(
-            [self.liveQuery(store.counts.one, { counter: thing }, { first: 1 })],
-            ([{ rows }]) => rows[0]?.count ?? 0,
-          ),
-        increment: (ctx) => store.increment({ counter: thing }, ctx),
+        count: () => count.value,
+        increment: (ctx) => count.update((n) => n + 1, ctx),
       };
-    },
-    /** Its row goes with it. The things layer may run this again: `clear` is safe to repeat. */
-    deleted: async (thing, ctx) => {
-      await (await ctx.get(CounterStore, {})).clear({ counter: thing }, ctx);
     },
   });
 });
@@ -199,11 +147,13 @@ function CounterScreen({ ref }: ThingViewProps<typeof CounterKind>) {
 }
 ```
 
-- The count lives in a store of its own, not in the kind's object: Chord keeps tables only in a `local` object with
-  empty params, and the kind's object is one per thing and caller. The object reads the row live through the store's
-  named query and writes through its method ([`plugins.md`](plugins.md) §3).
+- The count is a thing value: one stored value per counter, which the base keeps (its owner, a keyed document per
+  counter), so the plugin writes no store, table, query or write method. The kind's object is one per thing and
+  caller and keeps no data; `Count.at(self, thing)` in its factory reads the counter's count live and `update` runs
+  `+1` in one transaction of the value's owner, so two clicks at once count two ([target-api.md](target-api.md) §4, "A
+  value per thing"). A kind that lists or sums across its things keeps a store instead ([`plugins.md`](plugins.md) §3).
+- No `deleted`: `values: [Count]` retires a counter's count when the counter goes.
 - Tick labels and titles are messages, so the plugin has a catalog even with one language; `web.tsx` contributes it.
-- `deleted` takes the row with the thing; without it a deleted counter's row stays forever.
 - `thingPage` draws loading and denied; the view needs no layout of its own for a phone: Elanor's `Stack` fits both.
 
 ```ts
@@ -213,8 +163,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until } from "@earendil-works/p4/v1";
-import { type KindServer, kindServer } from "../../../../test/things/kind-server.ts";
-import { within } from "../../../../test/until.ts";
+import { type KindServer, kindServer, within } from "@earendil-works/p4/v1/testing";
 import { CounterKind } from "../contract.ts";
 import { counterPlugin } from "../plugin.ts";
 import counterServer from "../server.ts";
@@ -429,7 +378,7 @@ import { TallyStore } from "./store.ts";
 // rc-tally/test/server.test.ts
 import { it } from "node:test";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/p4/v1";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 import { TallyKind } from "../contract.ts";
 
   it("starts at the make's start, made by an Editor (its make)", async () => {
@@ -1160,20 +1109,21 @@ server](#i-want-to-test-against-a-real-server-with-a-model); commands: [`testing
 
 ```ts
 // rc-ops/setup.ts
-import { type Context, type PersonId, type Reference, type WorkspaceId } from "@earendil-works/p4/v1";
+import { type Context, type FolderPath, type PersonId, type Reference, type WorkspaceId } from "@earendil-works/p4/v1";
+import { Project } from "@earendil-works/p4/v1/coding";
 import { type NotebookId, NotesKind } from "@earendil-works/p4/v1/notes";
 import { makeThing, makeWorkspace, type Things } from "@earendil-works/p4/v1/server";
-import { Team } from "../rc-team/contract.ts";
 
-/** Makes "Home" below Pi for person `owner`, with the notebook "Groceries"; their ids. */
+/** Makes the project "Home" below Pi for person `owner`, working in `folder`, with the notebook "Groceries"; their ids. */
 export async function setUpHome(
   things: Reference<typeof Things>,
-  owner: PersonId,
+  { owner, folder }: { owner: PersonId; folder: FolderPath },
   ctx: Context,
 ): Promise<{ readonly home: WorkspaceId; readonly notebook: NotebookId }> {
   const pi = await things.pi({}, ctx);
   const by = { kind: "person", person: owner } as const; // made for them: their maker's row makes them its Admin
-  const { workspace: home } = await makeWorkspace(things, Team, { workspace: pi, name: "Home", input: {}, by }, ctx);
+  const input = { folder }; // the project's sessions start there, on this device
+  const { workspace: home } = await makeWorkspace(things, Project, { workspace: pi, name: "Home", input, by }, ctx);
   const { thing: notebook } = await makeThing(
     things,
     NotesKind,
@@ -1184,9 +1134,11 @@ export async function setUpHome(
 }
 ```
 
-- The make runs the kind's `making` and checks the input against the kind's schema, as any make. `Team` is the team
-  recipe's workspace kind ([a workspace kind](#i-want-a-workspace-kind)): p4 has no generic one, so a place to hold
-  things is some plugin's kind.
+- The make runs the kind's `making` and checks the input against the kind's schema, as any make. `Project` is the
+  coding plugin's workspace kind (`/v1/coding`; its `making` adds the project's fixed "Session defaults"): p4 has no
+  generic one, so a place to hold things is some plugin's kind, yours ([a workspace kind](#i-want-a-workspace-kind)) or
+  a built-in's through its `/v1/<plugin>` contract. Another repository's kind comes through its package
+  (`@acme/team/contract`, [`plugins.md`](plugins.md) §1), never a path into its folder.
 - Server code has no "current workspace": the parent's id is your plugin's (a setting, a hook's argument).
 - Server code is no party: it makes and reads (`answerOf`, `archivedOf`), and deletes, renames and names a thing it
   keeps in step with the world outside wherever it lives (`remove`, `rename`, `nameOf`; `owner` for a make by the
@@ -1260,16 +1212,17 @@ See: target [§8](target-api.md#makes-and-make), [§18](target-api.md#18-reusing
 
 ### I want to give a person a role, invite, and remove them
 
-Share (Admin) on a workspace gives `setRole`, `unsetRole`, `setPrivate`, `invite`, `revokeInvite` and `makeGroup` on
-its `Workspace`: a party (a person, a group, or one session's agents) given a rung here or on one thing here
-(`"none"` takes them out here and below), its row removed ("Use inherited"), and an invite link giving a rung, whose
-secret is only in its fragment. Hold the workspace as the person doing it and narrow by the tick.
+Share (Admin) on a workspace gives `setRole`, `unsetRole`, `setPrivate`, `invite`, `revokeInvite`, `makeGroup` and
+`removeGroup` (a group the caller manages) on its `Workspace`: a party (a person, a group, or one session's agents)
+given a rung here or on one thing here (`"none"` takes them out here and below), its row removed ("Use inherited"), and
+an invite link giving a rung, whose secret is only in its fragment. Hold the workspace as the person doing it and narrow
+by the tick.
 
 ```ts
 // rc-ops/test/ops.test.ts
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { Workspace, withTicks } from "@earendil-works/p4/v1";
+import { INVITE_PATH, Workspace, withTicks } from "@earendil-works/p4/v1";
 import { callerKey } from "@earendil-works/p4/v1/server";
 
 describe("people", () => {
@@ -1301,7 +1254,7 @@ describe("people", () => {
       const share = withTicks(await ctx.get(Workspace, { workspace: home }), "share")!;
       return share.invite({ note: "for Bo", role: "editor", uses: 1 }, ctx);
     });
-    assert.match(url, /^\/_p4\/sign-in\/invite\/#.+/);
+    assert.match(url, new RegExp(`^${INVITE_PATH}#.+`)); // the sign-in plugin's invite page
   });
 });
 ```
@@ -1519,15 +1472,15 @@ down. Ids, places, role rows and transcripts stay. On the page, `MoveDialog` pic
 import assert from "node:assert/strict";
 import { it } from "node:test";
 import { Workspace, withTicks } from "@earendil-works/p4/v1";
+import { Project } from "@earendil-works/p4/v1/coding";
 import { makeWorkspace, Things } from "@earendil-works/p4/v1/server";
-import { Team } from "../../rc-team/contract.ts";
 
   it("moves Work under another workspace, after a report of what stops coming down", async () => {
     const away = await asServer(async (ctx) => {
       const things = await ctx.get(Things, {});
       const by = { kind: "person", person: owner.person } as const;
       const pi = await things.pi({}, ctx);
-      return (await makeWorkspace(things, Team, { workspace: pi, name: "Away", input: {}, by }, ctx)).workspace;
+      return (await makeWorkspace(things, Project, { workspace: pi, name: "Away", input: { folder }, by }, ctx)).workspace;
     });
     const parent = await as(owner, async (ctx) => {
       const move = withTicks(await ctx.get(Workspace, { workspace: home }), "move")!; // Move on the parent, and at `to`
@@ -1967,8 +1920,9 @@ See: target [§14](target-api.md#14-lists-finding-things) ("Selections"),
 A session is a workspace of kind `SessionWorkspace` (`pi.sessions.session`, a leaf); server code makes
 one like any workspace, its input naming what the session defaults don't (`model`, `location`, `shared`, `opensWith`).
 Its agents live in its fixed agent thing; a person with Send there writes to them through `AgentConversation` (`/v1/sessions`),
-one conversation of the session on its worker: `submit({ parts, requestId })` (Send: words, and mentions as
-`{ kind: "mention", type, subject, label }`), `abort()` (Stop). The first hold
+one conversation of the session on its worker: `submit({ parts, whenBusy, requestId })` (Send: words, and mentions as
+`{ kind: "mention", type, subject, label }`; `whenBusy` how it reaches an agent that is working, `"steer"` at its next
+step or `"followUp"` once its run ended), `abort()` (Stop). The first hold
 starts the worker.
 
 ```ts
@@ -2009,7 +1963,7 @@ import { describe, it } from "node:test";
 import { idOf, ThingsList, until, Workspace, withTicks } from "@earendil-works/p4/v1";
 import { AgentConversation, AgentKind } from "@earendil-works/p4/v1/sessions";
 import type { ConversationView, EntryRecord } from "@earendil-works/p4/v1/web";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("a session", () => {
   it("takes Ann's input and answers; she reads the answer in its transcript", async () => {
@@ -2027,7 +1981,7 @@ describe("a session", () => {
       const main = (await until(agent.main, (key) => key !== null, within("A's main", ctx)))!;
       const feed = await ctx.get(AgentConversation, { session, conversation: main });
       // A random id per input: a retry with the same id is taken once.
-      await withTicks(feed, "send")!.submit({ parts: ["Hi!"], requestId: randomUUID() }, ctx);
+      await withTicks(feed, "send")!.submit({ parts: ["Hi!"], whenBusy: "steer", requestId: randomUUID() }, ctx);
       const read = withTicks(feed, "read")!;
       // The feed's `view` and entries are Durable's shapes, sent as `unknown()` (no schema): typed here as Durable's.
       await until(read.view, (view) => answered(view as ConversationView | null), within("the answer", ctx));
@@ -2109,7 +2063,7 @@ import { until } from "@earendil-works/p4/v1";
 import { FileVaultKind } from "@earendil-works/p4/v1/secrets";
 import { OneThing } from "@earendil-works/p4/v1/server";
 import { Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("a secret", () => {
   it("keeps a value for a thing: read in a callback, gone once removed", async () => {
@@ -2171,7 +2125,7 @@ import { until, withTicks } from "@earendil-works/p4/v1";
 import { BackupKind } from "@earendil-works/p4/v1/backup";
 import { ThisDevice } from "@earendil-works/p4/v1/environments";
 import { OneThing, Things } from "@earendil-works/p4/v1/server";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("the backup", () => {
   it("is given a folder on this device as its target by the owner", async () => {
@@ -2807,7 +2761,8 @@ import { TallyKind } from "./contract.ts";
 ```
 
 - The plugin wraps what you give in a `<mention n type kind thing label>` block after the said text, at send time: the
-  model reads a snapshot and the id to read it again with your tools.
+  model reads a snapshot and the id to read it again with your tools. `kind` is in agent form (`acme__tally__tally`,
+  `agentKind(TallyKind.name)`), as every listing the agents read names it.
 - `expand` gets the tally opened for this call as the agents (`getThing`, as your tools open it; released when the call
   settles), the budget, and the call scope `ctx` for what you read with it. Answer `{ kind: "unavailable" }` when the
   tick you read with is not on it: the model gets the label, `available="false"` and a `reason` (yours, `{ kind:
@@ -2879,7 +2834,7 @@ Test: `apps/p4/plugins/mentions/test/web.test.ts`, "the composer's parts". See: 
 
 ### I want to test my kind's server side
 
-`kindServer` (the base's test helper, `apps/p4/test/things/kind-server.ts`) starts the kind's server facet beside the
+`kindServer` (`/v1/testing`) starts the kind's server facet beside the
 things layer's core facet on a counted host: make people and things, give roles (`k.role(where, thing, party, role)`), hold the thing as anyone.
 
 ```ts
@@ -2888,8 +2843,7 @@ import assert from "node:assert/strict";
 import { afterEach, beforeEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, until, Workspace } from "@earendil-works/p4/v1";
-import { type KindServer, kindServer, refused } from "../../../../test/things/kind-server.ts";
-import { within } from "../../../../test/until.ts";
+import { type KindServer, kindServer, refused, within } from "@earendil-works/p4/v1/testing";
 import { TallyKind } from "../contract.ts";
 import { tallyPlugin } from "../plugin.ts";
 import tallyServer from "../server.ts";
@@ -2908,7 +2862,7 @@ afterEach(() => k.close());
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { until } from "@earendil-works/p4/v1";
-import { within } from "../../../../test/until.ts";
+import { within } from "@earendil-works/p4/v1/testing";
 
 describe("counting", () => {
   it("counts up for Count and shows the count to Read", async () => {
@@ -2924,11 +2878,11 @@ describe("counting", () => {
 - One `describe` per mechanism, the `it` names the rule; shared setup in `beforeEach`.
 - Test who gets what (a row per rung), a role changed while held, refusals (`refused(promise, code, key)`), `deleted` twice, reload
   while held, GC of holds and counted work ([`testing.md`](testing.md) "The rules").
-- A workspace kind or several plugins: `world(context, [facets])` (`test/things/world.ts`).
-- These helpers are the built-in plugins' (`apps/p4/test/things/`); a plugin of another root tests through
-  `/v1/testing` (`testPlugin`, `testServer`, `testHarness`).
-- The recipe plugins have no plan test and no browser test: copy notes' plans (the `notes.ofNotebook` rows of
-  `test/things/plans.test.ts`) and its view's browser test (`plugins/notes/test/notes-view.test.ts`).
+- `kindServer`, `refused` and `within` are `/v1/testing`'s, as are `testPlugin`, `testServer` and `testHarness`; a
+  workspace kind or several plugins beside the kind's: `kindServer`'s `beside` (another plugin as it ships:
+  `pluginFacet`).
+- The recipe plugins have no plan test and no browser test: copy notes' plans (`plugins/notes/test/plans.test.ts`) and
+  its view's browser test (`plugins/notes/test/notes-view.test.ts`).
 
 See: [`testing.md`](testing.md).
 
@@ -3032,8 +2986,11 @@ model provider in a workspace whose models (`faux-1`, `faux-thinking`) answer wi
 
 ```ts
 // rc-ops/test/ops.test.ts
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { afterEach, beforeEach, it } from "node:test";
-import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, type FolderPath } from "@earendil-works/p4/v1";
 import { callerKey, Things } from "@earendil-works/p4/v1/server";
 import {
   ids,
@@ -3048,6 +3005,8 @@ import {
 import { setUpHome, startSession } from "../setup.ts";
 
 let t: TestServer;
+/** The folder the projects work in (the sessions start there). */
+let folder: FolderPath;
 let owner: PagePerson;
 let ann: PagePerson;
 let home: WorkspaceId;
@@ -3058,11 +3017,14 @@ let agents: CallerKey;
 
 // Every case gets its own server, and its own place on it.
 beforeEach(async () => {
+  folder = ids.folder(await mkdtemp(join(tmpdir(), "p4-recipe-ops-")));
   t = await testServer({ plugins: [TEST_MODEL_PROVIDER] }, context);
   // People come from sign-ins; a test makes them with `person` and names the machine's owner with `owner`.
   owner = await machineOwner(t, context);
   ann = await person(t, { name: "Ann" }, context);
-  ({ home, notebook } = await asServer(async (ctx) => setUpHome(await ctx.get(Things, {}), owner.person, ctx)));
+  ({ home, notebook } = await asServer(async (ctx) =>
+    setUpHome(await ctx.get(Things, {}), { owner: owner.person, folder }, ctx),
+  ));
   const provider = await testModelProvider(t, { workspace: home, by: owner, script: ["Hello, Ann."] }, context);
   const model = { provider, model: ids.model("faux-1"), thinking: "off" } as const;
   session = await asServer(async (ctx) =>
@@ -3071,7 +3033,10 @@ beforeEach(async () => {
   agents = callerKey({ kind: "worker", session });
 });
 
-afterEach(() => t?.close(context));
+afterEach(async () => {
+  await t?.close(context);
+  await rm(folder, { recursive: true, force: true });
+});
 ```
 
 - Load `TEST_MODEL_PROVIDER` among `plugins` for `testModelProvider`; each request takes the script's next answer (the

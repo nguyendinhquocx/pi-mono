@@ -10,7 +10,7 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
 | your `web.tsx` | `defineFacet((host, self) => …)`: `thingPage`, `workspacePage`, `workspaceView`, `appView`, `toolCard`, `pageHold`, `Components`, `Translations` |
 | `src/web/page.tsx` (base) | starts the history owner, follows the links to the page's own addresses (`followLinks`), renders `PageRoot` (the chrome's `frame.tsx`: every `pageHold`, the bars, `PageView`) |
 | `src/things/page-view.ts`, `view-host.ts` | the page host: which app or view draws the address; `openTarget` |
-| `src/api/v1/{held,route,link,follow-links,sheet,page-history,popup,viewport}.ts` (base) | holds, the address, the link base, the links' listener, sheets, history, menus, the phone form |
+| `src/api/v1/web/{held,route,links,sheet,page-history,popup,viewport}.ts` (base) | holds, the address, the link base and the links' listener, sheets, history, menus, the phone form |
 
 - Imports and host packages: [plugins.md](plugins.md) §1. Icons come from `/v1/web`. A contract is bundled into each
   importer as a copy, so what several plugins share on the page is named, never a module's object: a component by its
@@ -21,8 +21,15 @@ kind's page side), §18 (components and hooks), §21 (views, apps, the address, 
 - A heavy library in base page code (`src/web/page.tsx` and what it imports: a formula renderer, a highlighter) loads
   with a literal `import("katex")`: Chord builds it as a chunk of its own, fetched at the first call, sharing the page's
   modules (one React). A fully dynamic `import(x)` fails the build, naming its file, also in a package the base
-  imports; a failed load stays failed until a reload, so show its error ([Chord's surfaces README](../../../packages/chord/src/node/surfaces/README.md)).
+  imports. Report a failed load and keep no rejected promise, so the next use attempts the import again.
+  The browser decides whether to fetch the module again.
   Plugins have no `import()`: they get such code from the base, through a host package or a registry.
+- Markdown: Elanor's `Markdown` (a host package) draws formulas, diagrams and code with the page's engines, which the
+  base makes once (`src/web/engines.ts`) and gives every text through `MarkdownEnginesProvider` (`page.tsx`): KaTeX,
+  Pele and Shiki in Elanor's code theme, each a lazy chunk fetched at the first formula, diagram or code block (Shiki
+  then each language's grammar at its first block; a diagram's source stays plain). A part whose library failed to load
+  shows its source (a formula its TeX, code without colors, a diagram its source), and Elanor reports the error; the
+  next use attempts the load again (`test/engines.test.ts` covers a blocked request in Chromium).
 
 A kind's view gets `ThingViewProps<K>` (`{ workspace, thing, ref, route }`); `thingPage` draws loading and denied:
 
@@ -62,7 +69,7 @@ it without them (`thingPage` in `src/things/thing-page.ts`). Where the order end
   ["children"] })`, or `follow: ["list"]` on a view's registration (the view holds nothing itself). `"all"` names
   every one; plain members always come. Nothing derives a follow set.
 - A reference no component uses lingers 30 s, at most 32 at once (`HELD_LINGER_MS`, `HELD_LINGER_CAP` in
-  `src/api/v1/held.ts`), still following: Back within that time sends nothing.
+  `src/api/v1/web/held.ts`), still following: Back within that time sends nothing.
 - A refused hold is reported once, never thrown: `useHeldOutcome` answers `refused`, the list hooks `failed`.
 - `useHeldAll(Type, params[])`: a changing list of objects, the same array while the references are the same.
 - **`useLive(useHeld(…))` takes the reference as it is**: a remote contract's reference has `granted`, so it is the
@@ -280,7 +287,7 @@ const sheet = useSheet();
   A button that goes somewhere (not a link) calls `navigate(path)`.
 - An address elsewhere (a provider's sign-in, a site's page) is `<a href={url} target="_blank" rel="noopener">`
   (`rel="noreferrer noopener"` to send no referrer), not a button calling `window.open`: a link can be copied and
-  opened as the person likes, and opens in the browser in every host (`plugins/providers/sign-in-form.tsx`,
+  opened as the person likes, and opens in the browser in every host (`plugins/auth/sign-in-form.tsx`,
   `StepLink`). The Mac app opens no `window.open` for a new window: SwiftUI's `WebPage` gives it no hook for one, so
   WebKit drops the call and the page gets `null`.
 - Steps: opening or focusing a tab, switching view or app, the first sheet. Replaced: closing a tab or pane. No step:
@@ -422,7 +429,7 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
 | --- | --- |
 | A kind's page entry and view: `follow`, `withTicks`, memoized rows | `plugins/notes/web.tsx`, `plugins/notes/notes-view.tsx` (`NotesScreen`) |
 | A page hold: one hook, renders null, gated by params | `plugins/chrome/web.tsx` (`MeHold`, `PiHold`), `plugins/chrome/plugins-chip.tsx` (`OwnerPluginsHold`) |
-| `useHeld`, `useHeldOutcome` (the API, not `HeldStore`); a follow set as a module constant | `src/api/v1/held.ts` (`useHeld`, `useHeldOutcome`), `plugins/chrome/me-page.tsx` (`LIST`) |
+| `useHeld`, `useHeldOutcome` (the API, not `HeldStore`); a follow set as a module constant | `src/api/v1/web/held.ts` (`useHeld`, `useHeldOutcome`), `plugins/chrome/me-page.tsx` (`LIST`) |
 | `useThing`, `useWorkspace` over `useThingHold`; a hook of your own copies this shape | `src/things/thing-page.ts` (`useThing`, `useWorkspace`, `useThingHold`) |
 | Whole and paged list hooks | `src/things/lists-page.ts` (`useThings`, `useWhole`; `usePicker`, `usePagedHold`) |
 | A one-shot hold with `until` | `src/things/view-host.ts` (`pathOf`) |
@@ -458,6 +465,6 @@ const mine = useLive(useHeld(MySignIns, {}, LIST)); // right
   grid](https://linear.app/earendil/issue/ERNDL-1429) (§21).
 - The composer's parts (`composerPart`, buttons and completions) and mention types on the page (`mentionType`,
   `thingMention`): target-api §18; recipes "I want my kind to be mentionable", "I want a composer button".
-- Source: `src/api/v1/` (`held.ts`, `route.ts`, `link.ts`, `follow-links.ts`, `sheet.ts`, `page-history.ts`),
+- Source: `src/api/v1/web/` (`held.ts`, `route.ts`, `links.ts`, `sheet.ts`, `page-history.ts`),
   `src/things/view-host.ts`, `page-view.ts`, `plugins/chrome/`, `plugins/layout/`. Chord's holds and follow sets:
   `packages/chord/docs/shared-holds/design.md`, `packages/chord/src/react/`.

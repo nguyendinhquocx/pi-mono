@@ -5,14 +5,17 @@
 import { type Mutation, mutate } from "../mutate.ts";
 import { MOVES } from "./move-mutations.ts";
 
+/** Keyed makes: a thing server code keeps, its id derived from a key (`keyed-make.ts`). */
+const KEYED = "test/things/keyed-make.test.ts";
+
 /** The children, inert ancestors and paths to presence held through `Workspace` (ERNDL-1410). */
 const WORKSPACE_OBJECT = "test/things/workspace-object.test.ts";
 
 /** The page hooks' browser tests (ERNDL-1271, moved there from ERNDL-1244): run with `P4_BROWSER_TESTS=1`. */
 const HOOKS = {
-	page: "plugins/things/test/thing-page.test.ts",
+	page: "test/things/thing-page.test.ts",
 	names: "plugins/things/test/names.test.ts",
-	texts: "plugins/things/test/texts.test.ts",
+	texts: "test/things/texts.test.ts",
 	action: "plugins/things/test/contract.web.test.ts",
 	events: "test/web.test.ts",
 	signedOut: "test/page-storage.test.ts",
@@ -421,7 +424,7 @@ const APPS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1504 the address's resolution is written in place: a cold link leaves no entry behind (in a browser)",
-		file: "src/api/v1/route.ts",
+		file: "src/api/v1/web/route.ts",
 		find: 'historyOf(window).replace(undefined, (state) => (keyOf(state) === "" ? keyed(state) : undefined));',
 		// Astra, ERNDL-1504 round 1 recheck: the first entry keyed by a push left `…/t/<tag>` behind its Settings.
 		replace: 'if (keyOf(window.history.state) === "") historyOf(window).push(location.href, keyed);',
@@ -444,7 +447,7 @@ const APPS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1409 DefaultApp: setApp takes an app id's characters only",
-		file: "src/api/v1/ids.ts",
+		file: "src/api/v1/shared/ids.ts",
 		find: "export const ViewId = str<ViewId>({ pattern: VIEW_ID_PATTERN });",
 		replace: "export const ViewId = str<ViewId>();",
 		tests: ["test/things/default-app-object.test.ts"],
@@ -462,14 +465,14 @@ const APPS: readonly Mutation[] = [
 		find: "const byId = collectedByKey(table, (entry) => entry.app, report);",
 		replace:
 			"const byId = new Map(table.flatMap(({ value, plugin }) => value.map((entry) => [entry.app, { value: entry, plugin }] as const)));",
-		tests: ["plugins/things/test/thing-page.test.ts"],
+		tests: ["test/things/thing-page.test.ts"],
 	},
 	{
 		rule: "ERNDL-1550 the registry's first app is the first by plugin name",
 		file: "src/things/apps.ts",
 		find: "first: [...byId.values()].find(({ value }) => value.listed)?.value",
 		replace: "first: [...byId.values()].at(-1)?.value",
-		tests: ["plugins/things/test/thing-page.test.ts"],
+		tests: ["test/things/thing-page.test.ts"],
 	},
 	{
 		rule: "ERNDL-1409 the view order: a `kinds` view only on its kinds",
@@ -484,6 +487,46 @@ const APPS: readonly Mutation[] = [
 		find: "[...facts.own, ...forKind, ...facts.wide.every]",
 		replace: "[...facts.own, ...facts.wide.every, ...forKind]",
 		tests: ["test/things/view-order.test.ts"],
+	},
+	{
+		rule: "a group with no people row is located at its managing workspace",
+		file: "src/things/list-rows.ts",
+		find: "? managedBy.workspace === workspace",
+		replace: "? managedBy.workspace !== workspace",
+		tests: ["test/things/locate.test.ts"],
+		fails: "a roleless group is located at its home for its manager",
+	},
+	{
+		rule: "a group no workspace manages has its home at Pi",
+		file: "src/things/list-rows.ts",
+		find: "?.parent === NO_PARENT;",
+		replace: "?.parent !== NO_PARENT;",
+		tests: ["test/things/locate.test.ts"],
+		fails: "a group no workspace manages is located at Pi",
+	},
+	{
+		rule: "a group at its home only for its manager, its members and the owners",
+		file: "src/things/list-rows.ts",
+		find: 'return home && r.rules.groupAccess(group, who, NO_MEETING) !== "none" ? row : undefined;',
+		replace: "return home ? row : undefined;",
+		tests: ["test/things/locate.test.ts"],
+		fails: "a roleless group is denied away from its home and to whom it doesn't admit",
+	},
+	{
+		rule: "Share's row of a group opens where Locate places it at its home",
+		file: "src/things/list-rows.ts",
+		find: ": groupAtHome(r, here.workspace, party.group, here.who) !== undefined;",
+		replace: ": false;",
+		tests: ["test/things/locate.test.ts"],
+		fails: "a group's Share row opens where Locate places it",
+	},
+	{
+		rule: "a person's group row has its home: its managing workspace, else Pi",
+		file: "src/things/store.ts",
+		find: 'const home = managedBy.kind === "workspace" ? managedBy.workspace : pi();',
+		replace: "const home = pi();",
+		tests: ["test/things/person-object.test.ts"],
+		fails: "a group row's home is its managing workspace, else Pi",
 	},
 	{
 		rule: "ERNDL-1409 Locate's path rows run root first",
@@ -549,7 +592,8 @@ const MOVED_IN: readonly Mutation[] = [
 		find: 'return { kind: "denied", error: state.cause.error };',
 		replace: "return LOADING;",
 		tests: [HOOKS.page],
-		fails: '=\\"denied\\"]',
+		// The first case to wait on a denial: its message never drawn.
+		fails: 'p[role=\\"status\\"]',
 	},
 	{
 		rule: "ERNDL-1271 moved-in: useNames names a kind by its page entry's title",
@@ -586,7 +630,7 @@ const MOVED_IN: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1271 moved-in: the session's hold is released with the last component naming it",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: "entry.users -= 1;",
 		replace: "entry.users -= 0;",
 		tests: [HOOKS.names],
@@ -594,7 +638,7 @@ const MOVED_IN: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1271 moved-in: the page's linger is 30 s",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: "export const HELD_LINGER_MS = 30_000;",
 		replace: "export const HELD_LINGER_MS = 29_000;",
 		tests: [HOOKS.names],
@@ -602,7 +646,7 @@ const MOVED_IN: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1271 moved-in: the linger starts when the last user leaves",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: "if (entry.users > 0) return;",
 		replace: "if (entry.timer !== undefined) return;",
 		tests: [HOOKS.names],
@@ -1406,14 +1450,14 @@ const MAKING_4A: readonly Mutation[] = [
 		file: "src/things/apps.ts",
 		find: "listed: app.listed ?? true,",
 		replace: "listed: true,",
-		tests: ["plugins/things/test/thing-page.test.ts"],
+		tests: ["test/things/thing-page.test.ts"],
 	},
 	{
 		rule: "ERNDL-1550 home's first app is the first listed one",
 		file: "src/things/apps.ts",
 		find: "first: [...byId.values()].find(({ value }) => value.listed)?.value",
 		replace: "first: byId.values().next().value?.value",
-		tests: ["plugins/things/test/thing-page.test.ts"],
+		tests: ["test/things/thing-page.test.ts"],
 	},
 	{
 		rule: "ERNDL-1550 Opens with offers only the listed apps (in a browser)",
@@ -1426,7 +1470,7 @@ const MAKING_4A: readonly Mutation[] = [
 	{
 		rule: "4a Opens with: read-only without Rename",
 		file: "plugins/things/workspace-settings.tsx",
-		find: "onChoose={\n\t\t\t\t\t\trename === undefined\n\t\t\t\t\t\t\t? undefined\n\t\t\t\t\t\t\t: (next) => action.run((ctx) => rename.setOpensWith({ opensWith: next }, ctx))\n\t\t\t\t\t}",
+		find: "onChoose={\n\t\t\t\t\t\t\t\t\trename === undefined\n\t\t\t\t\t\t\t\t\t\t? undefined\n\t\t\t\t\t\t\t\t\t\t: (next) => action.run((ctx) => rename.setOpensWith({ opensWith: next }, ctx))\n\t\t\t\t\t\t\t\t}",
 		replace: "onChoose={(next) => action.run((ctx) => rename!.setOpensWith({ opensWith: next }, ctx))}",
 		tests: ["plugins/things/test/settings-opens-with.test.ts"],
 		fails: "Opens with is words alone without Rename",
@@ -2157,18 +2201,50 @@ const SHARE: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1503 step 3: a managed thing's face offers Delete only to a Move holder of a thing living here",
 		file: "plugins/things/thing-settings.tsx",
-		find: "{move === undefined || !row.letIn ? null : (",
-		replace: "{move === undefined ? null : (",
+		find: 'const moves = row.letIn && offers("move");',
+		replace: 'const moves = offers("move");',
 		tests: ["plugins/things/test/settings-face.test.ts"],
 		fails: "[data-things-move-open]",
 	},
 	{
 		rule: "ERNDL-1503 step 3: a bare row shows Share only to a Share holder",
 		file: "plugins/things/thing-settings.tsx",
-		find: "{row.letIn || share !== undefined ? <ShareRows",
-		replace: "{true ? <ShareRows",
+		find: "{face.share && (row.letIn || share !== undefined) ? <ShareRows",
+		replace: "{face.share ? <ShareRows",
 		tests: ["plugins/things/test/settings-face.test.ts"],
 		fails: "[data-things-share]",
+	},
+	{
+		rule: "ERNDL-1699: a kind with no view of its own shows no Share on its face",
+		file: "src/things/thing-page.ts",
+		find: "share: page?.face?.share ?? heading?.face?.share ?? (page?.info.views.length ?? 0) > 0,",
+		replace: "share: page?.face?.share ?? heading?.face?.share ?? true,",
+		tests: ["plugins/things/test/settings-kind-face.test.ts"],
+		fails: "no view: configuration, shared through its place",
+	},
+	{
+		rule: "ERNDL-1699: a thing offers Opens with only with two views or more",
+		file: "plugins/things/opens-with-choice.tsx",
+		find: 'if (target.kind === "thing") return views.length < 2 ? NO_CHOICES : views;',
+		replace: 'if (target.kind === "thing") return views;',
+		tests: ["plugins/things/test/settings-kind-face.test.ts"],
+		fails: "one view: nothing to choose",
+	},
+	{
+		rule: "ERNDL-1699: a host's manage leaves out a thing's Move and Delete",
+		file: "plugins/things/thing-settings.tsx",
+		find: "face.manage.includes(item) && manage.includes(item)",
+		replace: "face.manage.includes(item)",
+		tests: ["plugins/things/test/settings-kind-face.test.ts"],
+		fails: "[data-things-manage]",
+	},
+	{
+		rule: "ERNDL-1699: the invite sheet offers no thing whose kind's face shows no Share",
+		file: "plugins/things/invite-dialog.tsx",
+		find: "row.shares && faces(row.kind).share",
+		replace: "row.shares",
+		tests: ["plugins/things/test/invite-sheet.test.ts"],
+		fails: "no invite to a configuration thing",
 	},
 	{
 		rule: "ERNDL-1503 step 3: a thing's MoveDialog offers no destination where it lives now",
@@ -3357,7 +3433,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/things/texts.ts",
 		find: "language === undefined ? message.key : renderMessage(message, language)",
 		replace: "message.key",
-		tests: ["plugins/things/test/texts.test.ts"],
+		tests: ["test/things/texts.test.ts"],
 	},
 	{
 		rule: "abortWhen leaves the controller be when its context ends first",
@@ -3415,14 +3491,14 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "withTicks answers a reference only when every tick named is granted",
-		file: "src/api/v1/with-ticks.ts",
+		file: "src/api/v1/shared/with-ticks.ts",
 		find: "ticks.every((tick) => granted.has(tick))",
 		replace: "ticks.some((tick) => granted.has(tick))",
 		tests: ["test/with-ticks.test.ts"],
 	},
 	{
 		rule: "a tick chosen at runtime guarantees only what every tick it may be gives",
-		file: "src/api/v1/with-ticks.ts",
+		file: "src/api/v1/shared/with-ticks.ts",
 		find: "? Positions<C, Rest, Found | Common<C, First>>",
 		replace: "? Positions<C, Rest, Found | MembersGivenBy<C, First>>",
 		tests: ["test/with-ticks.test.ts"],
@@ -3430,7 +3506,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a union of tick tuples guarantees only what every one of them guarantees",
-		file: "src/api/v1/with-ticks.ts",
+		file: "src/api/v1/shared/with-ticks.ts",
 		find: "MissingFor<C, Ticks, Positions<C, Ticks>>",
 		replace: "never",
 		tests: ["test/with-ticks.test.ts"],
@@ -3438,7 +3514,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a long chain of ticks giving ticks stays within the type checker's recursion limit (tail recursion)",
-		file: "src/api/v1/with-ticks.ts",
+		file: "src/api/v1/shared/with-ticks.ts",
 		find: `	? Found
 	: MembersGivenBy<
 			C,
@@ -3455,7 +3531,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a variable-length part of withTicks' arguments guarantees nothing",
-		file: "src/api/v1/with-ticks.ts",
+		file: "src/api/v1/shared/with-ticks.ts",
 		find: `	? Positions<C, Rest, Found | Common<C, First>>
 	: Ticks extends readonly [...infer Before extends TickName<C>[], infer Last extends TickName<C>]
 		? Positions<C, Before, Found | Common<C, Last>>
@@ -3784,7 +3860,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/things/kind.ts",
 		find: 'export type AnyKind = Pick<ThingKind, "kind" | "name" | "contract" | "info" | "~input" | "~views">;',
 		replace: "export type AnyKind = ThingKind;",
-		tests: ["plugins/harness/test/thing-harness.test.ts", "plugins/things/test/thing-page.test.ts"],
+		tests: ["plugins/harness/test/thing-harness.test.ts", "test/things/thing-page.test.ts"],
 		types: true,
 	},
 	// ERNDL-1244, T1 polish round 2.
@@ -4819,7 +4895,7 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/things/thing-page.ts",
 		find: "return headings.get(name)?.find(({ plugin }) => plugin === owner)?.value;",
 		replace: "return headings.get(name)?.[0]?.value;",
-		tests: ["plugins/things/test/thing-page.test.ts"],
+		tests: ["test/things/thing-page.test.ts"],
 	},
 	{
 		rule: "ERNDL-1346 s4: a kind registers on the worker without a part",
@@ -4833,11 +4909,11 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "src/things/thing-page.ts",
 		find: "collect(self, ThingPages, [\n\t\t\t{ kind: Kind.name, info: Kind.info, contract: Kind.contract, follows: NO_FOLLOWS, views: [] },\n\t\t]);",
 		replace: "",
-		tests: ["plugins/things/test/thing-page.test.ts"],
+		tests: ["test/things/thing-page.test.ts"],
 	},
 	{
 		rule: "ERNDL-1346 s4: withTicks narrows a thing held as an interface by its interface's ticks (types)",
-		file: "src/api/v1/with-ticks.ts",
+		file: "src/api/v1/shared/with-ticks.ts",
 		find: '>(ref: InterfaceRef<I> | undefined, ...ticks: Ticks): Narrowed<InterfaceRef<I>, I["contract"], Ticks> | undefined;',
 		replace: ">(ref: InterfaceRef<I> | undefined, ...ticks: Ticks): InterfaceRef<I> | undefined;",
 		tests: ["test/things/thing-as.test.ts"],
@@ -5281,14 +5357,14 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1476: a take's follow set travels in its hold",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: "ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT, follow === undefined ? undefined : { follow });",
 		replace: "ref = this.#host.hold(Type, params, BACKGROUND_CONTEXT);",
 		tests: ["test/held.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: a held entry follows the union of what its takes named",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: "union = new Set(followed);",
 		replace: "union = new Set();",
 		tests: ["test/held.test.ts"],
@@ -5296,7 +5372,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1476: a take within the linger lets go of nothing",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: "\t\tentry.timer = undefined;\n\t\tthis.#lingering.delete(entry);\n\t}",
 		replace:
 			"\t\tentry.timer = undefined;\n\t\tthis.#lingering.delete(entry);\n\t\tentry.lease?.();\n" +
@@ -5347,14 +5423,14 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "ERNDL-1476: a follow naming no followed member is refused also while a holder follows all",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: 'if (follow !== "all") followMembers(entry.ref, follow)();',
 		replace: "",
 		tests: ["test/held.test.ts"],
 	},
 	{
 		rule: "ERNDL-1476: a follow naming no followed member is refused for its taker alone",
-		file: "src/api/v1/held.ts",
+		file: "src/api/v1/web/held.ts",
 		find: "if (namesNoFollowedMember(error)) return refusedAlone(error);",
 		replace: "",
 		tests: ["test/held.test.ts"],
@@ -5652,7 +5728,121 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "",
 		tests: ["test/things/requires.test.ts"],
 	},
+	{
+		rule: "a group's rename and removal need its manager at the write's turn",
+		file: "src/things/checks.ts",
+		find: "allowed: (asks) => asks.mayChange(group, caller),",
+		replace: "allowed: () => true,",
+		tests: ["test/things/group-object.test.ts"],
+		fails: "a rename needs the group's manager",
+	},
+	{
+		rule: "a member's removal and a rename need the group's manager at the write's turn",
+		file: "src/things/store.ts",
+		find: "(c) => managerCheck(group, c),",
+		replace: "() => ({ allowed: () => true, refusal: () => new Error() }),",
+		tests: ["test/things/group-object.test.ts"],
+		fails: "a member's removal needs the group's manager at the write's turn",
+	},
+	{
+		rule: "a member's removal and a rename are refused for a group that doesn't exist",
+		file: "src/things/store.ts",
+		find: "(asks) => groupRefusal(asks.reads, { group }),",
+		replace: "() => {},",
+		tests: ["test/things/group-object.test.ts"],
+		// Both cases' `refused` (a missing group's removal and rename) fail only as a rejection that never came.
+		fails: "Missing expected rejection",
+	},
+	{
+		rule: "a member's addition needs the group's manager at the write's turn",
+		file: "src/things/store.ts",
+		find: "\t\t\t\t\t\t\t\tmanagerCheck(args.group, c),\n\t\t\t\t\t\t\t\tofferCheck(",
+		replace: "\t\t\t\t\t\t\t\tofferCheck(",
+		tests: ["test/things/group-object.test.ts"],
+		fails: "a member's addition needs the group's manager at the write's turn",
+	},
+	{
+		rule: "Group hands its holder to removeMember's write check",
+		file: "src/things/group-object.ts",
+		find: "store.removeMember({ group, person, caller }, ctx)",
+		replace: "store.removeMember({ group, person }, ctx)",
+		tests: ["test/things/group-object.test.ts"],
+		fails: "Group hands its holder to the write's manager check",
+	},
+	{
+		rule: "Group hands its holder to addMember's write check",
+		file: "src/things/group-object.ts",
+		find: "store.addToGroup({ group, person, source: by, caller }, ctx)",
+		replace: "store.addToGroup({ group, person, source: by }, ctx)",
+		tests: ["test/things/group-object.test.ts"],
+		fails: "Group hands its holder to the write's manager check",
+	},
+	{
+		rule: "a group's removal needs Share where it is asked",
+		file: "src/things/store.ts",
+		find: "(c) => allOf(shareCheck({ workspace }, c), managerCheck(group, c)),",
+		replace: "(c) => managerCheck(group, c),",
+		tests: ["test/things/group-object.test.ts"],
+		fails: "a removal needs Share where it is asked",
+	},
+	{
+		rule: "a group's rename is a label: patched by key, no list or group view asked",
+		file: "src/things/world.ts",
+		find: "			if (before !== undefined && after !== undefined) continue;\n			pending.parties.add(key);",
+		replace: "			pending.parties.add(key);",
+		tests: ["test/things/list-objects.test.ts"],
+		fails: "a group's rename patches its row alone",
+	},
 	...WHERE_THEY_ARE,
+	{
+		rule: "a derived id is the UUIDv5 of Pi's id, the kind's name and the key",
+		file: "src/things/keyed-make.ts",
+		find: "[kind, key].join",
+		replace: "[key].join",
+		tests: [KEYED],
+		fails: "the derived id is the UUIDv5 of Pi's id, the kind's name and the key",
+	},
+	{
+		rule: "a keyed make of a live thing makes nothing",
+		file: "src/things/store.ts",
+		find: 'if (row === undefined) return "none";',
+		replace: 'return "none";',
+		tests: [KEYED],
+		fails: "a keyed make of a live thing makes nothing",
+	},
+	{
+		rule: "a keyed make waits while the earlier thing's retirement runs",
+		file: "src/things/keyed-make.ts",
+		find: "\t\t\t\tawait this.#settled(thing, ctx);\n",
+		replace: "",
+		tests: [KEYED],
+		fails: "a keyed make waits while the earlier thing's retirement runs",
+	},
+	{
+		rule: "a keyed make decides live and archived by its first read",
+		file: "src/things/keyed-make.ts",
+		find: '\t\t\tcase "archived":\n\t\t\t\tthrow',
+		replace:
+			'\t\t\tcase "archived":\n\t\t\t\tawait this.#settled(thing, ctx);\n\t\t\t\tif ((await this.#store.standing(thing, ctx)) === "none") return (await makeAt(thing), thing);\n\t\t\t\tthrow',
+		tests: [KEYED],
+		fails: "a keyed make never makes while the earlier thing's retirement runs",
+	},
+	{
+		rule: "one keyed make of an id at a time",
+		file: "src/things/keyed-make.ts",
+		find: "\t\tawait this.#claim(thing, ctx);\n\t\ttry {\n\t\t\treturn await this.#make(thing, makeAt, ctx);\n\t\t} finally {\n\t\t\tthis.#release(thing);\n\t\t}\n",
+		replace: "\t\treturn await this.#make(thing, makeAt, ctx);\n",
+		tests: [KEYED],
+		fails: "two keyed makes at once make one thing",
+	},
+	{
+		rule: "an archived thing of the id refuses a keyed make",
+		file: "src/things/store.ts",
+		find: 'return row.archivedAt === NOT_ARCHIVED ? "live" : "archived";',
+		replace: 'return "live";',
+		tests: [KEYED],
+		fails: "an archived thing of the id refuses a keyed make",
+	},
 ];
 
 await mutate(MUTATIONS);

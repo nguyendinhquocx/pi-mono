@@ -89,7 +89,7 @@ acme-tools/                          apps/p4/plugins/      (the root is one repo
   the shared names from the one, the facet's from the other (`import { MachineV1 } from
   "@earendil-works/p4/v1/environments"`, `import { checkMachine } from "@earendil-works/p4/v1/server/environments"`). Your own files; other files of your root by relative path (copies); your
   npm dependencies (bundled). A web facet also gets the host packages (React, React DOM with `react-dom/client`,
-  Elanor, Marked, Elanor's Base UI parts), never as dependencies; any other path of a host package
+  Elanor, Marked, Elanor's Markdown, Elanor's Base UI parts), never as dependencies; any other path of a host package
   (`@base-ui/react/menu`) is refused by the build (a second copy), a base change to ask for.
   No facet imports Chord directly or uses `import()`, but for one name: a server or worker facet reads a file it ships
   (a `.wasm`, which only a page's build makes an asset) through `pluginFile(path)` from `@earendil-works/chord/plugins`,
@@ -101,8 +101,8 @@ acme-tools/                          apps/p4/plugins/      (the root is one repo
   `import { PollsKind } from "@acme/polls/contract"`): the contract is copied into your plugin, and the polls plugin
   must be installed in the Pi too for anything to serve it. Never a path into another plugin's folder or the base's
   `src/`: `test/api-surface.test.ts` refuses it for the built-ins.
-- **Tests** import `/v1*` and `/v1/testing`; built-in plugins' tests may import more: [testing.md](testing.md),
-  "What runs where".
+- **Tests** import `/v1*`, `/v1/testing` and their own plugin's files; built-in plugins' tests also the shared helpers
+  under `apps/p4/test/`: [testing.md](testing.md), "What runs where".
 - **Built-in or under test:** a folder in `apps/p4/plugins/` is built-in, loaded by every Pi and test server; a plugin
   elsewhere is loaded with `testServer({ plugins: [dir] })` (`dir` a repository: its plugins load from a root of their
   own). A built-in folder passed there is refused as a duplicate.
@@ -224,6 +224,23 @@ export const NotesKind = notesPlugin.thing("notes", {
   `givesTo`) holds the ticks with every tick they give, no members. Never expand either by hand.
 
 ## 3. Serving it: the store and `thingServer`
+
+**A value per thing needs no store.** A kind whose data is one value per thing (a counter's count, a switch, a text)
+declares it with `<plugin>Plugin.thingValue` and serves it through `thingServer`'s `values`: the base keeps it (a keyed
+document of its own, one per thing), runs each `update` in one transaction, versions it and retires it with its thing
+(target-api §4, "A value per thing"; the recipe `rc-counter`). Keep a store, as below, once anything reads across
+things (a list, an order, a sum), keeps several rows per thing, or commits with another table.
+
+```ts
+const Count = counterPlugin.thingValue(CounterKind, "count", { version: 1, schema: int(), empty: 0 });
+thingServer(host, CounterKind, {
+	values: [Count], // served, and retired with the thing: no `deleted`
+	implement: ({ thing, self }) => {
+		const count = Count.at(self, thing); // in the factory only
+		return { count: () => count.value, increment: (ctx) => count.update((n) => n + 1, ctx) };
+	},
+});
+```
 
 **The store** is a `local` with empty params, `<plugin>Plugin.local("store", …)` (`NotesStore`, `serveStore` in
 `notes/store.ts`): it owns the tables, keys rows by thing id, reads through named queries, writes one transaction each,
