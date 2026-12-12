@@ -1,4 +1,4 @@
-import { mkdir as fsMkdir, writeFile as fsWriteFile } from "fs/promises";
+import { mkdir as fsMkdir, stat as fsStat, writeFile as fsWriteFile } from "fs/promises";
 import { dirname } from "path";
 import { type Static, Type } from "typebox";
 import type { ExtensionContext, ToolDefinition } from "../extensions/types.ts";
@@ -32,7 +32,18 @@ export interface WriteOperations {
 
 const defaultWriteOperations: WriteOperations = {
 	writeFile: (path, content) => fsWriteFile(path, content, "utf-8"),
-	mkdir: (dir) => fsMkdir(dir, { recursive: true }).then(() => {}),
+	mkdir: async (dir) => {
+		try {
+			await fsMkdir(dir, { recursive: true });
+		} catch (error) {
+			// Windows: mkdir(recursive) on an EXISTING drive root ("D:\\")
+			// throws EPERM instead of succeeding, so writing a file directly
+			// under a drive root always failed. If the directory already
+			// exists, the mkdir goal is met; otherwise surface the error.
+			const stat = await fsStat(dir).catch(() => null);
+			if (!stat?.isDirectory()) throw error;
+		}
+	},
 };
 
 export interface WriteToolOptions {
