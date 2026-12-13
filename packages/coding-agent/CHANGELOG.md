@@ -2,6 +2,22 @@
 
 ## [Unreleased]
 
+### Added
+
+- Added the `markdown.showLinkUrls` setting ("Show link URLs" in `/settings`) to print link targets next to clickable links
+
+### Changed
+
+- `@` file completion in the editor inserts selected files and folders as plain paths, without the `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
+
+### Fixed
+
+- Fixed file tools dropping a leading `@` from paths: `read` of `@types/global.d.ts` failed on `types/global.d.ts`, and `write` created a new `types/` directory. Tools now use the path as given; custom tools no longer need to strip a leading `@` ([#12758](https://github.com/earendil-works/pi/issues/12758))
+- Fixed the Mermaid Markdown transformer lexing a streaming message's whole text on every frame even when it contained no diagram: text without the word "mermaid" is returned unchanged. Streaming a 30 KB answer takes 12 to 18% less CPU ([#6665](https://github.com/earendil-works/pi/issues/6665), [#13056](https://github.com/earendil-works/pi/pull/13056) by [@petrroll](https://github.com/petrroll))
+- Fixed Markdown links to relative or absolute file paths being styled as clickable but doing nothing; existing files now open as `file://` links (resolved against the session cwd, line suffixes dropped) and other unopenable links render as plain text with their target
+- Fixed self-rendered tool rows (the `edit` tool) building their lines again on every frame, which made the whole transcript compare and copy them: an unchanged row returns the same lines ([#13060](https://github.com/earendil-works/pi/pull/13060))
+- Fixed cached colors going stale after a theme change in an editor or dialog that was hidden at the time (restored after `/settings` or a covered extension dialog), after previewing a theme that fails to load, and when the theme file changes while a `session_start` dialog is open ([#13061](https://github.com/earendil-works/pi/pull/13061))
+
 ## [1.10.0] - 2026-12-11
 
 ### New Features

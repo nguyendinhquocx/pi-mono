@@ -326,7 +326,7 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "the nearest defaults leave out a thing hidden where the session is made",
-		file: `${S}/defaults.ts`,
+		file: `${S}/defaults-store.ts`,
 		find: "findLast((row) => !row.hidden)",
 		replace: "findLast(() => true)",
 		tests: SESSION,
@@ -556,8 +556,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the first-login ask shows only while no model reaches a new session",
 		file: `${S}/first-login.tsx`,
-		find: "providers.length > 0) return null;",
-		replace: "providers.length >= 0) return null;",
+		find: "const reached = providers !== undefined && providers.length > 0;",
+		replace: "const reached = providers !== undefined && providers.length >= 0;",
 		tests: ["plugins/coding/test/coding-app.test.ts"],
 	},
 	{

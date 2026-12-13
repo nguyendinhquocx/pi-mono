@@ -1,6 +1,8 @@
 // The model providers' flows contributed to Auth: one per built-in kind, named as the kind, its methods from
 // the built-in list's labels (`kinds.ts`, pinned to pi-ai's `provider.auth`), running its pi-ai provider's own login
-// (OAuth, or an API key), the provider loaded when a sign-in starts. Other plugins add theirs (the MCP server's).
+// (OAuth, or an API key), the provider loaded when a sign-in starts. Its failures are pi-ai's (`failures: "pi-ai"`): Auth
+// passes on only what its table of them keeps, so a provider's answer never reaches the person's page. Other plugins add
+// theirs (the MCP server's).
 
 import type { Credential, JsonValue, Provider } from "@earendil-works/p4/v1";
 import type { FlowName } from "@earendil-works/p4/v1/auth";
@@ -27,6 +29,7 @@ export function modelProviderFlow(flow: FlowName, labels: SignInLabels, load: ()
 	return {
 		flow,
 		methods,
+		failures: "pi-ai",
 		run: async (interaction, { method }, ctx) => {
 			const { oauth, apiKey } = (await load()).auth;
 			// A sign-in cancelled while its provider loaded starts no login (one may start work outside, a listener).

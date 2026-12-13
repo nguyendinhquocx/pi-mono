@@ -24,30 +24,34 @@ import WebKit
 
 @testable import PiKit
 
-final class TestPi: @unchecked Sendable {
+final class TestPi: Sendable {
 	let channel: HeldSocket
 	let port: Int
-	private let lock = NSLock()
-	private var serving = true
-	private var holding = false
-	private var holdingSignInDocument = false
-	private var holdingRedeems = false
-	private var redeemPosts = 0
-	/// The sign-in whose checks are held back, if any.
-	private var heldCheck: String?
-	private var resetting = false
-	private var revoked: Set<String> = []
-	private var asked: [String] = []
+	private let state = Mutex(State())
 	private let links: Links
 	/// Whether the root is the stand-in page.
 	private let standInRoot: Bool
 	/// What its command channel answers.
 	private let answers: ChannelAnswers
-	private var pageRequests: [String] = []
-	/// Whether `/cut-once` was cut.
-	private var cutOnce = false
 	/// Its listeners, until each stopped.
 	private let listeners = DispatchGroup()
+
+	/// What its servers and the test share.
+	private struct State {
+		var serving = true
+		var holding = false
+		var holdingSignInDocument = false
+		var holdingRedeems = false
+		var redeemPosts = 0
+		/// The sign-in whose checks are held back, if any.
+		var heldCheck: String?
+		var resetting = false
+		var revoked: Set<String> = []
+		var asked: [String] = []
+		var pageRequests: [String] = []
+		/// Whether `/cut-once` was cut.
+		var cutOnce = false
+	}
 
 	/// p4's page that checks a sign-in (p4's `SIGNED_IN_PATH`), as p4 names it: not the app's constant.
 	static let signedIn = "/_p4/signed-in"
@@ -58,7 +62,7 @@ final class TestPi: @unchecked Sendable {
 	/// A stand-in Pi whose root is the empty document, or the bridge's stand-in page (`standInRoot`).
 	init(standInRoot: Bool = false) throws {
 		self.standInRoot = standInRoot
-		let (fd, port) = try Self.listening()
+		let (fd, port) = try Loopback.listening()
 		self.port = port
 		let answers = ChannelAnswers(port: port)
 		self.answers = answers
@@ -98,95 +102,51 @@ final class TestPi: @unchecked Sendable {
 	/// Has the Pi also listen on another port, which its channel names from now on, as a Pi started again with the
 	/// same data directory; the origin there.
 	func listenOnAnotherPort() throws -> URL {
-		let (fd, port) = try Self.listening()
+		let (fd, port) = try Loopback.listening()
 		answers.port.withLock { $0 = port }
 		accept(on: fd)
 		return URL(string: "http://127.0.0.1:\(port)")!
 	}
 
-	/// A socket listening on a free port of 127.0.0.1, and the port; also PageSignInTests' server's.
-	static func listening() throws -> (Int32, Int) {
-		let fd = Darwin.socket(AF_INET, SOCK_STREAM, 0)
-		guard fd >= 0 else { throw POSIXError(POSIXErrorCode(rawValue: errno) ?? .EIO) }
-		var address = sockaddr_in()
-		address.sin_family = sa_family_t(AF_INET)
-		address.sin_addr.s_addr = inet_addr("127.0.0.1")
-		address.sin_port = 0
-		var size = socklen_t(MemoryLayout<sockaddr_in>.size)
-		let bound = withUnsafeMutablePointer(to: &address) {
-			$0.withMemoryRebound(to: sockaddr.self, capacity: 1) {
-				bind(fd, $0, size) == 0 && getsockname(fd, $0, &size) == 0
-			}
-		}
-		guard bound, listen(fd, 16) == 0 else {
-			let code = POSIXErrorCode(rawValue: errno) ?? .EIO
-			Darwin.close(fd)
-			throw POSIXError(code)
-		}
-		return (fd, Int(UInt16(bigEndian: address.sin_port)))
-	}
-
 	/// Answers the connections `fd` accepts until the server stops, then closes it.
 	private func accept(on fd: Int32) {
 		listeners.enter()
-		Thread.detachNewThread { [self] in
-			while isServing {
-				var entry = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
-				guard poll(&entry, 1, 20) > 0 else { continue }
-				let client = Darwin.accept(fd, nil, nil)
-				guard client >= 0 else { continue }
-				// One thread per connection: WebKit opens connections it sends nothing on (preconnects).
-				Thread.detachNewThread { [self] in serve(client) }
-			}
-			Darwin.close(fd)
-			listeners.leave()
-		}
+		Loopback.accept(
+			on: fd, while: { [self] in isServing }, ended: { [listeners] in listeners.leave() },
+			serve: { [self] head, client in serve(head, client) })
 	}
 
-	private var isServing: Bool { lock.withLock { serving } }
+	private var isServing: Bool { state.withLock { $0.serving } }
 
-	/// Answers one connection: reads its request, waits while answers are held, writes the empty document.
+	/// Answers one connection, given its request's head: waits while answers are held, writes the empty document.
 	///
-	/// Every wait gives up when the server stops.
-	private func serve(_ client: Int32) {
-		defer { Darwin.close(client) }
-		var noSignal: Int32 = 1
-		setsockopt(client, SOL_SOCKET, SO_NOSIGPIPE, &noSignal, socklen_t(MemoryLayout<Int32>.size))
-		var request = Data()
-		var byte: UInt8 = 0
-		while !request.suffix(4).elementsEqual("\r\n\r\n".utf8) {
-			var entry = pollfd(fd: client, events: Int16(POLLIN), revents: 0)
-			guard isServing else { return }
-			guard poll(&entry, 1, 20) > 0 else { continue }
-			guard read(client, &byte, 1) == 1 else { return }
-			request.append(byte)
-		}
-		let head = String(decoding: request, as: UTF8.self)
+	/// A held answer's wait gives up when the server stops.
+	private func serve(_ head: String, _ client: Int32) {
 		let response: Data
 		if head.hasPrefix("POST /_p4/sign-in/owner/ ") {
-			lock.withLock { redeemPosts += 1 }
-			while lock.withLock({ holdingRedeems && serving }) { usleep(10_000) }
+			state.withLock { $0.redeemPosts += 1 }
+			while state.withLock({ $0.holdingRedeems && $0.serving }) { usleep(10_000) }
 			response = Data(signIn(head, client).utf8)
 		} else if head.hasPrefix("GET \(Self.signedIn) "), let bearer = Self.bearer(in: head) {
-			lock.withLock { asked.append(bearer) }
-			while lock.withLock({ heldCheck == bearer && serving }) { usleep(10_000) }
+			state.withLock { $0.asked.append(bearer) }
+			while state.withLock({ $0.heldCheck == bearer && $0.serving }) { usleep(10_000) }
 			response = Data(checked(bearer).utf8)
 		} else {
 			let path = String(head.split(separator: " ").dropFirst().first ?? "")
-			lock.withLock { pageRequests.append(path) }
-			if path != Self.signedIn, lock.withLock({ resetting }) {
+			state.withLock { $0.pageRequests.append(path) }
+			if path != Self.signedIn, state.withLock({ $0.resetting }) {
 				resetConnection(client)
 				return
 			}
-			while lock.withLock({ (path == Self.signedIn ? holdingSignInDocument : holding) && serving }) {
+			while state.withLock({ (path == Self.signedIn ? $0.holdingSignInDocument : $0.holding) && $0.serving }) {
 				usleep(10_000)
 			}
 			// The one cut of `/cut-once` claimed at once: requests come on threads of their own.
 			let firstCut =
 				path == "/cut-once"
-				&& lock.withLock { () -> Bool in
-					defer { cutOnce = true }
-					return !cutOnce
+				&& state.withLock { state -> Bool in
+					defer { state.cutOnce = true }
+					return !state.cutOnce
 				}
 			if path == "/cut" || path == "/stall" || firstCut {
 				start(client, reset: path != "/stall")
@@ -197,10 +157,10 @@ final class TestPi: @unchecked Sendable {
 				let start = "<!doctype html><title>Pi</title><div id=root></div>" + String(repeating: " ", count: 8192)
 				let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nTransfer-Encoding: chunked\r\n\r\n"
 				let chunk = String(start.utf8.count, radix: 16) + "\r\n" + start + "\r\n"
-				_ = Array((head + chunk).utf8).withUnsafeBufferPointer { write(client, $0.baseAddress, $0.count) }
+				Loopback.write(Data((head + chunk).utf8), to: client)
 				usleep(500_000)
 				let garbage = "zz-not-a-chunk\r\n\r\n"
-				_ = Array(garbage.utf8).withUnsafeBufferPointer { write(client, $0.baseAddress, $0.count) }
+				Loopback.write(Data(garbage.utf8), to: client)
 				return
 			}
 			if path == Self.signedIn {
@@ -225,12 +185,7 @@ final class TestPi: @unchecked Sendable {
 				response = Self.ok("text/html", Data(Self.emptyDocument.utf8))
 			}
 		}
-		var left = response[...]
-		while !left.isEmpty {
-			let written = left.withUnsafeBytes { write(client, $0.baseAddress, $0.count) }
-			guard written > 0 else { return }
-			left = left.dropFirst(written)
-		}
+		Loopback.write(response, to: client)
 	}
 
 	/// Answers with the start of a document, enough for it to commit, never the rest: after half a second it resets the
@@ -238,7 +193,7 @@ final class TestPi: @unchecked Sendable {
 	private func start(_ client: Int32, reset: Bool) {
 		let start = "<!doctype html><title>Pi</title><div id=root></div>" + String(repeating: " ", count: 8192)
 		let head = "HTTP/1.1 200 OK\r\nContent-Type: text/html\r\nContent-Length: \(start.utf8.count + 100_000)\r\n\r\n"
-		_ = Array((head + start).utf8).withUnsafeBufferPointer { write(client, $0.baseAddress, $0.count) }
+		Loopback.write(Data((head + start).utf8), to: client)
 		guard reset else {
 			var byte: UInt8 = 0
 			while isServing {
@@ -284,7 +239,7 @@ final class TestPi: @unchecked Sendable {
 	private func checked(_ bearer: String) -> String {
 		let valid =
 			links.redeemedTokens.contains { Self.signIn(for: $0) == bearer }
-			&& !lock.withLock { revoked.contains(bearer) }
+			&& !state.withLock { $0.revoked.contains(bearer) }
 		return valid
 			? "HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: 4\r\nConnection: close\r\n\r\nnull"
 			: "HTTP/1.1 401 Unauthorized\r\nContent-Type: text/plain\r\n"
@@ -311,17 +266,10 @@ final class TestPi: @unchecked Sendable {
 	/// The owner link's post: reads its body, answers the sign-in token for the current link's token (`signIn(for:)`)
 	/// as p4 does, 403 for any other.
 	private func signIn(_ head: String, _ client: Int32) -> String {
-		let length =
-			head.split(separator: "\r\n").first { $0.lowercased().hasPrefix("content-length:") }
-			.flatMap { Int($0.split(separator: ":")[1].trimmingCharacters(in: .whitespaces)) } ?? 0
-		var posted = [UInt8](repeating: 0, count: length)
-		var got = 0
-		while got < length {
-			let n = read(client, &posted[got], length - got)
-			guard n > 0 else { break }
-			got += n
+		// A body shorter than its Content-Length is refused, not read as far as it came.
+		let token = Loopback.body(after: head, from: client).flatMap {
+			(try? JSONSerialization.jsonObject(with: $0) as? [String: String])?["token"]
 		}
-		let token = (try? JSONSerialization.jsonObject(with: Data(posted)) as? [String: String])?["token"]
 		guard let token, links.redeem(token) else {
 			return "HTTP/1.1 403 Forbidden\r\nContent-Length: 0\r\nConnection: close\r\n\r\n"
 		}
@@ -341,21 +289,21 @@ final class TestPi: @unchecked Sendable {
 	var redeemed: [String] { links.redeemedTokens }
 
 	/// The paths of the documents requested so far (a request with a sign-in is none).
-	var pages: [String] { lock.withLock { pageRequests } }
+	var pages: [String] { state.withLock { $0.pageRequests } }
 
 	/// The sign-ins `/_p4/signed-in` was asked about so far, in order.
-	var checks: [String] { lock.withLock { asked } }
+	var checks: [String] { state.withLock { $0.asked } }
 
 	/// Revokes the sign-in `token`: `/_p4/signed-in` refuses it from now on.
 	func revoke(_ token: String) {
-		lock.withLock { _ = revoked.insert(token) }
+		state.withLock { _ = $0.revoked.insert(token) }
 	}
 
 	/// Holds back the answers to checks of the sign-in `token` (none: lets them go).
 	///
 	/// A check held is recorded at once.
 	func holdChecks(of token: String?) {
-		lock.withLock { heldCheck = token }
+		state.withLock { $0.heldCheck = token }
 	}
 
 	/// A sign-in the Pi gives elsewhere (another browser redeeming a link): valid, kept in no window.
@@ -379,35 +327,35 @@ final class TestPi: @unchecked Sendable {
 	/// Holds back the answers to document requests from now on (`true`), or lets them go; the sign-in's document
 	/// (`/_p4/signed-in`) is answered all the same.
 	func hold(_ held: Bool) {
-		lock.withLock { holding = held }
+		state.withLock { $0.holding = held }
 	}
 
 	/// Holds back the answers to requests for the sign-in's document (`/_p4/signed-in`) from now on (`true`), or lets
 	/// them go.
 	func holdSignInDocument(_ held: Bool) {
-		lock.withLock { holdingSignInDocument = held }
+		state.withLock { $0.holdingSignInDocument = held }
 	}
 
 	/// How many owner links were posted to it, answered or held.
-	var posts: Int { lock.withLock { redeemPosts } }
+	var posts: Int { state.withLock { $0.redeemPosts } }
 
 	/// Holds the answers to owner links' posts back (`true`) or lets them go.
 	func holdRedeems(_ held: Bool) {
-		lock.withLock { holdingRedeems = held }
+		state.withLock { $0.holdingRedeems = held }
 	}
 
 	/// Resets the connection of every document request but the sign-in's (`/_p4/signed-in`) from now on, with no answer
 	/// (`true`): its page cannot be reached, though its channel and its sign-in answer.
 	func resetPages(_ reset: Bool) {
-		lock.withLock { resetting = reset }
+		state.withLock { $0.resetting = reset }
 	}
 
 	/// Stops the page server and the channel: the Pi went away.
 	func stop() {
 		guard
-			lock.withLock({ () -> Bool in
-				defer { serving = false }
-				return serving
+			state.withLock({ state -> Bool in
+				defer { state.serving = false }
+				return state.serving
 			})
 		else { return }
 		// A wait that blocks a thread has a deadline of its own (README, "How the tests are written").
@@ -456,14 +404,25 @@ private final class ChannelAnswers: Sendable {
 
 /// The owner links a TestPi hands out, as p4 does: each one asked for makes the one before used up; a token is redeemed
 /// once.
-private final class Links: @unchecked Sendable {
+private final class Links: Sendable {
 	private let prefix: String
-	private let lock = NSLock()
-	private var issued = 0
-	private var current = ""
-	private var redeemed: [String] = []
-	/// How many links still to be used up right after they are handed out.
-	private var toUseUp = 0
+	private let state = Mutex(State())
+
+	/// The links handed out so far and the tokens redeemed.
+	private struct State {
+		var issued = 0
+		var current = ""
+		var redeemed: [String] = []
+		/// How many links still to be used up right after they are handed out.
+		var toUseUp = 0
+
+		/// Issues a fresh link's token, which uses up the one before.
+		mutating func issue(prefix: String) -> String {
+			issued += 1
+			current = "\(prefix)token-\(issued)"
+			return current
+		}
+	}
 
 	init(prefix: String) {
 		self.prefix = prefix
@@ -471,43 +430,37 @@ private final class Links: @unchecked Sendable {
 
 	/// A fresh link's token.
 	func next() -> String {
-		lock.withLock {
-			let given = issue()
+		state.withLock { state in
+			let given = state.issue(prefix: prefix)
 			// Another `p4` asking for a link right after the app: the app's is used up before it posts it.
-			if toUseUp > 0 {
-				toUseUp -= 1
-				_ = issue()
+			if state.toUseUp > 0 {
+				state.toUseUp -= 1
+				_ = state.issue(prefix: prefix)
 			}
 			return given
 		}
 	}
 
-	private func issue() -> String {
-		issued += 1
-		current = "\(prefix)token-\(issued)"
-		return current
-	}
-
 	/// Whether `token` is the current one, which it uses up.
 	func redeem(_ token: String) -> Bool {
-		lock.withLock {
-			guard token == current, !current.isEmpty else { return false }
-			current = ""
-			redeemed.append(token)
+		state.withLock { state in
+			guard token == state.current, !state.current.isEmpty else { return false }
+			state.current = ""
+			state.redeemed.append(token)
 			return true
 		}
 	}
 
 	/// Uses up the next link right after it is handed out.
 	func useUpNext() {
-		lock.withLock { toUseUp += 1 }
+		state.withLock { $0.toUseUp += 1 }
 	}
 
 	/// The links handed out and the tokens redeemed.
-	var counts: (links: Int, signIns: Int) { lock.withLock { (issued, redeemed.count) } }
+	var counts: (links: Int, signIns: Int) { state.withLock { ($0.issued, $0.redeemed.count) } }
 
 	/// The tokens redeemed, in order.
-	var redeemedTokens: [String] { lock.withLock { redeemed } }
+	var redeemedTokens: [String] { state.withLock { $0.redeemed } }
 }
 
 extension NSView {

@@ -1,9 +1,10 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the transcript's rules (ERNDL-1267): the rows' identity
-// cache, the live slices notified per key once per frame, the DOM bound, anchoring by hand, the
-// kept heights' bound, a row measured as it is drawn, a row leaving the DOM unobserved, following only the reader's
-// input, the end holding only measured room, and rows memoized; a run's line per step, never per token, a compaction's
-// one marker, an answer of only thinking shown; who sent a message (ERNDL-1485); the session view's
-// composer only with Send; a side entry's route of one type from the entry to its host, parsed by its own shape.
+// cache, the live slices notified per key once per frame, the DOM bound, anchoring by hand, the kept heights' bound, a
+// row measured as it is drawn, a row leaving the DOM unobserved, following only the reader's input (our scroll ending
+// never ending the reader's move), the end holding only measured room, and rows memoized; a run's line per step, never
+// per token, a compaction's one marker, an answer of only thinking shown; who sent a message (ERNDL-1485); the session
+// view's composer only with Send; a side entry's route of one type from the entry to its host, parsed by its own shape;
+// an opened step's lines (nothing after a card's own part, Waiting whatever draws, pictures counting as output).
 // `AgentConversation`'s rules (images as references, who sends) are the sessions plugin's.
 // Run by hand (through `heavy.sh test`; the page rules with `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`), not by `npm
 // test`:   node --conditions=source --disable-warning=ExperimentalWarning plugins/transcript/test/mutations.ts
@@ -79,9 +80,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "only the reader's own input stops following the end",
 		file: `${T}/list/virtual-list.tsx`,
-		find: "s.user &&\n\t\t\ts.glide === undefined &&",
-		replace: "s.glide === undefined &&",
+		find: "if (s.user && s.glide === undefined &&",
+		replace: "if (s.glide === undefined &&",
 		tests: PAGE,
+	},
+	{
+		rule: "our scroll ending doesn't end the reader's move",
+		file: `${T}/list/virtual-list.tsx`,
+		find: "if (!s.ours) s.user = false;",
+		replace: "s.user = false;",
+		tests: PAGE,
+		fails: "the reader's late wheel turn left the end",
 	},
 	{
 		rule: "an unchanged row never renders again (rows memoized)",
@@ -288,8 +297,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a call known only by its result counts in the generic words",
 		file: `${T}/cards.ts`,
-		find: 'let uncarded = calls.filter((call) => call.kind === "result").length;',
-		replace: "let uncarded = 0;",
+		find: '\t\tconst counts =\n\t\t\tcall.kind === "call" && cards?.get(call.name)?.value.card.summary !== undefined ? carded : uncarded;',
+		// A call known only by its result counted nowhere.
+		replace:
+			'\t\tif (call.kind === "result") continue;\n\t\tconst counts = cards?.get(call.name)?.value.card.summary !== undefined ? carded : uncarded;',
 		tests: [`${T}/test/cards.test.ts`],
 	},
 	{
@@ -346,9 +357,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an answer is no Message",
 		file: `${T}/rows/answer-row.tsx`,
-		find: '<article ref={root} className={styles.answer} data-transcript-answer={props.final ? "final" : "note"}>',
-		replace:
-			'<article ref={root} className={styles.answer} aria-roledescription="message" data-transcript-answer={props.final ? "final" : "note"}>',
+		find: 'data-transcript-answer={props.final ? "final" : "note"}',
+		replace: 'aria-roledescription="message"\n\t\t\tdata-transcript-answer={props.final ? "final" : "note"}',
 		tests: PAGE,
 		fails: "an answer is no Message",
 	},
@@ -601,7 +611,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a compaction is one marker from its start to its end",
 		file: `${T}/rows.ts`,
-		find: 'const key = afterKey("cmp", rows[lastIndex(rows)]!.key);',
+		find: 'const key = afterKey("cmp", rows.at(-1)!.key);',
 		replace: 'const key = "m:" + String(entry.id);',
 		tests: PAGE,
 		fails: "the same element",
@@ -613,6 +623,30 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "undefined",
 		tests: [`${T}/test/session-view.test.ts`],
 		fails: "the read mark at 1000000",
+	},
+	{
+		rule: "an opened step adds nothing after a card's own part",
+		file: `${T}/call-step.ts`,
+		find: 'if (output !== "none" || part === "own") return QUIET;',
+		replace: 'if (output !== "none") return QUIET;',
+		tests: [`${T}/test/call-step.test.ts`],
+		fails: "nothing after a call of the run's part",
+	},
+	{
+		rule: "a parked call says it waits, whatever draws it",
+		file: `${T}/call-step.ts`,
+		find: 'case "parked":\n\t\t\treturn WAITING;\n\t\tcase "pending":',
+		replace: 'case "pending":\n\t\tcase "parked":',
+		tests: [`${T}/test/call-step.test.ts`],
+		fails: "a parked call waits",
+	},
+	{
+		rule: "a call's pictures are its output, as its text",
+		file: `${T}/call-step.ts`,
+		find: 'if (output !== null || tool.images.length > 0) return "shown";',
+		replace: 'if (output !== null) return "shown";',
+		tests: [`${T}/test/call-step.test.ts`],
+		fails: "a picture alone is the output",
 	},
 ];
 

@@ -100,16 +100,16 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "the rail stays drawn while the next address loads",
-		file: "plugins/things/page-view.tsx",
-		find: "return still ? <App page={kept.current!} /> : null;",
-		replace: "return null;",
+		file: "src/things/page-view.ts",
+		find: 'page.kind === "loading" ||',
+		replace: "",
 		tests: [`${C}/test/rail-data.test.ts`],
 	},
 	{
 		rule: "an archived focus stays in the app, which shows it Not available",
-		file: "plugins/things/page-view.tsx",
-		find: "return inApp && still ? <App page={kept.current!} /> : <NotAvailable />;",
-		replace: "return <NotAvailable />;",
+		file: "src/things/page-view.ts",
+		find: '(page.kind === "denied" && !page.refused && last.kind === "app" && drawsAt(last, route));',
+		replace: "false;",
 		tests: APP,
 	},
 	{
@@ -135,8 +135,16 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "",
 		tests: ["plugins/things/test/view-host.test.ts"],
 	},
-	// No rule for an app kept only at the address it drew (`page-view.tsx`'s `shows`): a target gone while shown takes
+	// No rule for an app kept only at the address it drew (`page-view.ts`'s `drawsAt`): a target gone while shown takes
 	// the page up at once, so another app at that address is never seen kept.
+	{
+		rule: "the title bar keeps the switcher whole as the sidebar collapses",
+		file: `${C}/app-frame.tsx`,
+		find: "<AppSwitcher />\n\t\t\t\t\t\t<ChromeMenu />",
+		replace: '<AppSwitcher variant={collapsed ? "compact" : "default"} />\n\t\t\t\t\t\t<ChromeMenu />',
+		tests: [`${C}/test/app-frame.test.ts`],
+		fails: "the title bar's π, switcher and control stay as they were",
+	},
 	{
 		rule: "widening the viewport closes the drawer",
 		file: `${C}/app-frame.tsx`,
@@ -147,9 +155,10 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "code mode's card shows the script's result",
 		file: "plugins/transcript/script-detail.tsx",
-		find: "<CallResult call={call} />",
-		replace: "",
-		tests: ["plugins/transcript/test/codemode-card.test.ts"],
+		find: '{output === null ? null : <CodeSection label={t("output")} code={output} />}',
+		replace: "null",
+		tests: ["plugins/transcript/test/script-detail.test.ts"],
+		fails: "the script's output shows below its source",
 	},
 	{
 		rule: "header items in plugin order",
@@ -198,7 +207,8 @@ const MUTATIONS: readonly Mutation[] = [
 		file: "plugins/transcript/script-detail.tsx",
 		find: '(nested) => nested.status === "error"',
 		replace: "() => false",
-		tests: ["plugins/transcript/test/codemode-card.test.ts"],
+		tests: ["plugins/transcript/test/script-detail.test.ts"],
+		fails: "the calls' count names the failed one",
 	},
 	{
 		rule: "a focused thing with no view shows its Settings face in the app",
@@ -233,11 +243,28 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: ["plugins/providers/test/model-picker.test.ts"],
 	},
 	{
-		rule: "the phone's start screen keeps the ☰ opening the rail (its only control above the composer)",
-		file: `${C}/start.tsx`,
-		find: "<RailButton />",
-		replace: "{null}",
+		rule: "the phone's title bar leads with the ☰ opening the rail (the start screen's only control above the composer)",
+		file: `${C}/app-frame.tsx`,
+		find: 'data-coding-rail-open=""',
+		replace: 'data-coding-rail-gone=""',
 		tests: APP,
+		fails: "☰ leads the phone's bar",
+	},
+	{
+		rule: "the phone's title bar: the app's buttons are touch targets",
+		file: `${C}/coding.module.css`,
+		find: "\t.barItems .gear,\n\t.railOpen {",
+		replace: "\t.nothing {",
+		tests: [`${C}/test/app-frame.test.ts`],
+		fails: "touch targets in the phone's bar",
+	},
+	{
+		rule: "the phone's drawer starts its content below an app window's controls",
+		file: `${C}/coding.module.css`,
+		find: "\t\tvar(--safe-area-inset-top, 0px),\n\t\tcalc(var(--titlebar-area-y, 0px) + var(--titlebar-area-height, 0px))\n\t);\n\tinline-size: min(20rem",
+		replace: "\t\t0px\n\t);\n\tinline-size: min(20rem",
+		tests: [`${C}/test/app-frame.test.ts`],
+		fails: "π below the window's controls",
 	},
 	{
 		rule: "ERNDL-1186 the coding app fills the page's main area",
@@ -398,15 +425,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b a level's rows are kept while its held level is",
 		file: `${C}/rail-model.ts`,
-		find: "if (kept !== undefined && kept.showThings === showThings && kept.thingName === inputs.thingName) return kept.level;",
+		find: "\tif (\n\t\tkept !== undefined &&\n\t\tkept.showThings === showThings &&\n\t\tkept.thingName === inputs.thingName &&\n\t\tkept.grouping === inputs.grouping\n\t)\n\t\treturn kept.level;\n",
 		replace: "",
 		tests: MODEL,
 	},
 	{
 		rule: "4b things here and from above apart, the hidden ones apart",
 		file: `${C}/rail-model.ts`,
-		find: "above: rows.filter((row) => row.from !== null && !row.hidden).map(rowOf),",
-		replace: "above: rows.filter((row) => row.from !== null).map(rowOf),",
+		find: "const above = rows.filter((row) => row.from !== null && !row.hidden).map(rowOf);",
+		replace: "const above = rows.filter((row) => row.from !== null).map(rowOf);",
 		tests: MODEL,
 	},
 	{
@@ -422,13 +449,6 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "const menuNeeds = needs.filter((needed) => !levels.has(needed.at(-1)!));",
 		replace: "const menuNeeds = NO_NEEDS;",
 		tests: [`${C}/test/rail-view.test.ts`],
-	},
-	{
-		rule: "4b a folded session on a row's path is passed, not awaited",
-		file: `${C}/rail-model.ts`,
-		find: "if (at > rootIndex && sessionsOf(inputs.levels.get(row.path[at - 1]!)).has(workspace)) continue;",
-		replace: "",
-		tests: [`${C}/test/rail-view.test.ts`, `${C}/test/rail-model.test.ts`],
 	},
 	{
 		rule: "ERNDL-1592 a level lists its sessions, newest first, before its places",
@@ -455,15 +475,15 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b no link while a held level on the way isn't known",
 		file: `${C}/rail-model.ts`,
-		find: "\t// Held, its `info` not in yet: its Opens with may name another app.\n\tif (held.opensWith === undefined) return UNKNOWN;",
-		replace: "",
+		find: "return held.opensWith === undefined ? UNKNOWN : held.opensWith;",
+		replace: "return held.opensWith ?? null;",
 		tests: MODEL,
 	},
 	{
-		rule: "4b no link while the tree is about to hold a level on the way",
+		rule: "4b no link while the tree is about to hold the row's own level",
 		file: `${C}/rail-model.ts`,
-		find: "if (treeHolds(row.path, at, rootIndex, inputs)) return UNKNOWN;",
-		replace: "",
+		find: "if (held === undefined) return treeHolds(row.path, row.path.length - 1, rootIndex, inputs) ? UNKNOWN : null;",
+		replace: "if (held === undefined) return null;",
 		tests: MODEL,
 	},
 	{
@@ -481,23 +501,9 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${C}/test/rail-data.test.ts`],
 	},
 	{
-		rule: "ERNDL-1550 a row's link names the app a move from the coding app goes to (appOfMove over its levels)",
-		file: `${C}/rail-model.ts`,
-		find: "rows.push({ workspace, opensWith: held.opensWith });",
-		replace: "rows.push({ workspace, opensWith: null });",
-		tests: MODEL,
-	},
-	{
-		rule: "4b the walk stops at the rail's root",
-		file: `${C}/rail-model.ts`,
-		find: "for (let at = rootIndex; at <= own; at++) {",
-		replace: "for (let at = 0; at <= own; at++) {",
-		tests: MODEL,
-	},
-	{
 		rule: "a place row's own Opens with names the app its tap opens",
 		file: `${C}/rail-model.ts`,
-		find: 'return own === undefined ? inputs.choice : { kind: "app", app: own.app };',
+		find: 'return appOfLink(inputs.choice, { kind: "workspace", workspace: row.workspace }, own, inputs.apps);',
 		replace: "return inputs.choice;",
 		tests: MODEL,
 	},
@@ -511,7 +517,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a session or a thing below a place opening with another app stays in the app drawing the rail",
 		file: `${C}/rail-model.ts`,
-		find: '\tif (row.kind === "thing" || row.workspaceKind === SessionWorkspace.name) return inputs.choice;\n',
+		find: '\tif (row.kind === "thing" || row.workspaceKind === SessionWorkspace.name) return null;\n',
 		replace: "",
 		tests: MODEL,
 	},
@@ -523,10 +529,10 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: MODEL,
 	},
 	{
-		rule: "Open in <App> only where it differs from the row's tap",
+		rule: "Open in Coding only where the row's tap leaves the coding app",
 		file: `${C}/rail-model.ts`,
-		find: "const openIn = tap.app !== inputs.choice.app ? inputs.choice : pathApp.app !== tap.app ? pathApp : undefined;",
-		replace: "const openIn = pathApp;",
+		find: "const openIn = tap.app !== inputs.choice.app ? inputs.choice : undefined;",
+		replace: "const openIn = inputs.choice;",
 		tests: MODEL,
 	},
 	{

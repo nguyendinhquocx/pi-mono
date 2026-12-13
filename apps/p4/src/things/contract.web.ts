@@ -8,8 +8,9 @@
 // `PickerShell`, `ThingTitle`, `WorkspaceTitle`, `TitleRow`; the settings rows', `row-tokens.ts`), what "+ New"
 // recommends (`Recommended`, `recommended.ts`), moving a workspace's drop rule, drag helper and options
 // (`move-drop.ts`, `move-drag.ts`, `move-options.ts`), the list hooks (`lists-page.ts`), a kind's parts embedded
-// (`thing-part.ts`), the views' order (`use-view-order.ts`), which app draws and where a move goes (`pickApp`,
-// `appOfMove`, `app-order.ts`) and whether a component renders inside a hosted view (`hosted-view-scope.ts`). Tokens,
+// (`thing-part.ts`), the views' order (`use-view-order.ts`), which app draws and where a move or a link goes
+// (`pickApp`, `appOfLink`, `app-order.ts`) and whether a component renders inside a hosted view
+// (`hosted-view-scope.ts`). Tokens,
 // data and hooks only, in the base's page code (`/v1/web`); the components behind the tokens are the things plugin's
 // (`plugins/things/web.tsx`), so a live apply of that plugin changes them on every open page.
 
@@ -26,7 +27,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { type OnPiece, plugin, type Target, useHost } from "@earendil-works/p4/v1/web";
-import { type ComponentType, type ReactElement, type ReactNode, useCallback, useState } from "react";
+import { type ComponentType, type ReactElement, type ReactNode, useCallback, useMemo, useState } from "react";
 import { type MakeFields, makeThrough } from "./held-make.ts";
 import type { AnyKind, ThingKind } from "./kind.ts";
 import type { ListKind } from "./lists-page.ts";
@@ -38,7 +39,13 @@ import { Workspace } from "./workspace.ts";
 /** The things layer's names on the page: its component tokens. */
 const thingsWeb = plugin("pi.things");
 
-export { type AppPick, appOfMove, type OpensWithRow, pickApp, pickHomeApp } from "./app-order.ts";
+export {
+	type AppLinkTo,
+	type AppPick,
+	appOfLink,
+	pickApp,
+	pickHomeApp,
+} from "./app-order.ts";
 export {
 	type AppProps,
 	Apps,
@@ -50,7 +57,7 @@ export {
 export { useDialog } from "./dialog.ts";
 export { compareNames, matchesWords } from "./fold.ts";
 export type { MakeProps, MakeState } from "./hooks.ts";
-export { useHostedRoute } from "./hosted-route.ts";
+export { PageCurrent, useHostedRoute } from "./hosted-route.ts";
 export { InHostedView, useHostedView } from "./hosted-view-scope.ts";
 export {
 	type ListFrom,
@@ -88,7 +95,7 @@ export { type OnePerPlaceState, onePerPlaceStateOf } from "./one-per-place-state
 export { type OverriddenStart, type ReadOf, useOverriddenStart } from "./overridden-start.ts";
 export { type OverrideState, overrideStateOf } from "./override-state.ts";
 export { type PageHoldEntry, PageHolds, pageHold } from "./page-holds.ts";
-export { type PageContent, PageHostBinding, type PageShown, usePageView } from "./page-view.ts";
+export { type PageContent, PageHostBinding, type PageShown, useDrawnPage, usePageView } from "./page-view.ts";
 export { type PathRows, usePathRows } from "./path-rows.ts";
 export { useGroup, useMe, usePerson } from "./people-page.ts";
 export { type PiSetting, PiSettings } from "./pi-settings.ts";
@@ -172,8 +179,13 @@ export type HostedViewProps = {
  */
 export const HostedView = thingsWeb.component<HostedViewProps>("hosted-view");
 
-/** The page host: renders what `usePageView()` decided (the chrome's frame calls the hook once and renders this). */
-export const PageView = thingsWeb.component<{ readonly page: PageShown }>("page-view");
+/**
+ * The page host's rendering: draws the page it's given. A frame gives it what still draws, `useDrawnPage(usePageView())`
+ * (the chrome's frame calls them once and renders this), and whether that is the page decided for the address now
+ * (`current`, by default: `false` for one only still drawn while the next address loads, so no correction of its piece
+ * replaces the next address's entry).
+ */
+export const PageView = thingsWeb.component<{ readonly page: PageShown; readonly current?: boolean }>("page-view");
 
 /** What a sheet frame shows: its title, its content, and what a dismissal asks of its owner. */
 export type SheetFrameProps = {
@@ -460,7 +472,7 @@ export type TitleGear = {
 
 /** What a `TitleRow` takes; `level` its heading's level (the page's own, 1; in an app, 2). */
 export type TitleRowProps = {
-	/** First in the row (a phone's ☰). */
+	/** First in the row. */
 	readonly lead?: ReactNode;
 	/** Before the title (a kind's icon). */
 	readonly mark?: ReactNode;
@@ -479,7 +491,7 @@ export type TitleRowProps = {
 };
 
 /**
- * The one title row of a screen (target §18: the coding app's main-area headers, the chrome's row over a page no app
+ * The one title row of a screen (target §18: a placed session frame's header, the chrome's row over a page no app
  * draws): `lead`, the title block (`mark`, the name, "· Settings" muted after it while its Settings show, `line` beside
  * it on a desktop, under it on a phone), `actions`, the gear, `end`. The title gives way first (truncated), every
  * button keeps its size. The gear opens and closes the shown thing's Settings, pressed while they show; one whose
@@ -512,7 +524,8 @@ export function useAction(): Action {
 		},
 		[errorText],
 	);
-	return { pending: running > 0, error, run };
+	const pending = running > 0;
+	return useMemo(() => ({ pending, error, run }), [pending, error, run]);
 }
 
 /**

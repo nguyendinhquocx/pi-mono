@@ -55,12 +55,14 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 | location | where a conversation works: a machine and a full folder path on it | place |
 | view | one way to show a target (thing, workspace, person, group); a kind has 0 to n | pane, panel |
 | app | draws the whole main area (`appView`) where the address names it or a place opens with it; a listed one (the default) is offered by the switcher, the app tiles and Opens with | view |
-| app choice | an app named in the address by `?app=<app>` (a switcher entry, a tile, a row's "Open in <App>"): it draws that page only; the next move goes where moves go (a place in its own app) | override, pick |
+| app choice | an app named in the address by `?app=<app>` (a switcher entry, a tile, a row's "Open in <App>"): moves from there stay in it until one reaches a workspace opening with another app | override, pick |
+| app link | a link an app builds to a target: in the app drawing the page, but a workspace whose own Opens with names another app opens in that app; moves go the same way (`appOfLink`, `useAppLinks`, `useOpenAppLink`) | |
 | piece | a view's or app's own part of the address, after `/-/` | route state |
 | view host | the page part that resolves and draws a target's view (`useViewHost`, `HostedView`) | router |
 | component | a React component offered to others (`<plugin>Web.component`), no `View` suffix (`PaneLayout`) | widget |
 | layout | the pane grid: splits, tabs, chips on a phone | |
-| chrome | the page's frame: top bar, app switcher, account, the phone's View sheet | shell |
+| chrome | the page's frame: title bar, app switcher, account, the phone's View sheet | shell |
+| title bar | the window's one top row, the chrome's: beside an app window's controls, filled by the page's items (`TitleBarItem`, `TitleBarTitle`) | top bar, header, toolbar |
 
 ## The root on the page
 
@@ -173,7 +175,8 @@ one name from `/v1`, so a value of one where another belongs doesn't compile.
   function, `plugin(...)`'s methods and the address parser);
   everything else reads them typed through its schema. Times come from `epochNow()` (the clock), `epochPlus(at, ms)`
   (a time and a span), `epochOf(ms)` (an outside library's milliseconds, rounded) and `NO_TIME` (no time), all in
-  `/v1`.
+  `/v1`. A new UUID id is `uuidv7()` (`/v1`), one derived from a key a UUIDv5 (`thingIdFor`); a token's or a
+  protocol's id keeps its format; `randomUUID` only for a value that must be unguessable (target §2, "Typed ids").
   Tests make theirs with `ids` (`/v1/testing`, testing.md).
 - Tick names have no brand: Chord's `TickName<C>` where the kind is known.
 

@@ -2,16 +2,17 @@
 // `/v1/worker`, `/v1/web`) export the base's own names and packages, never a plugin's file; a built-in plugin's
 // production code reaches another plugin and the base only through `@earendil-works/p4/v1*` (another plugin's API is
 // its contract files, `/v1/<plugin>` and `/v1/<facet>/<plugin>`), never by a relative path out of its own folder; the
-// base's code imports no plugin and no plugin file is in its static graph (the files only `/v1/testing` reaches
-// excepted: tests never reload); `package.json` maps the four contract patterns and no plugin's folder takes a facet's
-// name; contract files are `.ts`, a facet's holding only that facet's part. The API's files beside its five entry files
-// sit in folders by the host that loads them (`shared/`, `server/`, `worker/`, `web/`, `testing/`): a host's folder is
-// reached from no other host's start nor `/v1`, and it and `shared/` import no other host's folder or entry point. An
-// import counts by a relative path and by the base's own package name (resolved through its exports), types included. A
-// plugin's test imports its own plugin's files, `/v1*` (`/v1/testing` included) and the shared helpers under `test/`; a
-// test under `test/` (the base's, and those helpers) imports no plugin's file. A test plugin (`test/plugins/<name>/`,
-// bundled as a plugin is) reaches nothing the base's entry points reach by path, through a shared helper neither: it
-// would bundle a second instance of a module every plugin shares through `/v1*`.
+// base's code imports no plugin and no plugin file is in its static graph (the files only `/v1/testing` and
+// `/v1/testing/page` reach excepted: tests never reload); `package.json` maps the four contract patterns and no
+// plugin's folder takes a facet's name; contract files are `.ts`, a facet's holding only that facet's part. The API's
+// files beside its six entry files sit in folders by the host that loads them (`shared/`, `server/`, `worker/`, `web/`,
+// `testing/`): a host's folder is reached from no other host's start nor `/v1`, and it and `shared/` import no other
+// host's folder or entry point. An import counts by a relative path and by the base's own package name (resolved
+// through its exports), types included. A plugin's test imports its own plugin's files, `/v1*` (`/v1/testing`
+// included) and the shared helpers under `test/`; a test under `test/` (the base's, and those helpers) imports no
+// plugin's file. A test plugin (`test/plugins/<name>/`, bundled as a plugin is) reaches nothing the base's entry points
+// reach by path, through a shared helper neither: it would bundle a second instance of a module every plugin shares
+// through `/v1*`.
 
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -152,13 +153,14 @@ function targets(file: string): string[] {
 	return [...relativeTargets(file), ...specifiersOf(file).flatMap((spec) => ownPackageTarget(spec) ?? [])];
 }
 
-/** Every TypeScript file `roots` reach through `targets`, the roots included. */
-function reachable(roots: readonly string[]): Set<string> {
+/** Every TypeScript file `roots` reach through `targets`, the roots included; `cut`'s files are reached, not followed. */
+function reachable(roots: readonly string[], cut: ReadonlySet<string> = new Set()): Set<string> {
 	const reached = new Set<string>();
 	const queue = [...roots];
 	for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
 		if (reached.has(file)) continue;
 		reached.add(file);
+		if (cut.has(file)) continue;
 		for (const target of targets(file)) if (/\.tsx?$/.test(target) && !reached.has(target)) queue.push(target);
 	}
 	return reached;
@@ -184,11 +186,12 @@ function reachableByPath(roots: readonly string[]): Set<string> {
 }
 
 /**
- * The base's files only `/v1/testing` reaches (its helpers, which run built-in plugins' code in a test's process): what
- * `testing.ts` imports, and the test plugins it names by their folders (`TEST_MODEL_PROVIDER`, `TEST_PLACES`).
+ * The base's files only `/v1/testing` and `/v1/testing/page` reach (their helpers, which run built-in plugins' code in a
+ * test's process): what `testing.ts` and `testing-page.ts` import, and the test plugins they name by their folders
+ * (`TEST_MODEL_PROVIDER`, `TEST_PLACES`).
  */
 const TESTING_ONLY = new Set(
-	[...reachable(["src/api/v1/testing.ts", ...sources("src/api/v1/testing")])].filter(
+	[...reachable(["src/api/v1/testing.ts", "src/api/v1/testing-page.ts", ...sources("src/api/v1/testing")])].filter(
 		(file) => file.startsWith("src/") && !BASE_GRAPH.has(file),
 	),
 );
@@ -198,10 +201,19 @@ const TESTING_ONLY = new Set(
  * entry point and its process's or page's entry. A folder no file needs yet (`server/`) is absent.
  */
 const HOSTS: Readonly<Record<string, readonly string[]>> = {
-	server: ["src/api/v1/server.ts", "src/server.ts"],
+	// The `p4` command runs the server in its own process (`p4 server`): what it loads, the server loads.
+	server: ["src/api/v1/server.ts", "src/server.ts", "src/bin.ts"],
 	worker: ["src/api/v1/worker.ts", "src/worker.ts", "src/codemode-worker.ts"],
 	web: ["src/api/v1/web.ts", "src/web/page.tsx"],
 };
+
+/**
+ * The one way into another host's folder: the `p4` command (`src/bin.ts`) reaches the worker's through the repo check
+ * of stored definitions (`p4 stored`), which evaluates a plugin's worker script with the worker's API
+ * (`STORING_MODULES`), so a name or a schema the script takes from `/v1/worker` is the one the worker gets; it costs
+ * the command about 50 ms and 2 MB, once. Only that start, that folder and that file: every other walk is whole.
+ */
+const CROSSING = { start: "src/bin.ts", host: "worker", via: "src/stored-declarations.ts" } as const;
 
 /** The files of the API's folder `name` (`src/api/v1/<name>/`), none while it is absent. */
 function apiFolder(name: string): string[] {
@@ -262,13 +274,20 @@ describe("p4's public API", () => {
 		const loose = readdirSync(join(APP, "src/api/v1"), { withFileTypes: true })
 			.filter((entry) => !entry.isDirectory())
 			.map((entry) => entry.name);
-		assert.deepEqual(loose.sort(), ["index.ts", "server.ts", "testing.ts", "web.ts", "worker.ts"]);
+		assert.deepEqual(loose.sort(), ["index.ts", "server.ts", "testing-page.ts", "testing.ts", "web.ts", "worker.ts"]);
 		const crossings = Object.keys(HOSTS).flatMap((host) => {
 			const own = new Set(apiFolder(host));
 			const others = Object.entries(HOSTS).flatMap(([name, starts]) => (name === host ? [] : starts));
 			// `/v1` (`index.ts`) is every host's: it reaches no host's folder either.
 			return ["src/api/v1/index.ts", ...others].flatMap((start) =>
-				[...reachable([start])].filter((file) => own.has(file)).map((file) => `${start} reaches ${file}`),
+				[
+					...reachable(
+						[start],
+						start === CROSSING.start && host === CROSSING.host ? new Set([CROSSING.via]) : undefined,
+					),
+				]
+					.filter((file) => own.has(file))
+					.map((file) => `${start} reaches ${file}`),
 			);
 		});
 		const imports = ["shared", ...Object.keys(HOSTS)].flatMap((folder) =>
@@ -328,6 +347,7 @@ describe("p4's public API", () => {
 		// The helpers that run built-in plugins' code: kept out of the base by what reaches them, not by a list.
 		assert.ok(TESTING_ONLY.has("src/api/v1/testing.ts"));
 		assert.ok(TESTING_ONLY.has("src/api/v1/testing/test-harness.ts"));
+		assert.ok(TESTING_ONLY.has("src/api/v1/testing/page/page-stand-ins.ts"));
 	});
 
 	it("a plugin's test (a recipe's too) imports its own files, /v1* and test/; a test under test/ imports no plugin's file", () => {

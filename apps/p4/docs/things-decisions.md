@@ -784,8 +784,8 @@ problem and recommendation.
      tool).
 159. Its approval gates are superseded by 199. DECIDED (Mario): requests go through the things plugin to the inbox
      (ERNDL-707), not the transcript; the tool answers at once, the result comes as a message (ReplyTo). Claims A/B for
-     Armin. Permissions park at beforeTool gates; code mode's idle gap is #12026 item 1 (#11981 closed by Mario, work
-     still open).
+     Armin. Permissions park at beforeTool gates; code mode's idle gap was #12026 item 1, closed since: a script waiting
+     only on parked calls parks too (target §6, "Code mode").
 160. Its approvals part is superseded by 199; its selected-vault part by 213. DECIDED (main session, 2026-11-28
      night; reversible, for Mario): for v3.2:
      the people tick on agent-only kinds is `see` (coding tools' agent flag `read` collides; supersedes the word in
@@ -2181,7 +2181,8 @@ builds it.
        by one `ResizeObserver` per list (a row leaving the DOM unobserved; a hidden list observing nothing), kept per
        conversation for the 8 shown last by the plugin's page facet (no module-level map), estimated per row kind
        before that. Following the end only until the reader's own input scrolls away (the browser's anchoring as rows
-       grow is not the reader's); the end holds its room while the agent writes; content above keeps the first
+       grow is not the reader's, and the list's own scroll ending, a pin's, doesn't end the reader's move: a wheel's
+       scroll may come after it); the end holds its room while the agent writes; content above keeps the first
        visible row in place (`overflow-anchor`, or by hand where the browser lacks it); a range change back to the one
        before keeps the last (no oscillation at an edge); earlier pages load within 3 viewports of the loaded start,
        or while following with less than a viewport above.
@@ -2774,8 +2775,8 @@ builds it.
        registered app; an app's root is the top of the run naming it that reaches the target (a view or an
        unregistered app passes, another registered app ends it), the same for `?app=` or `?pick=` where the path picks
        that app, else none.
-     - **Where a move inside an app goes** (Mario, 2026-12-08: "r1 for anchored apps ... let's just build it like
-       that"; then "yeah fix 1550": the pick lives in the address): an app you pick from the switcher stays until you
+     - **Where a move inside an app goes** (superseded by 262: one rule for moves and links) (Mario, 2026-12-08: "r1
+       for anchored apps ... let's just build it like that"; then "yeah fix 1550": the pick lives in the address): an app you pick from the switcher stays until you
        pick another; an app a place opens with hands over to the app the target's path picks through Opens with, else
        stays (`appOfMove`, built on the pick, so an unregistered app passes alike everywhere). The switcher and the
        tiles name a pick with `?pick=<app>`, and every move keeps it; any other app is named by `?app=`. Your pick is
@@ -3288,3 +3289,76 @@ builds it.
        a group's page wherever `Locate` opens it.
      - **Nothing stored changes:** `Locate`'s answer gains the placement; the contracts move (`Locate` 3, `Person` 2,
        the things store's 12).
+
+## App links and one rule for moves (ERNDL-1736, 2026-12-12)
+
+262. DECIDED (Mario, on [ERNDL-1736 App links: a target's address in the app drawing the page, adopted by the built-in
+     apps](https://linear.app/earendil/issue/ERNDL-1736)): **one rule for moves and links; a link never reads while it
+     renders.** Supersedes 231's move rule.
+     - **The rule** (`appOfLink`): a move or a link to a workspace whose own Opens with names a registered app opens in
+       that app; anything else (a workspace without one, a thing, a person, a group, a Settings face) stays in the app
+       drawing the page, which shows it as it chooses. `openTarget`, an app's links and the coding rail's rows follow
+       it; `appOfMove` (the app a target's path inherits) is gone. So an app named by the switcher's `?app=` lasts until
+       a move reaches a workspace opening with another app. Rejected: two rules (links by the place's own Opens with,
+       moves by the inherited one): inside an app drawn by `?app=` (Herd) a mention opening a session left for the
+       coding app while the app's links stayed. The cost: from the coding app a move to a place below a game lab no
+       longer lands in the lab; the lab itself does.
+     - **Only workspaces open with an app:** a thing never does; the app drawing the page shows it as it chooses, not
+       bound to the thing's registered views.
+     - **The rail's "Open in <App>" below a place opening with another app goes:** a session below a game lab is reached
+       in the lab by opening the lab. Rejected: a public "path's app" helper for it (one more name for one menu item),
+       a walk of its own in the rail (the base's rule twice). "Open in Coding" on a row whose tap leaves the coding app
+       stays.
+     - **No reads at render** (Mario: a broken page must not bombard the server): nothing below the page bounds the
+       holds it makes (references in use are never capped; the server admits every hold), so a link that read per row
+       would be a server object per row. A list's links come from the rows its caller holds (`useAppLinks`, once per
+       list, reading nothing); a target known by id alone opens at the click (`useOpenAppLink`, one `Locate`; the page
+       host's pending open joins a repeat of the same target, for `openTarget` too). Rejected: a hook per target holding
+       its `Locate` (one per rendered row), a link filled on hover (no case needs it yet).
+     - **Names** (Mario): `appOfLink`, `AppLinkTo`, `useAppLinks`, `useOpenAppLink`; "app link" in names.md.
+
+## Deleting a thing: the running calls (ERNDL-1251, 2026-12-13)
+
+263. DECIDED (the main session, Mario leaving both to it, then Mario asking for it built: [ERNDL-1251 Deleting a
+     thing: option R in the things layer](https://linear.app/earendil/issue/ERNDL-1251)): **165's running calls, built
+     (target §22 step 3).**
+     - **Counted per thing and per workspace.** Every method of a kind's object counts under its thing and under the
+       workspace it is held in, and the things store's `made` calls the same way; a removed thing's retirement, a
+       removed workspace's own `deleted` and its `workspaceGone` telling run again after the calls under their id that
+       ran beside them, until a run had none. Rejected: per thing only, leaving the per-workspace writes (a session's
+       agent thing writing its session's row, a kind's per-workspace rows written through a call on a thing held there)
+       to the "update existing rows" rule: a call inserting such a row is not covered by it. The cost: one more map
+       update per call: about 95 ns per call for both, 24 ns of it the workspace's, within the budget of 150 ns
+       (`bench/deletion.ts`, idle machine); per call about 360 bytes over the call unwrapped (the reaction to its
+       answer that ends the count, and each id's map entry added and dropped), no entry object (a count is a number per
+       id while calls run under it); per held object one wrapper per method (about 380 bytes for 6 methods,
+       `bench/things.ts`); per server reference one live read of its holder workspace's line. Rejected: keeping ids
+       whose calls ended for reuse (it saved about 160 bytes per call repeating one thing but cost about 120 more going
+       round many, measured with the bench's rotating calls), and an `async` wrapper (about 430 bytes per call). An
+       older holder's replacement of a removed method counts from its entry until it settles, however many current
+       methods it awaits.
+     - **One set per server process**, made and served (base-internal, `pi.things.calls`) by the things layer's facet,
+       base code never reloaded live: a kind plugin's reload keeps the counts, so a call draining on the old code is
+       still waited for. Rejected: counts per kind plugin generation, which lose a draining call when the things layer
+       and the kind reload together, and a separate base registry beside it (the things layer is the base now). Only a
+       test reloading `pi.things` starts fresh counts.
+     - **Each kind's contributor object reads the counts' registry, once per load of its plugin**, and that load's
+       thing objects use its reference, reading its value at each call: the contributor reloads with the kind's
+       plugin, so the reference never outlives the objects using it. Rejected: a registry read in each thing object's
+       factory (a declared dependency per attempt: about 780 bytes per held object, measured), and one count at module
+       level (outside the facet that serves it). Chord exposes no host to key a table of its own by.
+     - **A spared call is why the count follows the handler, not the abort:** a call that committed before the removal
+       is spared by the denial (Chord's "a call that committed answers"), its context not aborted, so its later writes
+       land after the clear; the count holds the run until its handler settles. A call that had not committed is
+       rejected and aborted, its writes cancelled.
+     - **Long calls are a limit, accepted:** a long call on a thing held in a workspace holds the workspace's cleanup
+       until it ends (the job waits; nothing blocks). Rule: a method never waits for its own thing's or workspace's
+       retirement.
+     - **A gone holder workspace denies the server**: a server reference held in workspace W to a thing living
+       elsewhere is denied once W's line is gone, so no call writes for W after its cleanup. Rejected: counting alone
+       (W's jobs have finished; a later call starts a new write).
+     - **`made`'s writes are a rule, not machinery**: `made` writes rows keyed by its thing and touches
+       per-workspace rows only as updates of rows still there; it is retried, also after its thing moved out of a
+       workspace that went since. Rejected: holding a workspace's cleanup for the pending makes of things that lived
+       there (their retries and restarts too): machinery for a case no kind needs. `making` likewise prepares only rows
+       keyed by its thing: a refused make clears by the thing's id, never a workspace-only row.

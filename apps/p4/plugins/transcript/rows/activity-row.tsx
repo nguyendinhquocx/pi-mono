@@ -32,7 +32,7 @@ import {
 	useSyncExternalStore,
 } from "react";
 import { CallIcon, CallWords, Extra, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords } from "../call-words.tsx";
-import { activityWords, callStatus, cardCallOf } from "../cards.ts";
+import { activityWords, callFailed, callStatus, cardCallOf } from "../cards.ts";
 import { answerOf, entryTime, thoughtWords } from "../content.ts";
 import {
 	type CallStatus,
@@ -50,7 +50,6 @@ import { useShownRun } from "../steps-shown.ts";
 import { type StreamingStep, streamingId, useStreamingSteps } from "../streaming-steps.ts";
 import { useLiveSlice, useTranscript } from "../transcript-context.ts";
 import { WrittenIn } from "../written-in.tsx";
-import styles from "./rows.module.css";
 
 /** No steps: the run's line before anything of it is committed. */
 export const NO_STEPS: readonly Step[] = [];
@@ -106,7 +105,7 @@ export function ActivityRow(props: {
 			</Ticker.Item>,
 		);
 	if (!going) {
-		const failed = statuses.filter(failedStatus).length;
+		const failed = statuses.filter(callFailed).length;
 		// Thinking is named only when it is all the run did: nearly every model thinks before it acts (the spec's).
 		const words =
 			calls.length === 0
@@ -150,7 +149,6 @@ export function ActivityRow(props: {
 	return (
 		<Ticker.Root ref={root} active={going} live={watched.current}>
 			<Ticker.Line
-				className={styles.line}
 				data-transcript-activity=""
 				render={
 					press === undefined
@@ -203,14 +201,33 @@ function stepItems(
 			<Ticker.Item
 				key={step.call.toolCall}
 				value={step.call.toolCall}
-				semantic={failedStatus(status) ? "negative" : "neutral"}
+				semantic={callFailed(status) ? "negative" : "neutral"}
 			>
-				<CallIcon card={cardOf(cards, step.call)} call={cardCallOf(step.call, status, session)} />
-				<CallWords card={cardOf(cards, step.call)} call={cardCallOf(step.call, status, session)} />
+				<CallParts card={cardOf(cards, step.call)} call={step.call} status={status} session={session} />
 			</Ticker.Item>,
 		);
 	}
 	return items;
+}
+
+/**
+ * A committed call's icon and words, both from one call object while the call and its status stay: its card's
+ * `describe` and `running` get the same object for one unchanged step.
+ */
+function CallParts(props: {
+	readonly card: ToolCard | undefined;
+	readonly call: CallRef;
+	readonly status: CallStatus;
+	readonly session: SessionId;
+}) {
+	const { card, call, status, session } = props;
+	const input = useMemo(() => cardCallOf(call, status, session), [call, status, session]);
+	return (
+		<>
+			<CallIcon card={card} call={input} />
+			<CallWords card={card} call={input} />
+		</>
+	);
 }
 
 /** A streaming step's item, valued as its committed item will be. */
@@ -231,11 +248,6 @@ function streamingItem(
 			)}
 		</Ticker.Item>
 	);
-}
-
-/** Whether a call's status is a failure: an error, or cut by a restart. */
-function failedStatus(status: CallStatus): boolean {
-	return status === "error" || status === "interrupted";
 }
 
 const NO_STATUSES: readonly CallStatus[] = [];

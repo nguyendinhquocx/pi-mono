@@ -1,17 +1,20 @@
 // The steps view (`StepsPane`, a side entry of the session area; Max's Ticker spec, "Opening the steps"): one run of
 // the agent's work, its thoughts and calls in order on a timeline (the Timeline stand-in). A call's title is its card's
-// words (in the present tense while it runs), its description what its card says about it, else the first line of a
+// words (in the present tense while it runs), at its end, never cut, how it failed (its card's word: "exit 1", else
+// Failed or Interrupted) and how long it ran; its description what its card says about it, else the first line of a
 // failure's output or of its card's input; a thought's title "Thought" ("Thinking…" while it is written), its
 // description its first line. Pressed, a step opens: a thought in full; a call its input (its card's, else its
-// arguments as JSON) and its output (its card's `Detail` in its place, else its card's output, else its text; an image
-// result as its images), each as code (`CodeSection`). It holds the conversation's feed through `useHeld` (the
-// transcript's reference, its model the transcript's) and finds the run in the committed rows, built as at detail 2 (at
-// 1 as at 1: a turn's one run), by one of its steps (`stepId`), with the streaming answer's steps while it is the run
-// going on; a note's step (detail 1) opens to its text. It opens at the step the pressed line showed, opened, else at
-// its end, and stays at its end as steps come; while it shows a run, the run's line keeps its pressed look
-// (`useShownRun`).
+// arguments as JSON) and its output (its card's `Detail` in its place, else its card's output, nothing when that is
+// none, else what it gave back without Durable's diagnostics, a failure without output by its error's words; an image
+// result as its images), each as code (`CallParts`, `call-parts.tsx`), and under them Durable's warnings and a read cut
+// short, each a quiet line. It holds the conversation's feed through `useHeld` (the transcript's reference, its model
+// the transcript's) and finds the run in the committed rows, built as at detail 2 (at 1 as at 1: a turn's one run), by
+// one of its steps (`stepId`), with the streaming answer's steps while it is the run going on; a note's step (detail 1)
+// opens to its text. It opens at the step the pressed line showed, opened, else at its end, and stays at its end as
+// steps come; while it shows a run, the run's line keeps its pressed look (`useShownRun`). Its pictures open its own
+// picture viewer.
 
-import { Text } from "@earendil-works/elanor-react";
+import { ImageViewer, type ImageViewerItem, Text } from "@earendil-works/elanor-react";
 import { type SessionId, withTicks } from "@earendil-works/p4/v1";
 import { AgentConversation } from "@earendil-works/p4/v1/sessions";
 import {
@@ -20,27 +23,28 @@ import {
 	useHeld,
 	useLive,
 	useMessages,
-	useMessageText,
 	useRegistry,
 } from "@earendil-works/p4/v1/web";
 import { usePreference } from "@earendil-works/p4/v1/web/preferences";
 import { type RefObject, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore } from "react";
-import { CallIcon, CallWords, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords } from "./call-words.tsx";
-import { callStatus, cardCallOf, resultPlacement, standaloneTools, toolCallOf } from "./cards.ts";
+import { CallParts, DescriptionWords, OUTPUT_PART, StepEnd } from "./call-parts.tsx";
+import { stepInput, stepOutput, timelineStatus } from "./call-step.ts";
+import { CallIcon, CallWords, NoteIcon, NoteWords, ThoughtIcon, ThoughtWords, useFailureWord } from "./call-words.tsx";
+import { callFailed, callStatus, cardCallOf, resultPlacement, standaloneTools, toolCallOf } from "./cards.ts";
 import { answerOf, entryTime } from "./content.ts";
-import type { CallStatus, CardCall, SidePartProps, StepCode, StepsSpot, ToolCall, ToolCard } from "./contract.web.ts";
+import type { CardCall, SidePartProps, StepsSpot, ToolCall, ToolCard, ToolDiagnostic } from "./contract.web.ts";
 import { ToolCards } from "./contract.web.ts";
 import type { ConversationModel, ConversationModels, FeedRef } from "./conversation-model.ts";
 import { DetailLevel } from "./detail.ts";
 import { WaitingLines } from "./in-place.ts";
 import { messages } from "./messages.ts";
+import { PictureUrls } from "./picture-urls.ts";
+import { PictureViewer } from "./picture-viewer.tsx";
 import { Reveals } from "./reveals.ts";
 import { RowCache } from "./row-cache.ts";
-import { Images } from "./rows/images.tsx";
 import { CallCache, type CallRef, committedRows, goingIndex, type Row, type Step, stepId } from "./rows.ts";
 import { ShownTracker } from "./shown.ts";
 import * as Timeline from "./stand-ins/timeline.tsx";
-import { CodeSection } from "./step-code.tsx";
 import { useShownRun } from "./steps-shown.ts";
 import styles from "./steps-view.module.css";
 import { type StreamingStep, streamingId, useStreamingSteps } from "./streaming-steps.ts";
@@ -88,6 +92,9 @@ function Run(props: { readonly session: SessionId; readonly spot: StepsSpot; rea
 	// The steps show whole: nothing is written in here, and no line waits for an answer.
 	const [reveals] = useState(() => new Reveals(new Set()));
 	const [waiting] = useState(() => new WaitingLines());
+	const [pictures] = useState(() => ImageViewer.createHandle<ImageViewerItem>());
+	const pictureUrls = useMemo(() => new PictureUrls(model.feed), [model.feed]);
+	useEffect(() => () => pictureUrls.close(), [pictureUrls]);
 	const shared = useMemo<TranscriptShared>(
 		() => ({
 			model,
@@ -99,8 +106,10 @@ function Run(props: { readonly session: SessionId; readonly spot: StepsSpot; rea
 			quote: undefined,
 			pickModel: undefined,
 			withdraw: undefined,
+			pictures,
+			pictureUrls,
 		}),
-		[model, session, spot.conversation, shown, reveals, waiting],
+		[model, session, spot.conversation, shown, reveals, waiting, pictures, pictureUrls],
 	);
 	const [, setShowing] = useShownRun(session);
 	useEffect(() => {
@@ -109,6 +118,7 @@ function Run(props: { readonly session: SessionId; readonly spot: StepsSpot; rea
 	}, [setShowing, spot.conversation, spot.run]);
 	return (
 		<TranscriptContext value={shared}>
+			<PictureViewer handle={pictures} urls={pictureUrls} />
 			<Steps spot={spot} />
 		</TranscriptContext>
 	);
@@ -232,14 +242,9 @@ function CallStep({ call }: { readonly call: CallRef }) {
 	// A call known only by its result has no arguments its tool's card could read: the generic words.
 	const card = call.kind === "call" ? cards?.get(call.name)?.value.card : undefined;
 	const status = callStatus(call, slot, busy);
-	return (
-		<CallItem
-			id={call.toolCall}
-			card={card}
-			call={cardCallOf(call, status, session)}
-			tool={toolCallOf(call, slot, nested, status, session)}
-		/>
-	);
+	const cardCall = useMemo(() => cardCallOf(call, status, session), [call, status, session]);
+	const tool = useMemo(() => toolCallOf(call, slot, nested, status, session), [call, slot, nested, status, session]);
+	return <CallItem id={call.toolCall} card={card} call={cardCall} tool={tool} />;
 }
 
 /** A call of the streaming answer, its arguments still streaming: running, its input from its arguments so far. */
@@ -251,15 +256,19 @@ function StreamingCallStep({ step }: { readonly step: Extract<StreamingStep, { k
 		answer?.timestamp === step.at
 			? answer.content.find((each) => each.type === "toolCall" && each.id === step.toolCall)
 			: undefined;
-	if (part?.type !== "toolCall") return null;
-	const call: CardCall = {
-		name: part.name,
-		args: { kind: "object", value: part.arguments },
-		status: "pending",
-		session,
-	};
-	const tool: ToolCall = { ...call, toolCall: step.toolCall, output: "", images: [], diagnostics: [] };
-	return <CallItem id={step.toolCall} card={cards?.get(step.name)?.value.card} call={call} tool={tool} />;
+	const calls = useMemo(() => {
+		if (part?.type !== "toolCall") return undefined;
+		const call: CardCall = {
+			name: part.name,
+			args: { kind: "object", value: part.arguments },
+			status: "pending",
+			session,
+		};
+		const tool: ToolCall = { ...call, toolCall: step.toolCall, output: "", images: [], diagnostics: [] };
+		return { call, tool };
+	}, [part, session, step.toolCall]);
+	if (calls === undefined) return null;
+	return <CallItem id={step.toolCall} card={cards?.get(step.name)?.value.card} call={calls.call} tool={calls.tool} />;
 }
 
 /** A call's step: its words and description, opening to its input and its output. */
@@ -269,10 +278,9 @@ function CallItem(props: {
 	readonly call: CardCall;
 	readonly tool: ToolCall;
 }) {
-	const { t } = useMessages(messages);
-	const text = useMessageText();
 	const { id, card, call, tool } = props;
-	const failed = call.status === "error" || call.status === "interrupted";
+	const failed = callFailed(call.status);
+	const failure = useFailureWord(call.status, call.status === "error" ? card?.failure?.(tool) : undefined);
 	const input = stepInput(card, tool);
 	const output = stepOutput(card, tool);
 	// Its card's, else why it failed, else its input's first line when that is the tool's own (arguments as JSON say
@@ -287,40 +295,56 @@ function CallItem(props: {
 	const { Detail } = card ?? {};
 	return (
 		<Timeline.Item value={id} data-step={id} data-transcript-step={call.name} status={timelineStatus(call.status)}>
-			<Timeline.Trigger icon={<CallIcon card={card} call={call} />}>
+			<Timeline.Trigger
+				icon={<CallIcon card={card} call={call} />}
+				end={
+					failure === undefined && tool.durationMs === undefined ? undefined : (
+						<StepEnd word={failure} negative durationMs={tool.durationMs} />
+					)
+				}
+			>
 				<Timeline.Title>
 					<CallWords card={card} call={call} />
 				</Timeline.Title>
 				{description === undefined || description === "" ? null : (
 					<Timeline.Description>
-						{typeof description === "string" ? description : text(description)}
+						<DescriptionWords description={description} />
 					</Timeline.Description>
 				)}
 			</Timeline.Trigger>
 			<Timeline.Panel>
-				{input === null ? null : <CodeSection label={t("input")} code={input} />}
-				{Detail !== undefined ? (
-					<Detail call={tool} />
-				) : (
-					<>
-						{tool.images.length === 0 ? null : (
-							<Timeline.Section label={t("images", tool.images.length)}>
-								<Images images={tool.images} />
-							</Timeline.Section>
-						)}
-						{/* A result that is an image is the image: its text only says so. */}
-						{tool.images.length > 0 && !failed ? null : output !== null ? (
-							<CodeSection label={failed ? t("error") : t("output")} code={output} error={failed} />
-						) : (
-							<Text className={styles.muted}>
-								{call.status === "pending" || call.status === "running" ? t("runningNow") : t("noOutput")}
-							</Text>
-						)}
-					</>
-				)}
+				<CallParts
+					place="run"
+					card={card}
+					tool={tool}
+					input={input}
+					output={output}
+					part={Detail === undefined ? OUTPUT_PART : { kind: "own", node: <Detail call={tool} /> }}
+				/>
+				<StepNotes diagnostics={tool.diagnostics} />
 			</Timeline.Panel>
 		</Timeline.Item>
 	);
+}
+
+/** Durable's hint to the model at the end of a read cut short: the reader reads on with no offset. */
+const MODEL_HINT = /\s*Use offset=\d+ to continue\.$/;
+
+/**
+ * Durable's notes a reader needs under a step: its warnings ("Output truncated…") and a read cut short ("Showing lines
+ * 1-2000 of 5000", an info note coded `truncated`, its hint to the model left out), each one quiet line; its other
+ * info notes say nothing new.
+ */
+function StepNotes({ diagnostics }: { readonly diagnostics: readonly ToolDiagnostic[] }) {
+	const notes = diagnostics.filter(
+		(each) => each.severity === "warn" || (each.severity === "info" && each.code === "truncated"),
+	);
+	return notes.map((note, index) => (
+		// biome-ignore lint/suspicious/noArrayIndexKey: a call's diagnostics never move.
+		<Text key={index} className={styles.muted} data-step-note="">
+			{note.message.replace(MODEL_HINT, "")}
+		</Text>
+	));
 }
 
 /** A committed thought's step: "Thought", its first line, opening to the whole of it. */
@@ -366,38 +390,6 @@ function StreamingThoughtStep({ step }: { readonly step: Extract<StreamingStep, 
 	const answer = useLiveSlice("answer");
 	const text = answer?.timestamp === step.at ? answerOf(answer as unknown as AssistantMessage).thinking : "";
 	return <ThoughtStep id={streamingId(step)} text={text} streaming={step.streaming} />;
-}
-
-/** A call's input: its card's, else its arguments as JSON (none without any). */
-function stepInput(card: ToolCard | undefined, tool: ToolCall): StepCode | null {
-	if (card?.input !== undefined) return card.input(tool);
-	if (tool.args.kind === "cut") return { code: tool.args.text };
-	return Object.keys(tool.args.value).length === 0
-		? null
-		: { code: JSON.stringify(tool.args.value, null, 2), language: "json" };
-}
-
-/** A call's output: its card's, else its text output (none while it has none). */
-function stepOutput(card: ToolCard | undefined, tool: ToolCall): StepCode | null {
-	if (card?.output !== undefined) return card.output(tool);
-	const text = tool.output.trimEnd();
-	return text === "" ? null : { code: text };
-}
-
-/** A call's status as the timeline shows it: under way, failed, or done (a cancelled call too: a stop isn't a failure). */
-function timelineStatus(status: CallStatus): Timeline.TimelineStatus {
-	switch (status) {
-		case "pending":
-		case "running":
-		case "parked":
-			return "running";
-		case "error":
-		case "interrupted":
-			return "failed";
-		case "done":
-		case "cancelled":
-			return "done";
-	}
 }
 
 /** A text's first non-empty line, trimmed, without Markdown's emphasis and code markers. */

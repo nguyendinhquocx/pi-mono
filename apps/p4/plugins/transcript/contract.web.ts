@@ -351,7 +351,10 @@ export type ToolCall = CardCall & {
 	readonly toolCall: string;
 	/** Its slot sleeps: a hook's `sleep`, a durable wait. */
 	readonly parked?: true;
-	/** Running output, then the result's text. */
+	/**
+	 * Running output, then the result's text: the tool's own, without the diagnostics Durable appends for the model
+	 * (they are `diagnostics`).
+	 */
 	readonly output: string;
 	/** Live `details()`, then the result's. */
 	readonly details?: JsonValue;
@@ -404,12 +407,17 @@ export type ToolCard = {
 	Result?: ComponentType<{ call: ToolCall; inline: boolean }>;
 	/**
 	 * What the call was given, as code, in its step in the steps view (a command, a script, a file's new content);
-	 * `null`: nothing worth showing (a read, whose path is its description). Left out: its arguments as JSON.
+	 * `null`: nothing worth showing (a read, whose path is its description). Left out: its arguments as JSON. Not
+	 * asked for arguments kept only cut (a settled script's long call): their cut text shows instead.
 	 */
 	input?(call: ToolCall): StepCode | null;
 	/** What the call gave back, as code, in its step; `null`: nothing. Left out: its text output. */
 	output?(call: ToolCall): StepCode | null;
-	/** What its step shows below its input in place of its output (a script's calls). */
+	/**
+	 * What its step shows below its input in place of its output (a script's calls). Also drawn for a script's call of
+	 * the tool whose arguments are whole and whose card has no `CallDetail`, given as a call of the run: no diagnostics
+	 * or images, `details` only while it runs, its error as its output once it failed.
+	 */
 	Detail?: ComponentType<{ call: ToolCall }>;
 	/** When a script calls it. */
 	CallInput?: ComponentType<{ call: NestedCall }>;

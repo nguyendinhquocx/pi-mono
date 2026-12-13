@@ -198,6 +198,9 @@ being written stays plain to avoid running the highlighter on each delta. A clos
 block settles; if the answer ends without a closing fence, the last line can remain plain. An answer of only thinking
 has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. Where the conversation changed, a `marker` row
 (Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
+A picture in a message or a call's result opens the transcript's picture viewer (Elanor's `ImageViewer`,
+`picture-viewer.tsx`; one per transcript and per steps view, outside the rows) as a sheet, so Back closes it; it steps
+through that message's or result's pictures, also those its grid counts instead of showing.
 
 **How much of a turn shows is the reader's** (p3's `detail`, carried over as a personal preference, owner decision):
 `DetailLevel` (`transcript/detail.ts`, `pi.transcript.detail`, 1 to 4, default 2), declared by the transcript's server
@@ -310,10 +313,10 @@ the coding app's session frame shows it; the session's own view shows none of it
 ```ts
 // the main conversation: A's `main` (a page: `useMainConversation(session)`)
 const feed = withTicks(await ctx.get(AgentConversation, { session, conversation: agent.main.value }), "send");
-await feed!.submit({ parts: [text], whenBusy: "steer", requestId: crypto.randomUUID() }, ctx); // ctx: the person's
+await feed!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ctx); // ctx: the person's
 ```
 
-A request id is its sender's own: a retry with the same id sends once. The server and the session's own worker may
+A request id is its sender's own, a new `uuidv7()` (`/v1`) per input: a retry with the same id sends once. The server and the session's own worker may
 hold worker objects (the route and `admitBySessionAccess` admit them; the start pass holds `SessionStart`), but an input has an
 author, so `submit` refuses them; agents' inputs go through `SessionHarness.submit` with an author of their own.
 

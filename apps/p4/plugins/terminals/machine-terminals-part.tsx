@@ -1,11 +1,11 @@
 // A machine's terminals in its Settings (the part every machine kind's Settings part ends with, `MachineSettingsParts`):
 // this Pi's kept terminals on the machine as `MachineTerminals { workspace, machine }` lists them, in two groups. In
-// sessions: each with its session (a link to it while it is a workspace). Not in a session: terminals that outlived
+// sessions: each with its session (opening it while it is a workspace the reader sees). Not in a session: terminals that outlived
 // their session (archived or removed while the machine was away, or their row lost), found here so none runs unseen.
 // Each row: its number and name, then where it opened and since when, or how it ended; Kill unless read only, asking
 // first. Nothing for a person the object doesn't admit (no Use on the machine), or while it loads.
 
-import { Button, Link } from "@earendil-works/elanor-react";
+import { Button } from "@earendil-works/elanor-react";
 import { formatTime, type WorkspaceId } from "@earendil-works/p4/v1";
 import type { MachineId } from "@earendil-works/p4/v1/environments";
 import {
@@ -13,13 +13,11 @@ import {
 	RowHeading,
 	RowList,
 	RowNote,
-	targetPath,
 	useHeldOutcome,
-	useLinkHref,
 	useLive,
 	useMessages,
 	useNarrowViewport,
-	usePathRows,
+	useOpenAppLink,
 	useWatch,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
@@ -142,19 +140,25 @@ function KeptRow({
 	);
 }
 
-/** A kept terminal's session: a link to it while it is a workspace, else its name (or that it can't be seen). */
+/**
+ * A kept terminal's session: while it is a workspace the reader sees, a button opening it in the app drawing the page
+ * (`useOpenAppLink`: its path looked up at the click, so the list reads nothing while it renders; no link, as the
+ * session is known by id alone), else its name: that it can't be seen (no open to offer: it would be refused), or that
+ * it is archived.
+ */
 function SessionName({ owner }: { readonly owner: Extract<KeptOwnerRow, { readonly kind: "session" }> }) {
 	const { t } = useMessages(messages);
-	const href = useLinkHref();
-	const target = { kind: "workspace", workspace: owner.session } as const;
-	const path = usePathRows(owner.live ? target : undefined);
-	const name = owner.name === "" ? t("keptHiddenSession") : owner.name;
-	if (!owner.live) return <>{t("keptArchived", name)}</>;
-	if (path.kind !== "ready") return <>{name}</>;
-	const workspaces = path.rows.map((row) => row.workspace);
+	const open = useOpenAppLink();
+	if (owner.name === "") return <>{owner.live ? t("keptHiddenSession") : t("keptArchived", t("keptHiddenSession"))}</>;
+	if (!owner.live) return <>{t("keptArchived", owner.name)}</>;
 	return (
-		<Link data-terminals-kept-session={owner.session} href={href(targetPath(workspaces, target))} variant="inherit">
-			{name}
-		</Link>
+		<Button
+			data-terminals-kept-session={owner.session}
+			density="compact"
+			hierarchy="tertiary"
+			onClick={() => open({ kind: "workspace", workspace: owner.session })}
+		>
+			{owner.name}
+		</Button>
 	);
 }

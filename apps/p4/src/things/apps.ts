@@ -17,13 +17,13 @@ import type {
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
 import type { AppChoice, RouteShape, Target, ViewRoute } from "@earendil-works/p4/v1/web";
-import type { ComponentType } from "react";
+import { type ComponentType, createContext, createElement } from "react";
 import { collect, collectedByKey } from "./collect.ts";
 import { thingsPlugin } from "./plugin.ts";
 
 /**
- * What an app gets: how the address names it (`choice`: `?app=`; an app's own links to other places name the app
- * `appOfMove` answers from it), its root on the path (the
+ * What an app gets: how the address names it (`choice`: `?app=`; its moves and links to other places name the app
+ * `appOfLink` answers from it), its root on the path (the
  * highest workspace of the run of path rows naming it in Opens with that reaches down to the address's workspace;
  * `null` with none, as at home or where only the address names it), the path rows from Pi down to the address's
  * workspace, the focus (`null` at home and at the app's start: the path ending at its root with no thing, person or
@@ -58,9 +58,9 @@ export type AppView<R = undefined> = {
 	readonly settings?: R;
 	readonly listed?: boolean;
 	/**
-	 * How the page's frame (the top bar with the app switcher and the account, on a phone its bar) goes with the app:
-	 * `"own"`, the app draws the page's top bar and the account itself at both widths, and the frame draws none over it
-	 * (while the app's view has failed, the frame draws its own in its place); `"app"`, the app decides whether the
+	 * How the page's frame (the title bar with the app switcher and the account) goes with the app: `"own"`, the app
+	 * places the switcher, the statuses and the account itself at both widths, and the chrome adds none of its own
+	 * (while the app's view has failed, the chrome puts its own back); `"app"`, the app decides whether the
 	 * frame shows, with `useChrome(visible)` (`/v1/web/chrome`) while it renders, and until its first call the frame
 	 * stays hidden (a reader the app keeps in never sees it flash). Without it the frame shows above the app as always.
 	 */
@@ -101,13 +101,26 @@ export function appView<R = undefined>(self: FacetSelf, app: AppView<R>): void {
 			title: app.title,
 			Icon: app.Icon,
 			// The host parses the piece with this entry's own shape, so the app only ever gets values of `R`.
-			View: app.View as unknown as ComponentType<AppProps<unknown>>,
+			View: drawnBy(app.View as unknown as ComponentType<AppProps<unknown>>),
 			route: app.route as RouteShape<unknown> | undefined,
 			settings: app.settings === undefined ? undefined : app.route?.format(app.settings),
 			listed: app.listed ?? true,
 			frame: app.frame,
 		},
 	]);
+}
+
+/**
+ * The app drawing the subtree, its id given to it in the same render it draws (`useDrawingApp` reads it first): the page
+ * host's binding comes a commit later. An id, so a move inside the app keeps the value. `undefined` outside an app.
+ */
+export const DrawingApp = createContext<ViewId | undefined>(undefined);
+
+/** `View`, its subtree told the app drawing it (`DrawingApp`); made once per registration, so it never remounts. */
+function drawnBy(View: ComponentType<AppProps<unknown>>): ComponentType<AppProps<unknown>> {
+	return function Drawn(props: AppProps<unknown>) {
+		return createElement(DrawingApp.Provider, { value: props.choice.app }, createElement(View, props));
+	};
 }
 
 /** Serves `Apps` on the page (the things layer's web facet). */
