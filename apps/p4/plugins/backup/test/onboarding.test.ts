@@ -2,7 +2,8 @@
 // - plugin tier, a folder on this device: a Pi is new until it has a session (anywhere, archived too), a workspace
 //   of another kind leaving it new; the backups in a folder are listed by device; a restore on a Pi that is not new is refused, nothing staged; one of a device the folder holds none of is refused, nothing staged, and a
 //   restore after it goes through; a restore writes the restored Pi into the staging folder, marked complete, the
-//   running Pi's own data untouched, then asks for the restart; a second restore is refused once one is staged;
+//   running Pi's own data untouched, then asks for the restart; a second restore is refused once one is staged; a
+//   server no supervisor runs is refused before anything is staged (its restart would only stop it);
 // - end to end on p4's real server: a Pi backs up a session to a folder; a fresh Pi restores it through its backup
 //   thing, and once restarted (the base's `takeStaged`) it is that Pi, the session there.
 
@@ -11,7 +12,7 @@ import { existsSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm } from "node:fs/promises";
 import { hostname, tmpdir } from "node:os";
 import { join } from "node:path";
-import { describe, it } from "node:test";
+import { afterEach, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context, type P4Principal, sessionOf, withTicks } from "@earendil-works/p4/v1";
 import { ThisDevice } from "@earendil-works/p4/v1/environments";
@@ -77,9 +78,32 @@ async function backedUp(world: BackupWorld, device: string): Promise<void> {
 	}
 }
 
-/** Restores device `device`'s backup from the world's folder, as the owner. */
-const restore = (world: BackupWorld, device: string) =>
-	asOwner(world, (backup, ctx) => backup.restore({ target: folderChoice(world), device }, ctx));
+/** Restores device `device`'s backup from the world's folder, as the owner, on a server a supervisor runs. */
+async function restore(world: BackupWorld, device: string): Promise<null> {
+	await supervise(world.t.host);
+	return asOwner(world, (backup, ctx) => backup.restore({ target: folderChoice(world), device }, ctx));
+}
+
+/**
+ * Has `host`'s server runtime say a supervisor runs it (`p4 start`): the plugin tier's and the test server's say none.
+ * Undone after each case.
+ */
+async function supervise(host: TestServer["host"]): Promise<void> {
+	// The runtime is a plain object the test servers made; `supervised` is read-only to plugins, not to its maker.
+	const runtime = (await host.registry(ServerRuntime, context)).value as { supervised: boolean };
+	if (runtime.supervised) return;
+	runtime.supervised = true;
+	undo.push(() => {
+		runtime.supervised = false;
+	});
+}
+
+/** What `supervise` undoes after each case. */
+const undo: (() => void)[] = [];
+
+afterEach(() => {
+	for (const each of undo.splice(0)) each();
+});
 
 /** Whether anything is staged in the world's data directory. */
 const staged = (world: BackupWorld) => existsSync(stagedDir(world.dataDir));
@@ -118,17 +142,23 @@ describe("whether a Pi is new", () => {
 const isNew = (world: BackupWorld) => asOwner(world, (backup, ctx) => backup.isNew({}, ctx));
 
 describe("the backups in a folder", () => {
-	it("are listed by device, with no name where their store gave none", async () => {
+	it("are listed by device, with no name where their store gave none, each with when it last backed up", async () => {
 		await withBackup(async (world) => {
 			await backedUp(world, "a");
 			await backedUp(world, "b");
 			const found = await asOwner(world, (backup, ctx) => backup.backupsIn(folderChoice(world), ctx));
 			assert.deepEqual(
-				[...found].sort((x, y) => x.device.localeCompare(y.device)),
+				[...found]
+					.sort((x, y) => x.device.localeCompare(y.device))
+					.map(({ device, name, sessions }) => ({ device, name, sessions })),
 				[
-					{ device: "a", name: null },
-					{ device: "b", name: null },
+					{ device: "a", name: null, sessions: 0 },
+					{ device: "b", name: null, sessions: 0 },
 				],
+			);
+			assert.ok(
+				found.every(({ backedUpAt }) => typeof backedUpAt === "number"),
+				"the time of each one's slot",
 			);
 		});
 	});
@@ -170,6 +200,19 @@ describe("a restore", () => {
 				() => restart.mock.callCount(),
 				(calls) => calls === 1,
 			);
+		});
+	});
+
+	it("is refused on a server no supervisor runs, nothing staged: its restart would only stop it", async () => {
+		await withBackup(async (world) => {
+			// Page audit round 2: a foreground `p4 server` staged the restore and stopped, the page waiting for it forever.
+			await backedUp(world, "a");
+			await refused(
+				asOwner(world, (backup, ctx) => backup.restore({ target: folderChoice(world), device: "a" }, ctx)),
+				"invalid",
+				"notSupervised",
+			);
+			assert.equal(staged(world), false, "nothing staged");
 		});
 	});
 
@@ -239,17 +282,26 @@ describe("a new Pi restored and restarted", () => {
 				async () => JSON.parse(await readFile(bookmark, "utf8").catch(() => "{}")).syncedHead,
 				(head) => head === store.lastSeq,
 			);
+			// The session's own slot at the target too, which its worker uploads.
+			await eventually(
+				() => readdir(join(folder, session, "slots")).catch(() => [] as string[]),
+				(slots) => slots.length > 0,
+			);
 			await old.close(context);
 
 			fresh = await testServer({ plugins: [PROBE] }, context);
 			const target = await folderOn(fresh, folder);
 			await heldByOwner(fresh, async (backup) => {
 				assert.equal(await backup.isNew({}, context), true, "a fresh Pi is new");
+				const found = await backup.backupsIn(target, context);
 				assert.deepEqual(
-					await backup.backupsIn(target, context),
+					found.map(({ device, name }) => ({ device, name })),
 					[{ device, name: hostname().replace(/\.local$/, "") }],
 					"the folder holds the old Pi's backup, named by the machine it ran on",
 				);
+				assert.equal(typeof found[0]?.backedUpAt, "number", "with when it last backed up");
+				assert.equal(found[0]?.sessions, 1, "and its session");
+				await supervise(fresh!.host);
 				await backup.restore({ target, device }, context);
 			});
 			fresh = await fresh.restart(context);

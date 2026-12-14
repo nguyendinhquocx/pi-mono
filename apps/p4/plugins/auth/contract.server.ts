@@ -4,6 +4,8 @@
 import {
 	type AuthEvent,
 	type AuthPrompt,
+	type AuthRedirect,
+	type AuthRedirectRequest,
 	type Ctx,
 	invalid,
 	type JsonValue,
@@ -42,21 +44,36 @@ export type OAuthReturnHandler = {
 	}): "invalid" | "denied" | "received";
 };
 
-/** Auth's pending browser returns, shared by the server's consumers and their callback adapters. */
+/**
+ * The route the browser comes back to from a provider's sign-in page (`GET`, public): Auth's one callback, which
+ * delivers every return an `OAuthReturnReceiver` expects; a flow returning the browser to Pi names it on the attempt's
+ * `browserOrigin`.
+ */
+export const OAUTH_CALLBACK_PATH = authPlugin.route("callback");
+
+/** Auth's pending browser returns: its callback delivers them, flows expect them (and deliver a pasted one). */
 export const OAuthReturnReceiver = authPlugin.registry<OAuthReturnHandler, OAuthReturnHandler | undefined>(
 	"oauth-returns",
 	{ version: 1 },
 );
 
-/** What a flow asks and tells the person while it runs (pi-ai's login interaction). */
+/**
+ * What a flow asks and tells the person while it runs (pi-ai's login interaction). An attempt that knows the page's
+ * origin (`browserOrigin`) also catches the browser's redirect (`catchRedirect`) on Pi's own callback route, where the
+ * provider accepts that address: pi-ai's browser flows take it as they are.
+ */
 export type CredentialInteraction = {
 	readonly signal: AbortSignal;
 	prompt(prompt: AuthPrompt): Promise<string>;
 	notify(event: AuthEvent): void;
+	catchRedirect?(request: AuthRedirectRequest): Promise<AuthRedirect | undefined>;
 };
 
-/** One way a flow signs in: its id (`"oauth"`, `"api_key"`) and its label. */
-export type CredentialMethod = { readonly method: string; readonly label: MessageData };
+/**
+ * One way a flow signs in: its id (`"oauth"`, `"api_key"`), its label, and whether it starts by sending the browser
+ * to the provider's page (`browser`: the sign-in form opens a tab as the person presses Sign in).
+ */
+export type CredentialMethod = { readonly method: string; readonly label: MessageData; readonly browser?: true };
 
 /**
  * A sign-in flow: its name (a kind's flow is named as the kind, `flowOf`), how it signs in, and running it by `method`
@@ -78,7 +95,11 @@ export type CredentialFlow = {
 		options: {
 			readonly method: string;
 			readonly thing: ThingId | null;
-			/** The browser's admitted HTTPS origin, trusted by the server code that starts the attempt. */
+			/**
+			 * The origin Chord admitted the starting page's link from (its call's `ctx.admittedOrigin`:
+			 * `http://127.0.0.1:<port>` on this machine, else `https:`), passed by the server code that starts the
+			 * attempt; none for a start no page made.
+			 */
 			readonly browserOrigin?: string;
 		},
 		ctx: Ctx<P4Principal>,
@@ -113,15 +134,16 @@ export const Adopted = obj({
  */
 export const CredentialSignIns = authPlugin.local("credential-sign-ins", {
 	// 2: a sign-in for a thing (`start`'s `thing`, an attempt's); 3: a held sign-in's `source`.
-	// 4: an optional admitted browser origin on the server-only start.
-	version: 4,
+	// 4: an optional admitted browser origin on the server-only start. 5: a choice's `default` (its attempt's prompt).
+	version: 5,
 	params: { person: PersonId },
 	members: {
 		/** The person's current sign-in: running, finished (its credential waiting), or ended; `null`: none. */
 		attempt: union([Attempt, nul()]),
 		/**
 		 * Starts a sign-in of `flow` by `method` (for `thing`, when the flow signs in for one: its kind's server code,
-		 * after its tick), ending the unfinished one; answers its id.
+		 * after its tick), ending the unfinished one; answers its id. `browserOrigin`: the starting page's admitted
+		 * origin.
 		 */
 		start: method(obj({ flow: FlowName, method: str(), thing: opt(ThingId), browserOrigin: opt(str()) }), AttemptId),
 		/** Answers the running sign-in's question `prompt`. */

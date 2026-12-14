@@ -14,8 +14,6 @@ plugins/<plugin>/     a folder of a repository (the built-ins: apps/p4/plugins/,
   own.ts              names only the plugin's own facets share, no other plugin's (also own.server.ts, ...)
   messages.ts         <plugin>Plugin.messages(…): every text a person reads
   store.ts            the store object: tables, named queries, writes
-  stored.json         every stored definition version and its fingerprint, written by `p4 stored --write` ([data.md](data.md));
-                      in a layout B repository at its top, beside package.json
   server.ts           server facet: thingServer, the store, routes
   worker.ts           worker facet: thingTools (an acting kind's tools) or thingHarness (a shaping part) (harness.md)
   web.tsx             page facet: thingPage, views (page.md)
@@ -32,7 +30,7 @@ plugins/<plugin>/     a folder of a repository (the built-ins: apps/p4/plugins/,
 - **Names** ([target-api.md](target-api.md) §2 "Names"): `plugin.ts`'s `notesPlugin = plugin("pi.notes")` makes every
   name the plugin declares: `notesPlugin.thing("notes", …)` is `pi.notes.notes`, `notesPlugin.table("rows", …)`,
   `notesPlugin.messages(catalog)`, `notesPlugin.view("notes")`; and `notesPlugin.id(short)` every other name in a space
-  plugins share (a `contribute` object, a page-state key, a telemetry counter, an error code). The plugin name is plain,
+  plugins share (a `contribute` object, a page slot (its web maker's `pageSlot`), a telemetry counter, an error code). The plugin name is plain,
   dot-separated kebab-case parts (`[a-z0-9]+(-[a-z0-9]+)*`), yours to make unique (`acme.polls`); a built-in's is
   `pi.<folder>`. A short name is kebab case too (no `_`, no `--`: names.md "Kebab case" says why). `/v1` exports no raw
   definer, and no registration checks whose name you declare: a clash shows as Chord's "served twice" or a registry's
@@ -172,10 +170,10 @@ export const NotesKind = notesPlugin.thing("notes", {
 | `ticks` | verbs; `label` a message; `for` `"people"`, `"agents"` or `"all"` (default); `gives` members and ticks. No `gives`: a flag tick, read as `granted.has("work")` (a machine's agents' Work, `ThisDevice`'s `work` in `environments/contract.ts`); its grant is a last state too (§7, "References go away"): an action a flag tick gates runs only while the reference is `live` and grants the tick (`machinePart` in `environments/worker.ts`) |
 | `atLeast` (per tick) | the lowest rung that has it: reading Viewer, using and changing content Participant, configuring Editor, none (Admin's) for what only an Admin should do; a plugin role in a list (`[admin, Moderator]`); `{ people: editor, agents: admin }` for a tick that changes what agents may do (their tools, Defaults, instructions), so a session's own agents (Editor of it) don't and a setup agent (Admin) does |
 | `make` | who may make one: `{ atLeast, for? }` (`atLeast` a rung or `{ people, agents }`; `for: "people"` for credentials, money, code); none: only its plugin's server code |
-| `override` | only when not `false`; `override: true`: one per place, the nearest shown applies; hiding one from above at a place hides every one of the kind from above there and below (none applies, no fallback), as a quiet place does with everything; showing one there brings it back |
+| `override` | where things of the kind are, and which apply (the default, left out, is additive). **Additive** (notes, instructions, logins): any number per place, every one from Pi down applies (a session's agents get every instructions thing on the path, each place's by name, the nearest place last); a place below hides one it doesn't want with Disable here (`hideThing`, Hide's tick: that one is gone there and below, the rest stay; a session keeps only some of its project's rules), a quiet place hides them all. **`override: true`** (coding tools, AGENTS.md files, skills, templates, session defaults: one setting a place may change): one per place (a second make or a move into a place with one is refused, "This place already has one: edit it", and "+ New" offers none there), and the nearest one shown applies; "different here" is Override here (a nearer one, its form starting from the one in effect); Disable here on one from above hides every one of the kind from above there and below (no fallback to one further up: the kind's "nothing", worded by `thingPage`'s `hiddenLine`), showing one again brings it back |
+| `appliesOnlyBelow` | `true` only when its things shape nothing but workspaces made below their place (session defaults: read when a session is made below): none lives where no workspaces are held (a leaf, a session), so `makes` offers none there (no "+ New" row, no Override here), and a make there, a workspace made with one there and a move there are refused (`appliesOnlyBelow`, "This only applies to workspaces made below it, and this place holds none."); one from above still shows there, read only, and can be disabled |
 | `input` | what a make hands over, checked on the server; never a secret |
 | `seed` | `{ name, input }`: the plugin seeds one in Pi, fixed there (the only one without `make`); server code finds it with `OneThing { kind }` |
-| `views` | the view ids its `thingPage` registers, exactly, in order, each a token from the plugin's `contract.ts` (`views: [NotesView]`), until [ERNDL-1404 p4: kinds declare no view ids](https://linear.app/earendil/issue/ERNDL-1404) |
 
 - **One tick lets a party in;** a member no tick gives is there for everyone let in. Put every member under a tick or
   say in a comment why it is plain.
@@ -334,7 +332,7 @@ set per place. To put a kind first in "+ New" at a place, contribute it to `Reco
 self.contribute(Recommended, [{ place: Project, app: CodingApp, kinds: [NotesKind] }]);   // web.tsx; no app: every app
 ```
 
-A kind whose input needs a form registers it (`thingPage`'s or `workspacePage`'s `Make`): it gets `MakeProps` (whether
+A kind whose input needs a form registers it (`thingPage`'s or `workspacePage`'s `make: { component }`): it gets `MakeProps` (whether
 a make is out, the thing it overrides for Override here) and draws only its rows, as its Settings part does; the add
 sheet draws the name (the title, renamed in place) and the one Make. At each change the form tells the sheet how it
 stands through `onState`: ready with its input, missing something (the line shown over Make), or waiting on what it
@@ -359,7 +357,7 @@ keeps the first value read (also once the place goes quiet under the open sheet)
 where the thing can't be read from the start, so the form is never blank:
 
 ```ts
-const { start, source } = useOverriddenStart(CodingToolsKind, workspace, overrides, useOff, ALL_ON); // switches.tsx
+const { start, source } = useOverriddenStart(CodingToolsKind, props.workspace, thing, useOff, ALL_ON); // switches.tsx
 const useOff = (read: ReadOf<typeof CodingToolsKind> | undefined) => useWatch(read?.disabled);
 ```
 
@@ -370,8 +368,7 @@ input, by }, ctx)`, the page `useMakeIn()`, the agents `makeAsAgents` and `makeW
 **Workspace kinds** are data plus hooks, unversioned ([things.md](things.md)):
 
 ```ts
-export const Project = codingPlugin.workspace("project", { leaf: false, make: { atLeast: editor }, input: ProjectInput,
-	views: [ProjectView] });
+export const Project = codingPlugin.workspace("project", { leaf: false, make: { atLeast: editor }, input: ProjectInput });
 workspaceServer(host, Project, {
 	making: async ({ input }) => ({ private: input.private ?? false,
 		things: [{ kind: SessionDefaultsKind, name: "Defaults", input: { defaults: /* from the input */ }, fixed: true }] }),
@@ -407,7 +404,8 @@ function noNote(notebook: NotebookId, note: NoteId) {
 ```
 
 `invalid("args", …)` for a bad argument or a refusing state; `forbidden(…)` for a caller who may not use another thing;
-`reportError("<plugin>: …", error, ctx)` for a failure nobody awaits. Texts start with `<plugin>: `. Secrets never
+`reportError("<plugin>: …", error, ctx)` for a failure nobody awaits; `reportWarning("<plugin>: …", ctx)` for code
+that works but costs or misleads (the page's tests fail on one). Texts start with `<plugin>: `. Secrets never
 reach an error, log or state. Tests assert the code and the key.
 
 **Routes** carry bytes a browser reads or sends directly (downloads, uploads, streams); everything else is a member.
@@ -421,21 +419,8 @@ it opened, once.
 
 ## 6. Versions and migrations
 
-Every change to stored data (a table, a `json` column, a document, a persisted job, a kind's ticks or input) bumps its
-version, with a migration and a test that opens the old store; nothing is edited in place. How: [data.md](data.md).
-`p4 stored` checks it against the plugin's `stored.json` (in `npm run check` for p4's own; data.md, "The repo check").
-It reads the definitions by running each facet's top-level code with its host's modules, so:
-
-- **A facet's top level only defines.** A module's top-level code makes names, schemas, contracts and stored
-  definitions; it starts nothing, reads no file and calls nothing that acts. A script that throws there fails the check.
-- **Stored definitions are made at a module's top level**, never inside a function: one made in a facet's function or
-  a factory is not seen.
-- **A contract file never re-exports from a module that declares stored definitions at its top level.** A contract is
-  copied into every importer's bundle with every module it reaches, so the definition is copied too: another plugin
-  then declares it as well, and once you bump it an importer's old copy declares the older version. What other plugins
-  reach lives in a module without stored definitions (sessions' `nearestDefaults` in `defaults-store.ts`, its table in
-  `defaults.ts`). `p4 stored` fails on a definition two plugins of the repository declare, naming both; a copy into a
-  plugin of another repository (through an npm dependency) it can't see.
+Every change to stored data (a table, a `json` column, a document, a kind's ticks or input) bumps its version, with a
+migration and a test that opens the old store; nothing is edited in place. How: [data.md](data.md).
 
 ## 7. The shared rules
 
@@ -486,8 +471,8 @@ host closed. Nothing prevents it, so:
 - **events stop**, with no end marker;
 - **`ref.state` says why** (`failed { denied }`, `ended`); a link down is `loading`: reads work, calls wait.
 
-Your code decides when to let go of the reference: a page through `useLive` (`undefined` once it isn't live;
-`useRefState` says why), the harness by rerunning its parts without the thing, server code where it holds one. A
+Your code decides when to let go of the reference: a page through its hold (`unavailable` or `failed` once it isn't
+live, `held` gone with it), the harness by rerunning its parts without the thing, server code where it holds one. A
 grant is a last state too: a flag tick (§2) gates work that is no call on the reference, which nothing rejects, so an
 action a flag tick gates waits out `loading` and runs only while the reference is `live` and grants the tick.
 

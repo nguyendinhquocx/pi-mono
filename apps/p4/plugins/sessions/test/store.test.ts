@@ -52,7 +52,7 @@ import {
 	RunState as RunStateSchema,
 	SessionDefaultsKind,
 } from "../contract.ts";
-import { DefaultsStore } from "../defaults-store.ts";
+import { DefaultsStore } from "../defaults.ts";
 import type { Report } from "../own.ts";
 import { sessionsPlugin } from "../plugin.ts";
 import sessionsFacet from "../server.ts";
@@ -222,6 +222,17 @@ describe("a person's recent folders", () => {
 		for (const name of ["c", "d", "e"]) await insert(at(name), ANN);
 		await late.remember();
 		assert.deepEqual(await recent(), ["/e", "/d", "/c", "/b", "/a"], "an older make arriving late evicts nothing");
+	});
+
+	// Page audit round 2 (sessions-subagents-1 M1): a use in the oldest's millisecond that the read order ranks above it
+	// (the later folder name first) was dropped.
+	it("keep a use in the oldest's millisecond that their order ranks above it, in the oldest's place", async () => {
+		const first = await insert(at("a"), ANN);
+		for (const name of ["b", "c", "d", "e"]) await insert(at(name), ANN);
+		await s.store.remember({ agentThing: first.agentThing, person: ANN, location: at("z") }, context);
+		assert.deepEqual(await recent(), ["/e", "/d", "/c", "/b", "/z"]);
+		await s.store.remember({ agentThing: first.agentThing, person: ANN, location: at("0") }, context);
+		assert.deepEqual(await recent(), ["/e", "/d", "/c", "/b", "/z"], "ranked below the oldest: not kept");
 	});
 
 	// Astra, round 2: the make's `made` read the session's location then, so a move meanwhile replaced the folder made in.

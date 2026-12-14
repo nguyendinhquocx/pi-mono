@@ -12,12 +12,13 @@ import { portsPlugin } from "./plugin.ts";
 import { PORT_CARDS } from "./tool-cards.tsx";
 
 export default defineFacet((_host, self) => {
-	pluginTitle(self, { plugin: portsPlugin.name, title: messages.message("plugin"), Icon: LanIcon });
+	pluginTitle(self, { plugin: portsPlugin.name, title: messages.message("plugin"), icon: LanIcon });
 	thingPage(self, PortsKind, {
 		title: messages.message("kindTitle"),
-		Icon: LanIcon,
+		icon: LanIcon,
 		views: [],
-		Settings: ForwardsSettings,
+		configuration: true,
+		settings: { component: ForwardsSettings },
 		hiddenLine: messages.message("hiddenLine"),
 	});
 	for (const { tool, card } of PORT_CARDS) toolCard(self, tool, card);

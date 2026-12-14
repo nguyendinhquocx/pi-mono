@@ -20,6 +20,13 @@ export const messages = authPlugin.messages({
 		otherWay: "Sign in another way",
 		cancel: "Cancel",
 		noSignIn: "You can't sign in to this provider here.",
+		// The press, and "Doesn't work?" under a sign-in waiting in the browser.
+		signIn: "Sign in",
+		doesntWork: "Doesn't work?",
+		pasteEndedOn: "Paste the address you ended up on",
+		// The paste as a step of its own, where the browser can't come back to the flow's address (`address`, its host).
+		pasteReturn: (address: string) =>
+			`After signing in, your browser shows a page that can't load (${address}). Copy that page's address and paste it here.`,
 		// pi-ai's questions, choices and notes in the person's words (`pi-ai-texts.ts`).
 		chooseMethod: "How do you want to sign in?",
 		withBrowser: "Sign in with your browser",
@@ -59,7 +66,6 @@ export const messages = authPlugin.messages({
 		declined: (provider: string) => `Signing in to ${provider} was declined. Try signing in again.`,
 		cancelled: "Signing in was cancelled.",
 		slowAnswer: (provider: string) => `${provider} took too long to answer. Try signing in again.`,
-		noReturn: (provider: string) => `Pi didn't hear back from ${provider}. Try signing in again.`,
 		noCodeSignIn: (provider: string) =>
 			`${provider} doesn't let you sign in with a code here. Sign in with your browser instead.`,
 		noApiKey: (provider: string) =>

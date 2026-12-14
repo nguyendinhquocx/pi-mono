@@ -12,7 +12,8 @@
 // included) and the shared helpers under `test/`; a test under `test/` (the base's, and those helpers) imports no
 // plugin's file. A test plugin (`test/plugins/<name>/`, bundled as a plugin is) reaches nothing the base's entry points
 // reach by path, through a shared helper neither: it would bundle a second instance of a module every plugin shares
-// through `/v1*`.
+// through `/v1*`. A page component (a `.tsx` file, a `contract.web.ts`) neither imports nor calls `withTicks`: its rights
+// are its hold's `held.can`.
 
 import assert from "node:assert/strict";
 import { existsSync, readdirSync, readFileSync, statSync } from "node:fs";
@@ -107,6 +108,29 @@ function moduleRefs(text: string, name: string): ModuleRef[] {
 	return found;
 }
 
+/** Whether `text` (the source of `name`) imports `withTicks` or calls it (by its name or as a member), from its syntax tree. */
+function namesWithTicks(text: string, name: string): boolean {
+	let found = false;
+	const isWithTicks = (node: unknown): boolean => {
+		const value = node as { type?: string; name?: unknown; property?: unknown };
+		if (value?.type === "Identifier") return value.name === "withTicks";
+		return value?.type === "MemberExpression" && isWithTicks(value.property);
+	};
+	const visit = (node: unknown): void => {
+		if (found || node === null || typeof node !== "object") return;
+		if (Array.isArray(node)) {
+			for (const child of node) visit(child);
+			return;
+		}
+		const each = node as { type?: string; imported?: unknown; callee?: unknown };
+		if (each.type === "ImportSpecifier" && isWithTicks(each.imported)) found = true;
+		else if (each.type === "CallExpression" && isWithTicks(each.callee)) found = true;
+		for (const value of Object.values(node)) if (typeof value === "object") visit(value);
+	};
+	visit(parseAst(text, { lang: name.endsWith(".tsx") ? "tsx" : "ts" }, name));
+	return found;
+}
+
 /** The module specifiers `text` (the source of `name`) imports or re-exports from (see `moduleRefs`). */
 function specifiers(text: string, name = "test.ts"): string[] {
 	return moduleRefs(text, name).map(({ specifier }) => specifier);
@@ -153,14 +177,13 @@ function targets(file: string): string[] {
 	return [...relativeTargets(file), ...specifiersOf(file).flatMap((spec) => ownPackageTarget(spec) ?? [])];
 }
 
-/** Every TypeScript file `roots` reach through `targets`, the roots included; `cut`'s files are reached, not followed. */
-function reachable(roots: readonly string[], cut: ReadonlySet<string> = new Set()): Set<string> {
+/** Every TypeScript file `roots` reach through `targets`, the roots included. */
+function reachable(roots: readonly string[]): Set<string> {
 	const reached = new Set<string>();
 	const queue = [...roots];
 	for (let file = queue.pop(); file !== undefined; file = queue.pop()) {
 		if (reached.has(file)) continue;
 		reached.add(file);
-		if (cut.has(file)) continue;
 		for (const target of targets(file)) if (/\.tsx?$/.test(target) && !reached.has(target)) queue.push(target);
 	}
 	return reached;
@@ -201,19 +224,10 @@ const TESTING_ONLY = new Set(
  * entry point and its process's or page's entry. A folder no file needs yet (`server/`) is absent.
  */
 const HOSTS: Readonly<Record<string, readonly string[]>> = {
-	// The `p4` command runs the server in its own process (`p4 server`): what it loads, the server loads.
-	server: ["src/api/v1/server.ts", "src/server.ts", "src/bin.ts"],
+	server: ["src/api/v1/server.ts", "src/server.ts"],
 	worker: ["src/api/v1/worker.ts", "src/worker.ts", "src/codemode-worker.ts"],
 	web: ["src/api/v1/web.ts", "src/web/page.tsx"],
 };
-
-/**
- * The one way into another host's folder: the `p4` command (`src/bin.ts`) reaches the worker's through the repo check
- * of stored definitions (`p4 stored`), which evaluates a plugin's worker script with the worker's API
- * (`STORING_MODULES`), so a name or a schema the script takes from `/v1/worker` is the one the worker gets; it costs
- * the command about 50 ms and 2 MB, once. Only that start, that folder and that file: every other walk is whole.
- */
-const CROSSING = { start: "src/bin.ts", host: "worker", via: "src/stored-declarations.ts" } as const;
 
 /** The files of the API's folder `name` (`src/api/v1/<name>/`), none while it is absent. */
 function apiFolder(name: string): string[] {
@@ -280,14 +294,7 @@ describe("p4's public API", () => {
 			const others = Object.entries(HOSTS).flatMap(([name, starts]) => (name === host ? [] : starts));
 			// `/v1` (`index.ts`) is every host's: it reaches no host's folder either.
 			return ["src/api/v1/index.ts", ...others].flatMap((start) =>
-				[
-					...reachable(
-						[start],
-						start === CROSSING.start && host === CROSSING.host ? new Set([CROSSING.via]) : undefined,
-					),
-				]
-					.filter((file) => own.has(file))
-					.map((file) => `${start} reaches ${file}`),
+				[...reachable([start])].filter((file) => own.has(file)).map((file) => `${start} reaches ${file}`),
 			);
 		});
 		const imports = ["shared", ...Object.keys(HOSTS)].flatMap((folder) =>
@@ -417,6 +424,21 @@ describe("p4's public API", () => {
 			),
 		);
 		assert.deepEqual(reexporting, []);
+	});
+
+	it("a page component neither imports nor calls withTicks: it reads its rights from the hold's held.can", () => {
+		// A component's rights are the hold's snapshot per grant (`held.can.<tick>`), new when the grant changes; a
+		// reference narrowed with `withTicks` stays the same object, so a memo keeps the old rights. Page logic in plain
+		// `.ts` files outside a contract (a drop's checks over a held reference) may still narrow.
+		const pages = [...sources("src"), ...sources("plugins")].filter(
+			(file) => !isTest(file) && (file.endsWith(".tsx") || /(^|\/)contract\.web\.ts$/.test(file)),
+		);
+		const offenders = pages.filter((file) => namesWithTicks(readFileSync(join(APP, file), "utf8"), file));
+		assert.deepEqual(
+			offenders,
+			[],
+			`read rights from \`held.can.<tick>\` in these, not withTicks: ${offenders.join(", ")}`,
+		);
 	});
 
 	it("contract files are .ts", () => {

@@ -18,11 +18,13 @@
 // commit is checked first: for a caller over the wire, that `makes` still offers the kind there (their rung still
 // reaching its `make`); for every caller, that every part's registration is still that one (an uninstall, a reinstall
 // or a reload of its plugin refuses it; another plugin's reload doesn't), the tree's rules (the parent and every
-// workspace above it there, a leaf holds no workspaces, one `override` thing per workspace) and the workspace kind's
-// requirements (`requires.ts`). When a `making` throws or the commit is refused, every part whose `making` started has
-// its kind's `deleted` run as the lifecycle's `pi.things.retire` job (started under the store's own context, so a
-// cancelled call still clears what it prepared); a part whose `making` never started clears nothing, and no `made`
-// runs. A thing server code keeps with a key comes with its derived id instead of a new one (`keyed-make.ts`).
+// workspace above it there, a leaf holds no workspaces nor a thing of a kind that only shapes workspaces made below
+// (`appliesOnlyBelow`), one `override` thing per workspace) and the workspace kind's requirements (`requires.ts`); a
+// leaf is made with no thing of such a kind either (checked with the kinds, before any `making`). When a
+// `making` throws or the commit is refused, every part whose `making` started has its kind's `deleted` run as the
+// lifecycle's `pi.things.retire` job (started under the store's own context, so a cancelled call still clears what it
+// prepared); a part whose `making` never started clears nothing, and no `made` runs. A thing server code keeps with a
+// key comes with its derived id instead of a new one (`keyed-make.ts`).
 
 import {
 	type Ctx,
@@ -55,7 +57,7 @@ import type { MadeAs, PendingMake, PendingMakesRun } from "./pending-makes.ts";
 import { type AsServer, checkRequirements, type Requirement, runChecks } from "./requires.ts";
 import type { Rung } from "./rungs.ts";
 import { type Changes, NO_VIEW, opensColumnsOf } from "./tables.ts";
-import { type Made, makeRefusal, makeWorkspaceRefusal, type TreeWrites } from "./tree.ts";
+import { belowRefusal, type Made, makeRefusal, makeWorkspaceRefusal, type TreeWrites } from "./tree.ts";
 import type { WorkspaceKindInfo } from "./workspace.ts";
 
 /**
@@ -196,7 +198,10 @@ export async function make<O extends "thing" | "workspace">(
 						),
 					);
 		// Things a workspace is made with: its kind's `making`'s (`newId` made a workspace's id).
-		const things = await prepareThings(store, thing as WorkspaceId, answer.things, request.by, parts, ctx);
+		const things =
+			target.kind === "workspace"
+				? await prepareThings(store, thing as WorkspaceId, target.info, answer.things, request.by, parts, ctx)
+				: [];
 		// Just before the commit: what no commit can read (the workspace kind's own checks).
 		await runChecks(answer.requires, store.asServer, ctx);
 		const made: Made = {
@@ -326,15 +331,17 @@ async function prepare<A>(
 }
 
 /**
- * The things `things` new workspace `workspace` is made with, by `by` (target §8: fixed ones and starter things), added
- * to `parts`, then each prepared in turn (its kind's `making`). Before any of their `making` starts, each gets a new
- * id, and its kind's data and hooks are read in one step with its input's check, the registration the make keeps to
- * (`unchanged`); refused (`invalid`): a kind no plugin registers now, two of one kind, an input its kind's schema
- * refuses.
+ * The things `things` new workspace `workspace` of workspace kind `holder` is made with, by `by` (target §8: fixed ones
+ * and starter things), added to `parts`, then each prepared in turn (its kind's `making`). Before any of their `making`
+ * starts, each gets a new id, and its kind's data and hooks are read in one step with its input's check, the
+ * registration the make keeps to (`unchanged`); refused (`invalid`): a kind no plugin registers now, two of one kind,
+ * an input its kind's schema refuses, a kind that only shapes workspaces made below in a leaf (`belowRefusal`, as a
+ * make there is: the new workspace's kind is the registration the make keeps to).
  */
 async function prepareThings(
 	store: MakeStore,
 	workspace: WorkspaceId,
+	holder: WorkspaceKindInfo,
 	things: readonly WorkspaceThing[],
 	by: Source,
 	parts: Part[],
@@ -346,6 +353,7 @@ async function prepareThings(
 		kinds.add(kind.name);
 		const registered = store.kinds().get(kind.name);
 		if (registered === undefined) throw invalid("args", `things: no kind ${kind.name} for a workspace's thing`);
+		belowRefusal(registered.value, holder, workspace);
 		checkInput(registered.value.input, input, kind.name);
 		// A thing the workspace is made with: its id is made here.
 		const thing = uuidv7() as ThingId;
@@ -444,8 +452,9 @@ function offered(request: MakeRequest, caller: Caller): Permission {
 
 /** Why `made` may not be made now, read through the write's step (`tree.ts`'s refusals): its target's rules. */
 function refusalOf(store: MakeStore, reads: Reads, made: Made, target: MakeTarget): void {
-	if (target.kind === "thing") makeRefusal(reads, made, target.info);
-	else makeWorkspaceRefusal(reads, (kind) => store.workspaceKinds().get(kind)?.value, made);
+	const workspaceKind = (kind: KindName) => store.workspaceKinds().get(kind)?.value;
+	if (target.kind === "thing") makeRefusal(reads, workspaceKind, made, target.info);
+	else makeWorkspaceRefusal(reads, workspaceKind, made);
 }
 
 /** The tree's write of `made`: a workspace kind's line, or a thing kind's thing and link. */
