@@ -2,7 +2,7 @@
 // platform's folders, checked against the fixture shared with pi-env; `--dir` in one directory), the port a Pi takes at its first
 // start, its directories and stores made private (also when they existed looser), what is refused as a Pi's directory
 // (its parent included), whether a data directory is inside the Windows profile (warned about outside it), a config
-// people edit, and data staged to replace a Pi's (taken at a start once complete).
+// people edit, and data staged to replace a Pi's (taken at a start once complete, unmarked durably).
 // `HOME` and the `XDG_*` variables are this file's own: the test runner gives every file a process.
 
 import assert from "node:assert/strict";
@@ -27,7 +27,7 @@ import { dirname, join } from "node:path";
 import { after, before, describe, it } from "node:test";
 import { fileURLToPath } from "node:url";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
-import { completeStaged, stagedDir } from "@earendil-works/p4/v1/server";
+import { completeStaged, stagedDir, unmarkStaged } from "@earendil-works/p4/v1/server";
 import {
 	DEFAULT_PORT,
 	dirsOf,
@@ -128,6 +128,26 @@ const REFUSED: readonly {
 		},
 		error: /others may write to .*plugins \(mode 777\)/,
 	},
+	// Astra, review of the config paths: a refused family folder had the Pi's own config made and made private below it.
+	{
+		what: "a family folder others may write to, before anything is made or changed below it",
+		setUp: async (dirs) => {
+			await mkdir(dirname(dirs.plugins[1]!), { recursive: true });
+			await chmod(dirname(dirs.plugins[1]!), 0o777);
+		},
+		error: /others may write to .* \(mode 777\), which holds code p4 runs/,
+		left: async (dirs) =>
+			assert.equal(existsSync(dirs.config), false, "nothing is made below a refused family folder"),
+	},
+	{
+		what: "the family folder's plugin root others may write to",
+		setUp: async (dirs) => {
+			const root = dirs.plugins[1]!;
+			await mkdir(root, { recursive: true });
+			await chmod(root, 0o777);
+		},
+		error: /others may write to .*plugins \(mode 777\)/,
+	},
 	// Astra, review of the platform paths: a plugin root linked to another user's folder passed.
 	{
 		what: "a plugin root of another user's",
@@ -172,8 +192,14 @@ describe("a Pi's directories", () => {
 		assert.deepEqual(dirsOf({ pi: "work" }), piDirsIn(home, "work"));
 	});
 
-	it("are one directory with --dir: its config, data and log there, its cache in cache/", () => {
-		const one = (dir: string) => ({ config: dir, data: dir, state: dir, cache: join(dir, "cache") });
+	it("are one directory with --dir: its config, plugins, data and log there, its cache in cache/", () => {
+		const one = (dir: string) => ({
+			config: dir,
+			plugins: [join(dir, "plugins")],
+			data: dir,
+			state: dir,
+			cache: join(dir, "cache"),
+		});
 		assert.deepEqual(dirsOf({ dir: "/somewhere/else" }), one("/somewhere/else"));
 		assert.deepEqual(dirsOf({ dir: "relative" }), one(join(process.cwd(), "relative")));
 	});
@@ -196,7 +222,9 @@ describe("a Pi's directories", () => {
 		await chmod(loose.config, 0o755);
 		const opened = await openPiDirs(loose);
 		assert.deepEqual(opened, loose);
-		for (const dir of Object.values(opened)) assert.equal(await modeOf(dir), 0o700, dir);
+		for (const dir of [opened.config, opened.data, opened.state, opened.cache]) {
+			assert.equal(await modeOf(dir), 0o700, dir);
+		}
 	});
 
 	// Review of the platform paths: with --dir the cache is <dir>/cache, a name the owner may use; all of it was removed.
@@ -470,6 +498,31 @@ describe("data staged to replace a Pi's", () => {
 		assert.equal(store, "restored", "the entry moved before the crash stays");
 		assert.ok(existsSync(join(dataDir, "workers", "s1", "store.sqlite")), "a swap cut off is finished");
 		assert.equal(existsSync(stagedDir(dataDir)), false, "the finished swap's staging is gone");
+	});
+
+	it("is unmarked durably: the staging folder is flushed once its mark is gone, and a second unmark does nothing", async (t) => {
+		// Astra's probe (Q6 r2): the mark's removal wasn't flushed, so a power loss could bring it back.
+		const dataDir = await piWithStore("unmarked");
+		await stage(dataDir);
+		await completeStaged(dataDir);
+		const staged = stagedDir(dataDir);
+		const probe = await open(staged, "r");
+		// Every file handle's class: the one `open` makes.
+		const prototype = Object.getPrototypeOf(probe) as FileHandle;
+		const { ino } = await probe.stat();
+		await probe.close();
+		const sync = prototype.sync;
+		let flushed = false;
+		t.mock.method(prototype, "sync", async function (this: FileHandle) {
+			if ((await this.stat()).ino === ino && !existsSync(join(staged, ".complete"))) flushed = true;
+			return sync.call(this);
+		});
+		await unmarkStaged(dataDir);
+		assert.equal(existsSync(join(staged, ".complete")), false, "unmarked");
+		assert.ok(flushed, "the staging folder flushed after the mark went");
+		await unmarkStaged(dataDir);
+		await takeStaged(dataDir);
+		assert.equal(await serverStoreOf(dataDir), "fresh", "an unmarked staging is dropped at the next start");
 	});
 
 	it("takes nothing when nothing is staged", async () => {

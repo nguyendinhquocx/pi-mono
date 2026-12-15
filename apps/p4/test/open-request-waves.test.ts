@@ -34,6 +34,7 @@ import {
 	thingsStore,
 	type Viewport,
 } from "@earendil-works/p4/v1/testing";
+import { homeFolder } from "./home-folder.ts";
 import { starterOpensWith } from "./starter-coding.ts";
 
 /**
@@ -130,7 +131,7 @@ async function annasPage(viewport: Viewport): Promise<{ page: OpenedPage; tree: 
 							kind: Project.name,
 							workspace: team,
 							name: "Project",
-							input: { folder: "/home/anna/project" },
+							input: { folder: await homeFolder(server, "project") },
 							by: BY,
 						},
 						r,
@@ -301,7 +302,7 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 			);
 			seen.notebook = await waves(page, click("[data-things-thing-sheet] [data-things-row-view]"), notebook);
 			// Its title row's ⚙: the notebook's Settings face, Share's rows.
-			seen.face = await waves(page, click('[data-target-settings="off"]'), face);
+			seen.face = await waves(page, click("[data-target-settings]"), face);
 			seen.backToNotebook = await waves(page, "history.back()", notebook);
 			seen.backToTeam = await waves(page, "history.back()", workspace(tree.team));
 			// The notebook's address names its view: a reload holds it with the page's first holds.

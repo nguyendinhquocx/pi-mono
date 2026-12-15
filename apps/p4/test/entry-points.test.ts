@@ -1,14 +1,18 @@
 // What each of p4's entry points exports at run time, pinned (docs/target-api.md §2): the base's own names, beside the
 // packages they re-export: `/v1` Chord's plugin surface less its definers of names (`plugin()` makes every name) and
 // pi-schema's root whole, `/v1/server` Chord's HTTP surface and Durable's and pi-ai's roots whole, `/v1/worker`
-// Durable's and pi-ai's roots whole, `/v1/web` Chord's React bindings. A built-in plugin's names are its contract
-// subpaths', never an entry point's (`api-surface.test.ts`). A change that adds a name to an entry point adds it here
-// in the same change, so every promise the API makes is a deliberate one. Types leave no trace at run time.
+// Durable's and pi-ai's roots whole, `/v1/web` Chord's React bindings; `/v1/web/kit` re-exports nothing. A built-in
+// plugin's names are its contract subpaths', never an entry point's (`api-surface.test.ts`). A change that adds a name
+// to an entry point adds it here in the same change, so every promise the API makes is a deliberate one. Types leave no
+// trace at run time: a type an entry point exports is checked only by its importers (the type check of p4, its
+// recipes, Herd and gamelab).
 // `api.test.ts` pins the module graphs (`/v1` holds no Node module, a worker never reaches `/v1/server`);
 // `bases.test.ts` that the bases read the base's files only.
 
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { describe, it } from "node:test";
+import { fileURLToPath } from "node:url";
 import * as chord from "@earendil-works/chord";
 import * as http from "@earendil-works/chord/http";
 import * as react from "@earendil-works/chord/react";
@@ -16,10 +20,12 @@ import * as v1 from "@earendil-works/p4/v1";
 import * as server from "@earendil-works/p4/v1/server";
 import * as testing from "@earendil-works/p4/v1/testing";
 import * as web from "@earendil-works/p4/v1/web";
+import * as kit from "@earendil-works/p4/v1/web/kit";
 import * as worker from "@earendil-works/p4/v1/worker";
 import * as ai from "@earendil-works/pi-ai";
 import * as durable from "@earendil-works/pi-durable";
 import * as schema from "@earendil-works/pi-schema";
+import { parseAst } from "rolldown/parseAst";
 
 /** `module`'s exported names that none of `surfaces` exports, sorted. */
 function own(module: object, ...surfaces: readonly object[]): string[] {
@@ -54,6 +60,8 @@ describe("the entry points", () => {
 		assert.equal(typeof v1.formatTime, "function");
 		assert.deepEqual(own(v1, chord, schema), [
 			"ATTENTION",
+			"AgentPickRow",
+			"AgentsThing",
 			"AllPeople",
 			"AppliedHost",
 			"ApplyRecord",
@@ -69,7 +77,9 @@ describe("the entry points", () => {
 			"CompactionEntry",
 			"DefaultApp",
 			"EpochMs",
+			"FULL_PATH_PATTERN",
 			"FailedPlugin",
+			"FolderColumn",
 			"FolderPath",
 			"Group",
 			"GroupId",
@@ -77,11 +87,15 @@ describe("the entry points", () => {
 			"GroupView",
 			"HostFailures",
 			"INVITE_PATH",
+			"InheritedRole",
+			"InviteAgents",
+			"InvitePreview",
 			"InviteUses",
 			"ItemKey",
 			"KindName",
 			"KindView",
 			"LINK_PROTOCOL",
+			"LinkPerson",
 			"LinkRow",
 			"Locate",
 			"LocateAnswer",
@@ -90,21 +104,28 @@ describe("the entry points", () => {
 			"ManagedRow",
 			"ManagedThingsList",
 			"Me",
+			"MovePreview",
+			"MoveReport",
 			"MyMarks",
 			"NAME_MAX",
 			"NOT_ASKED",
+			"NO_GROUP",
 			"NO_KIND",
+			"NO_THING",
 			"NO_TIME",
 			"OpensWith",
 			"P4Principal",
 			"PAGE_SIGN_IN_STORAGE",
 			"PI_WORKSPACE",
+			"PLACED_PATH_PATTERN",
 			"Party",
+			"PartyInherited",
 			"PartyKey",
 			"PathRow",
 			"Person",
 			"PersonGroup",
 			"PersonId",
+			"PersonRoleRow",
 			"PersonView",
 			"Pi",
 			"PiGroupRow",
@@ -115,6 +136,8 @@ describe("the entry points", () => {
 			"PluginName",
 			"PluginPath",
 			"PluginRow",
+			"PreviewedThing",
+			"PrivateLeaving",
 			"Problem",
 			"ProblemRow",
 			"QUERY_MAX",
@@ -154,6 +177,7 @@ describe("the entry points", () => {
 			"ThingPlace",
 			"ThingsList",
 			"ToolResultEntry",
+			"TypedPath",
 			"UNINSTALLED",
 			"UserEntry",
 			"VIEW_ID_PATTERN",
@@ -167,6 +191,7 @@ describe("the entry points", () => {
 			"agentTool",
 			"allOf",
 			"anyOf",
+			"appendedPath",
 			"attention",
 			"awaitWithContext",
 			"callerKeyOf",
@@ -184,24 +209,42 @@ describe("the entry points", () => {
 			"epochOf",
 			"epochPlus",
 			"evolveInterface",
+			"fileUrlPath",
 			"foldName",
 			"forgetSignIn",
+			"formatBytes",
+			"fromHome",
 			"idOf",
+			"isFullPath",
+			"isPlainStep",
+			"keyText",
 			"kindOfAgent",
+			"lastName",
+			"lastSeparator",
 			"marked",
 			"matches",
 			"matchesWords",
 			"mayMake",
 			"pageBinding",
+			"parentPath",
+			"parseKey",
 			"participant",
 			"partyKey",
+			"pathBelow",
+			"pathOf",
+			"pathParts",
+			"pathSegments",
 			"plugin",
+			"pluginPathOf",
 			"reaches",
 			"reportError",
 			"reportWarning",
+			"resolvedPath",
+			"segmentsPath",
 			"selectBinding",
 			"sessionOf",
 			"sourceKey",
+			"stepText",
 			"thingsMessages",
 			"toolOfAgent",
 			"touchedWithin",
@@ -237,6 +280,7 @@ describe("the entry points", () => {
 			"FileSystemSyncRemote",
 			"FlushScheduler",
 			"Gives",
+			"HasWorkspaceOfKind",
 			"LOG_START",
 			"LinkOpened",
 			"LocalExecutionEnv",
@@ -260,6 +304,7 @@ describe("the entry points", () => {
 			"Redeemed",
 			"RefusalReason",
 			"RemoteExecutionEnv",
+			"RestoreId",
 			"STATELESS_PROTOCOL_VERSION",
 			"SYNC_PROTOCOL",
 			"ServerCommands",
@@ -290,11 +335,13 @@ describe("the entry points", () => {
 			"closeTerminal",
 			"completeMcpSignIn",
 			"completeStaged",
+			"connectionFetch",
 			"createMcpAuthProvider",
 			"crossed",
 			"crossedReport",
 			"findEnvKeys",
 			"forgetHostKey",
+			"getBuiltinModelDataGeneratedAt",
 			"givesTo",
 			"hashToken",
 			"isJsonValue",
@@ -304,12 +351,15 @@ describe("the entry points", () => {
 			"makeThing",
 			"makeWorkspace",
 			"matchesHash",
+			"mcpNamespace",
 			"newToken",
 			"openNodeSqliteDatabase",
 			"openProcess",
 			"openTerminal",
 			"parseWwwAuthenticate",
+			"personalizeOpenRouterCatalog",
 			"piEnvDaemons",
+			"placedFolder",
 			"processLock",
 			"pullSession",
 			"radiusGateway",
@@ -331,6 +381,7 @@ describe("the entry points", () => {
 			"thingServer",
 			"uncrossed",
 			"uncrossedReport",
+			"unmarkStaged",
 			"uploadSession",
 			"waitForLoopbackSignIn",
 			"workerControl",
@@ -348,11 +399,13 @@ describe("the entry points", () => {
 			"FileSyncStateStore",
 			"FlushScheduler",
 			"LocalExecutionEnv",
+			"McpAuthRequiredError",
 			"McpClient",
 			"McpConnectionClosedError",
 			"McpError",
 			"McpHttpError",
 			"McpInitializeRejectedError",
+			"McpOAuthAuthorizationRequiredError",
 			"McpSessionExpiredError",
 			"McpTimeoutError",
 			"NodeExecutionEnv",
@@ -360,10 +413,12 @@ describe("the entry points", () => {
 			"RemoteExecutionEnv",
 			"STATELESS_PROTOCOL_VERSION",
 			"StoreStorage",
+			"StreamableHttpTransport",
 			"WorkerBusy",
 			"WorkerRuntime",
 			"admitBySessionAccess",
 			"chord",
+			"connectionFetch",
 			"createCodemodeExtension",
 			"createCodingTools",
 			"createFitImagesExtension",
@@ -374,11 +429,13 @@ describe("the entry points", () => {
 			"imageLimits",
 			"isMcpServerOverride",
 			"loadProvider",
+			"mcpNamespace",
 			"mcpServerSummary",
 			"namespacesOf",
 			"normalizeMcpInputSchema",
 			"openProcess",
 			"piEnvDaemons",
+			"placedFolder",
 			"sshConnection",
 			"toCodemodeIdentifier",
 			"toMcpModelContent",
@@ -389,14 +446,89 @@ describe("the entry points", () => {
 	});
 
 	it("`/v1/web`: Chord's React bindings, the icons, and p4's own names", () => {
-		// Chord's hooks over a raw reference stay out: page code holds through `useHeld` and reads its `Held`.
-		assert.deepEqual(missing(web, react), ["useHold", "useLive", "usePageState", "useRefState"]);
+		// Chord's hooks over a raw reference stay out: page code holds through `useHeld` and reads its `Held`. Its host
+		// provider is Chord React's, which the base's page host renders under; its store watcher the base's own.
+		assert.deepEqual(missing(web, react), [
+			"HostProvider",
+			"useHold",
+			"useLive",
+			"usePageState",
+			"useRefState",
+			"watchStore",
+		]);
 		// Chord's names target §2 promises by name: a reference's events while a component is mounted.
 		assert.equal(typeof web.useEvents, "function");
 		const names = own(web, react);
 		// The icons: components named `<Name>Icon` (a hook such as `useKindIcon` is not one).
 		const isIcon = (name: string) => name.endsWith("Icon") && !name.startsWith("use");
-		assert.equal(names.filter(isIcon).length, 74);
+		assert.deepEqual(names.filter(isIcon), [
+			"AddIcon",
+			"AppsIcon",
+			"ArchiveIcon",
+			"ArrowBackIcon",
+			"ArrowDownwardIcon",
+			"ArrowUpwardIcon",
+			"AutoAwesomeIcon",
+			"BuildIcon",
+			"CalendarMonthIcon",
+			"ChatBubbleIcon",
+			"CheckIcon",
+			"ChevronLeftIcon",
+			"ChevronRightIcon",
+			"CloseIcon",
+			"CloseSmallIcon",
+			"CloudIcon",
+			"CodeIcon",
+			"CompressIcon",
+			"ComputerIcon",
+			"DataObjectIcon",
+			"DeleteIcon",
+			"DescriptionIcon",
+			"DockToRightIcon",
+			"DownloadIcon",
+			"DraftIcon",
+			"EditIcon",
+			"EditSquareIcon",
+			"ErrorIcon",
+			"ExpandLessIcon",
+			"ExpandMoreIcon",
+			"FolderIcon",
+			"FolderOpenIcon",
+			"ForumIcon",
+			"GroupIcon",
+			"HistoryIcon",
+			"HomeIcon",
+			"HowToVoteIcon",
+			"InfoIcon",
+			"KeyIcon",
+			"KeyboardArrowDownIcon",
+			"LanIcon",
+			"LayersIcon",
+			"LinkIcon",
+			"LockIcon",
+			"LogoutIcon",
+			"MenuIcon",
+			"MoreHorizIcon",
+			"MoveUpIcon",
+			"PersonAddIcon",
+			"PersonIcon",
+			"PersonRemoveIcon",
+			"RefreshIcon",
+			"ReplyIcon",
+			"RestartAltIcon",
+			"SearchIcon",
+			"SettingsIcon",
+			"ShapesIcon",
+			"SmartToyIcon",
+			"StepsIcon",
+			"StopCircleIcon",
+			"TerminalIcon",
+			"UnarchiveIcon",
+			"UploadFileIcon",
+			"VisibilityIcon",
+			"VisibilityOffIcon",
+			"WarningIcon",
+		]);
 		assert.deepEqual(
 			names.filter((name) => !isIcon(name)),
 			[
@@ -405,42 +537,33 @@ describe("the entry points", () => {
 				"AppCannotShow",
 				"Apps",
 				"CheckRow",
-				"ChoiceList",
 				"ChoiceRow",
 				"CodeLines",
 				"CodeText",
+				"CommandScope",
 				"Components",
 				"ConfirmSheet",
+				"ContextMenu",
 				"ConversationTranscript",
-				"EVERY_MANAGE",
 				"ErrorLine",
-				"FromLabel",
 				"HereRows",
 				"HostedView",
-				"InHostedView",
 				"InputRow",
-				"InterfaceHeadings",
 				"Invite",
-				"KindMake",
 				"LinkBase",
 				"MakeElsewhere",
 				"ManageDialog",
+				"Menu",
 				"MoveDialog",
-				"MoveOptions",
-				"MovedNotice",
 				"NotAvailable",
 				"PageConnection",
-				"PageCurrent",
-				"PageHolds",
-				"PageRoot",
 				"PageView",
 				"PersonDetails",
-				"PersonName",
 				"PiMark",
 				"PiSettings",
 				"PickRow",
 				"PickerShell",
-				"PluginTitles",
+				"Popover",
 				"PrivateChoice",
 				"Recommended",
 				"RowHeading",
@@ -449,30 +572,26 @@ describe("the entry points", () => {
 				"RowSheet",
 				"SearchField",
 				"Settings",
+				"SettingsPath",
 				"Share",
 				"SheetFrame",
 				"SwitchRow",
 				"TextRow",
-				"ThingPages",
 				"ThingPart",
 				"ThingTitle",
 				"TitleRow",
 				"ValueRow",
 				"ViewHostProvider",
-				"WorkspacePages",
 				"WorkspaceTitle",
-				"appNamed",
 				"appView",
 				"codeLanguage",
+				"command",
 				"componentOf",
 				"createPortal",
 				"groupRows",
 				"groupView",
-				"headingOf",
 				"homePath",
 				"interfaceHeading",
-				"interfaceViews",
-				"isConfiguration",
 				"kindGrouping",
 				"locatedThing",
 				"messageOf",
@@ -484,32 +603,22 @@ describe("the entry points", () => {
 				"personView",
 				"plugin",
 				"pluginTitle",
-				"recommendedAt",
 				"redirect",
 				"slotOf",
-				"targetKey",
-				"thingFaceOf",
 				"thingPage",
 				"useAction",
-				"useAgentName",
-				"useAgentsPicker",
-				"useAllGroups",
-				"useAllInviteLinks",
-				"useAllPeople",
 				"useArchived",
 				"useCodeColors",
+				"useCommand",
+				"useCommandKeys",
+				"useCommandTakes",
 				"useComponent",
-				"useDialog",
-				"useDrawingApp",
-				"useDrawnPage",
 				"useErrorText",
 				"useHeld",
 				"useHeldEach",
 				"useHostedRoute",
-				"useHostedView",
-				"useInviteLinks",
+				"useKeyMatch",
 				"useKindGrouping",
-				"useKindHeading",
 				"useKindIcon",
 				"useLinkHref",
 				"useLinks",
@@ -519,42 +628,105 @@ describe("the entry points", () => {
 				"useManagedThings",
 				"useMe",
 				"useMessageText",
-				"useMove",
-				"useMoveDrop",
 				"useNames",
 				"useNarrowViewport",
-				"useOpenThing",
-				"useOpensWith",
 				"useOverriddenStart",
+				"usePageCommands",
 				"usePageSlot",
-				"usePageStep",
 				"usePageView",
-				"usePathRows",
 				"usePeople",
 				"usePerson",
-				"usePicker",
-				"usePlaceAt",
 				"usePopup",
 				"useRolePlaces",
-				"useRoute",
 				"useScreenId",
 				"useSelection",
 				"useSheet",
 				"useTargetNames",
 				"useThing",
-				"useThingAs",
-				"useThingFaces",
 				"useThings",
-				"useViewChoices",
-				"useViewOrder",
 				"useWarmCodeColors",
 				"useWorkspace",
-				"useWorkspaceDrag",
-				"workspaceFaceOf",
 				"workspacePage",
 				"workspaceView",
 			],
 		);
+	});
+
+	it("`/v1/web/kit`: what only the base's component implementations and the page host use, apart from the author's index", () => {
+		// Nothing is in both: a name is the author's or the kit's.
+		assert.deepEqual(
+			Object.keys(kit).filter((name) => name in web),
+			[],
+		);
+		assert.deepEqual(Object.keys(kit).sort(), [
+			"CommandMenu",
+			"CommandScopeMark",
+			"CommandScopeProvider",
+			"Commands",
+			"EVERY_MANAGE",
+			"FromLabel",
+			"InHostedView",
+			"InterfaceHeadings",
+			"KeyLog",
+			"KeyRules",
+			"KindMake",
+			"NamedCommandScope",
+			"PageCurrent",
+			"PageHolds",
+			"PageRoot",
+			"PersonName",
+			"PluginTitles",
+			"ThingPages",
+			"WorkspacePages",
+			"appleDevice",
+			"bindingsOf",
+			"commandsAt",
+			"comparePersonRoles",
+			"headingOf",
+			"isConfiguration",
+			"isModifierKey",
+			"isTextField",
+			"keyLabel",
+			"pluginRolesOf",
+			"pressedOf",
+			"pressedStep",
+			"recommendedAt",
+			"runCommand",
+			"stepIndexKey",
+			"takeResult",
+			"targetKey",
+			"thingFaceOf",
+			"useAgentsPicker",
+			"useAllGroups",
+			"useAllInviteLinks",
+			"useAllPeople",
+			"useCommandScopeMark",
+			"useCommandsVersion",
+			"useDefaultCommandScope",
+			"useDialog",
+			"useDrawingApp",
+			"useDrawnPage",
+			"useHostedView",
+			"useInviteLink",
+			"useInviteLinks",
+			"useKeyedCommandScopes",
+			"useMainCommandScope",
+			"useMove",
+			"useMoveRead",
+			"useOpenThing",
+			"useOpensWith",
+			"useOverlayCommandScope",
+			"usePageStep",
+			"usePersonRoles",
+			"usePicker",
+			"usePlaceAt",
+			"usePrivatePreview",
+			"useRoute",
+			"useThingFaces",
+			"useViewChoices",
+			"useViewOrder",
+			"workspaceFaceOf",
+		]);
 	});
 
 	it("`/v1/testing`: plugin tier, test server, worker scripts, harness, browser driver, people, ids, places, waits, kind server, things store, page world, other plugins' facets, a target's full address", () => {
@@ -594,4 +766,78 @@ describe("the entry points", () => {
 			"workerScripts",
 		]);
 	});
+
+	// M2b recheck (Astra must 8, Opus): the stand-ins' seed types are most of this entry's names, and types leave no
+	// trace at run time (nor can this file import the entry: its register readies jsdom first), so its names are read
+	// from its source, type names with them, and checked against target-api's list of them.
+	it("`/v1/testing/page`: page stand-ins, their seeds' and recordings' types, as target-api lists them", () => {
+		const names = pageTestingNames();
+		const runtime = ["insertText", "pageStandIns", "standIn", "standInRows", "standInValue"];
+		const types = [
+			"ElementSize",
+			"Move",
+			"PageStandIns",
+			"PageStandInsOptions",
+			"PlaceTick",
+			"SentFrame",
+			"SentHold",
+			"StandIn",
+			"StandInAgent",
+			"StandInAnswers",
+			"StandInBehavior",
+			"StandInCall",
+			"StandInFacts",
+			"StandInFrames",
+			"StandInGroup",
+			"StandInLink",
+			"StandInList",
+			"StandInPiPerson",
+			"StandInPlace",
+			"StandInPreference",
+			"StandInRows",
+			"StandInSelection",
+			"StandInShareRow",
+			"StandInThing",
+			"StandInThingArgs",
+			"StandInValue",
+			"Standing",
+		];
+		assert.deepEqual(names, { runtime, types });
+		const listed = targetApiNames("/v1/testing/page");
+		assert.deepEqual([...listed.all].sort(), [...runtime, ...types].sort(), "target-api's names");
+		assert.deepEqual([...listed.runtime].sort(), runtime, "target-api's runtime names");
+	});
 });
+
+/**
+ * `/v1/testing/page`'s exported names from its source (`src/api/v1/testing-page.ts`), values and types apart, sorted.
+ */
+function pageTestingNames(): { readonly runtime: string[]; readonly types: string[] } {
+	const path = fileURLToPath(new URL("../src/api/v1/testing-page.ts", import.meta.url));
+	const ast = parseAst(readFileSync(path, "utf8"), { lang: "ts" }, path);
+	const runtime: string[] = [];
+	const types: string[] = [];
+	for (const node of ast.body) {
+		if (node.type !== "ExportNamedDeclaration") continue;
+		for (const specifier of node.specifiers) {
+			if (specifier.exported.type !== "Identifier") continue;
+			const type = node.exportKind === "type" || specifier.exportKind === "type";
+			(type ? types : runtime).push(specifier.exported.name);
+		}
+	}
+	return { runtime: runtime.sort(), types: types.sort() };
+}
+
+/**
+ * The names target-api's entry points table lists for `entry` (its "Its own names: …" row) and those of them it calls
+ * the runtime ones ("(the runtime ones …; the rest types)").
+ */
+function targetApiNames(entry: string): { readonly all: string[]; readonly runtime: string[] } {
+	const doc = readFileSync(fileURLToPath(new URL("../docs/target-api.md", import.meta.url)), "utf8");
+	const row = doc.split("\n").find((line) => line.startsWith(`| \`${entry}\` |`));
+	assert.ok(row !== undefined, `target-api's row of ${entry}`);
+	const own = row.slice(row.indexOf("Its own names:"));
+	const ticked = (text: string) => [...text.matchAll(/`([^`]+)`/g)].map((match) => match[1]!);
+	const runtimeAt = own.indexOf("(the runtime ones");
+	return { all: ticked(own.slice(0, runtimeAt)), runtime: ticked(own.slice(runtimeAt, own.indexOf(";", runtimeAt))) };
+}

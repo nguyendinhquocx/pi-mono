@@ -1,9 +1,14 @@
-// A prompt template file read as pi reads it (`loadTemplateFromFile`): its frontmatter (`frontmatter.ts`) gives the
-// template's `description`, else its body's first non-empty line stands for it (cut to 60 characters, `...` marking a
-// cut), and its `argument-hint` (optional); the rest, trimmed, is its body, the text a send fills in. Any other key is
-// ignored. The template's name is its file's (`templates-found.ts`).
+// A prompt template file read as pi reads it (`loadTemplateFromFile`). The template's name is its file's.
 
 import { frontmatterOf, nonEmpty } from "./frontmatter.ts";
+
+/**
+ * Whether `name` (a template file's, less `.md`) can be typed after `/`: one word, as a send reads the command (its
+ * first word is the name, the rest its arguments), so `review all.md` or `.md` is no template a person can pick.
+ */
+export function isCommandName(name: string): boolean {
+	return /^\S+$/.test(name);
+}
 
 /** What a template file says: its description (`""` with neither a field nor a line), its argument hint, its body. */
 export type TemplateFile = {

@@ -1,17 +1,14 @@
-// The mcp plugin's store (`pi.mcp.store`): each MCP server's own data, one keyed document per server (the key is its
-// id): how it is reached, the Secrets token of its sign-in (its OAuth client and tokens, `credential.ts`), and the
-// tokens replaced since that still wait to leave Secrets. Read by key, never listed: a document, not a table. It checks
-// no caller and touches no secret: `McpSignIns` (`sign-ins.ts`) is its one writer, and the connection
-// (`connection.ts`) follows what it holds. A new address drops the sign-in (it was the old address's); a selected token
-// whose address changed meanwhile is refused. Version 2 renamed the token and listed the retired ones, version 3 added
-// the source; older documents migrate when read.
+// The mcp plugin's store (`pi.mcp.store`): each MCP server's own data, one document per server keyed by its id.
+// Read by key, never listed: a document, not a table. It checks no caller and touches no secret: `McpSignIns` is its
+// one writer. A new address drops the sign-in (it was the old address's); a selected token whose address changed
+// meanwhile is refused. The alias names the server's tools only: a sign-in is the thing's, whatever its alias. Older documents migrate when read.
 
 import {
 	arr,
 	bool,
 	type Ctx,
 	type FacetHost,
-	FolderPath,
+	FolderColumn,
 	keyed,
 	lit,
 	method,
@@ -29,46 +26,54 @@ import { mcpPlugin } from "./plugin.ts";
 /** A transport as stored: the contract's, unbounded (the arguments' schemas bound it). */
 const StoredTransport = union([
 	obj({ kind: lit("http"), url: str() }),
-	obj({ kind: lit("stdio"), command: str(), args: arr(str()), folder: opt(FolderPath) }),
+	obj({ kind: lit("stdio"), command: str(), args: arr(str()), folder: opt(FolderColumn) }),
 	nul(),
 ]);
 
 /**
- * An MCP server's stored data: its transport, the sign-in source it reaches it with (`""`: none), its own sign-in's
- * Secrets token (`""`: none) and the tokens replaced since (`retired`), still in Secrets until removed.
+ * An MCP server's stored data: its transport, its alias (`""`: its thing's name), the sign-in source it reaches it with
+ * (`""`: none), its own sign-in's Secrets token (`""`: none) and the tokens replaced since (`retired`), still in Secrets
+ * until removed.
  */
-const Stored = obj({ transport: StoredTransport, source: str(), token: str(), retired: arr(str()) });
+const Stored = obj({ transport: StoredTransport, alias: str(), source: str(), token: str(), retired: arr(str()) });
 
 /** An MCP server's stored data (see `Stored`). */
 export type StoredServer = Static<typeof Stored>;
 
 /**
- * Version 1's stored server: its transport, and (stored by a build that never shipped, at the same version) its token
- * as `secret` with the retired ones.
+ * Version 1's stored server: its transport and, in some documents, its token as `secret` with the retired ones.
  */
-export const StoredV1 = obj({ transport: StoredTransport, secret: opt(str()), retired: opt(arr(str())) });
+const StoredV1 = obj({ transport: StoredTransport, secret: opt(str()), retired: opt(arr(str())) });
 
 /** Version 2's stored server: no source. */
-export const StoredV2 = obj({ transport: StoredTransport, token: str(), retired: arr(str()) });
+const StoredV2 = obj({ transport: StoredTransport, token: str(), retired: arr(str()) });
 
-/** A server stored by version `from` (1 or 2) as version 3 stores it. */
+/** Version 4's stored server: no alias. */
+const StoredV4 = obj({ transport: StoredTransport, source: str(), token: str(), retired: arr(str()) });
+
+/** A server stored by version `from` (1 to 4) as version 5 stores it: its alias its name's. */
 function migrateServer(old: object, from: number): StoredServer {
-	if (from === 1) {
-		// Version 1's documents are that version's (the store checked them when they were written).
-		const v1 = old as Static<typeof StoredV1>;
-		return { transport: v1.transport, source: "", token: v1.secret ?? "", retired: v1.retired ?? [] };
+	// Each older version's documents are that version's (the store checked them when they were written).
+	switch (from) {
+		case 1: {
+			const v1 = old as Static<typeof StoredV1>;
+			return { transport: v1.transport, alias: "", source: "", token: v1.secret ?? "", retired: v1.retired ?? [] };
+		}
+		case 2:
+			return { ...(old as Static<typeof StoredV2>), alias: "", source: "" };
+		default:
+			// Version 3's documents are version 4's shape, their folder checked by a stricter schema when written.
+			return { ...(old as Static<typeof StoredV4>), alias: "" };
 	}
-	// The only other older version is 2, checked when it was written.
-	return { ...(old as Static<typeof StoredV2>), source: "" };
 }
 
 /** Every MCP server's data, by its id; absent until made (`at` answers no transport). */
 const Servers = mcpPlugin.document("servers", {
 	schema: Stored,
-	version: 3,
+	version: 5,
 	keyed: true,
 	persist: true,
-	initial: (): StoredServer => ({ transport: null, source: "", token: "", retired: [] }),
+	initial: (): StoredServer => ({ transport: null, alias: "", source: "", token: "", retired: [] }),
 	migrate: migrateServer,
 	// Each write replaces the whole value: only the latest is kept, and a load replays nothing.
 	checkpointWhen: () => true,
@@ -76,8 +81,9 @@ const Servers = mcpPlugin.document("servers", {
 
 /** The MCP servers' data and its writes. */
 export const McpStore = mcpPlugin.local("store", {
-	// 2: tokens and ids; 3: a server's `source`, set by `make`; 4: `setToken` answers whether it selected the token.
-	version: 4,
+	// Tokens and ids; a server's `source`, set by `make`; `setToken` answers whether it selected the token; a folder or
+	// path in either system's spelling (`FolderPath`: a Windows one too); `setAlias`.
+	version: 6,
 	params: {},
 	members: {
 		/** MCP server `key`'s data: `get` answers `undefined` until it is made, `at` no transport. */
@@ -86,6 +92,8 @@ export const McpStore = mcpPlugin.local("store", {
 		make: method(obj({ server: McpServerId, transport: McpTransport, source: str() })),
 		/** Writes MCP server `server`'s transport (a new server's, or a change: another address drops its sign-in). */
 		setTransport: method(obj({ server: McpServerId, transport: McpTransport })),
+		/** Writes MCP server `server`'s alias (`""`: its name). */
+		setAlias: method(obj({ server: McpServerId, alias: str() })),
 		/**
 		 * Selects MCP server `server`'s sign-in, its Secrets token `token`, replacing the last. Answers false without
 		 * selecting unless the server still has the address it signed in at.
@@ -128,6 +136,14 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 						// A sign-in is its address's: another address, or a program, has none.
 						if (draft.token !== "" && !sameAddress(draft.transport, transport)) retire(draft);
 						draft.transport = transport;
+					},
+					ctx,
+				),
+			setAlias: ({ server, alias }, ctx) =>
+				write(
+					server,
+					(draft) => {
+						draft.alias = alias;
 					},
 					ctx,
 				),

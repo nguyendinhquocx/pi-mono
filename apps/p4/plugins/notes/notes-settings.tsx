@@ -1,5 +1,4 @@
-// The notes kind's Settings part (target §24): the notebook's order as a row, shown to a reader, changed by a writer
-// (unless the part is shown read-only), at once. Nothing without Read.
+// The notes kind's Settings part (target §24): the notebook's order, shown to a reader, changed by a writer at once.
 
 import {
 	ErrorLine,
@@ -31,7 +30,7 @@ export function NotesSettings({ held, readOnly }: ThingSettingsProps<typeof Note
 					data={{ "data-notes-order": "" }}
 					label={t("order")}
 					onPick={
-						set === undefined ? undefined : (next) => action.run((ctx) => set.setOrder({ order: next }, ctx))
+						set === undefined ? undefined : (next) => action.overlap((ctx) => set.setOrder({ order: next }, ctx))
 					}
 					options={ORDERS.map((value) => ({ value, label: t(value) }))}
 					value={order}

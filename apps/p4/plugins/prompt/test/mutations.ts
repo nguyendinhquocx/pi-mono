@@ -132,7 +132,8 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "Pi's first, then s1's by name",
 	},
 	// No rule for the editor keyed by its thing: every way to another thing's Settings face changes the history entry,
-	// which closes the editor's sheet first (web.test.ts' "keeps Anna's draft to its own thing" pins the outcome).
+	// which closes the editor's sheet first (instructions-settings.test.tsx' "keeps Anna's draft to its own thing" pins the
+	// outcome).
 	{
 		rule: "a session's own agents (Editors of it) don't make AGENTS.md files: agents only at Admin",
 		file: `${P}/contract.ts`,
@@ -539,24 +540,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the AGENTS.md files show under the thing in effect only",
 		file: "plugins/prompt/place-location.tsx",
-		find: "inEffect !== null && inEffect.thing !== thing",
+		find: "inEffect.row !== null && inEffect.row.thing !== thing",
 		replace: "false",
-		tests: ["plugins/prompt/test/agents-files-session.test.ts"],
+		tests: ["plugins/prompt/test/agents-files-session.stand-ins.test.tsx"],
 		fails: "the nearer setting's line",
-	},
-	{
-		rule: "the switches' hook answers one object while both switches stay",
-		file: `${P}/switches-form.tsx`,
-		find: "return useMemo(() => (user === undefined || project === undefined ? undefined : { user, project }), [user, project]);",
-		replace: "return user === undefined || project === undefined ? undefined : { user, project };",
-		tests: [`${P}/test/switches-form.test.tsx`],
 	},
 	{
 		rule: "a skill's row takes its fields: one skill changing draws its row alone",
 		file: `${P}/skills-form.tsx`,
 		find: "const SkillRow = memo(function SkillRow({",
 		replace: "const SkillRow = (function SkillRow({",
-		tests: [`${P}/test/skills-form.test.tsx`],
+		tests: [`${P}/test/skills-form.stand-ins.test.tsx`],
 	},
 ];
 

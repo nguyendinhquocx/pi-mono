@@ -1,16 +1,12 @@
 // What a transcript's rows share, given once per transcript (a stable value, so no row re-renders when the transcript
-// does): the conversation's model (its live slices and its feed), where it is, the tracker of answers on screen, the
-// texts' reveals, the waiting lines an answer takes the place of, the host's quote (when it quotes into a composer),
-// its model pick (when it opens its composer's model picker), the feed's `withdraw` (with Send: the reader's own queued
-// messages are taken back through it), the handle of its picture viewer and its pictures' bytes; and the hook a row
-// reads one live slice with (it re-renders at the frames that change that slice alone; its `subscribe` is one function
-// while the store and the key stay, `useSliceSubscribe`), or one part of one (`useLiveSelection`: it re-renders only
-// when the part it selects changes), and a call's status (`useCallStatus`: a settled call's is its result's, following
-// nothing live).
+// does). A row reads one live slice, or one part of one, and re-renders only when that changes; a settled call's status
+// is its result's, following nothing live.
 
-import type { ImageViewerHandle, ImageViewerItem } from "@earendil-works/elanor-react";
+import type { ImageViewerHandle } from "@earendil-works/elanor-react";
 import type { Context, SessionId } from "@earendil-works/p4/v1";
 import type { ConversationKey } from "@earendil-works/p4/v1/harness";
+import type { AgentConversation } from "@earendil-works/p4/v1/sessions";
+import type { Held } from "@earendil-works/p4/v1/web";
 import { createContext, useCallback, useContext, useMemo, useSyncExternalStore } from "react";
 import { callStatus } from "./cards.ts";
 import type { CallStatus, Quote } from "./contract.web.ts";
@@ -18,6 +14,7 @@ import type { ConversationModel } from "./conversation-model.ts";
 import type { WaitingLines } from "./in-place.ts";
 import type { LiveNestedSlot, LiveSlot, LiveStore, SliceKey, SliceOf } from "./live-store.ts";
 import type { PictureUrls } from "./picture-urls.ts";
+import type { PictureItem } from "./picture-viewer.tsx";
 import type { Reveals } from "./reveals.ts";
 import type { CallRef } from "./rows.ts";
 import type { ShownTracker } from "./shown.ts";
@@ -25,6 +22,8 @@ import type { ShownTracker } from "./shown.ts";
 /** A transcript's shared parts (see the file's head). */
 export type TranscriptShared = {
 	readonly model: ConversationModel;
+	/** The conversation's feed as held: what the rows' calls (earlier pages, gaps, pictures) name (`useAction(feed)`). */
+	readonly feed: Held<typeof AgentConversation>;
 	readonly session: SessionId;
 	readonly conversation: ConversationKey;
 	readonly shown: ShownTracker;
@@ -39,7 +38,7 @@ export type TranscriptShared = {
 	/** Takes back the reader's own queued message `item` (the feed's `withdraw`); none without Send. */
 	readonly withdraw: ((item: number, context: Context) => Promise<"withdrawn" | "gone">) | undefined;
 	/** Opens the transcript's picture viewer: a press on a picture of its rows. */
-	readonly pictures: ImageViewerHandle<ImageViewerItem>;
+	readonly pictures: ImageViewerHandle<PictureItem>;
 	/** The transcript's pictures' bytes, held by its grids and its viewer. */
 	readonly pictureUrls: PictureUrls;
 };

@@ -1,5 +1,4 @@
-// The prompt plugin's texts people see: the plugin's and the kinds' titles, the ticks' labels, the Settings parts'
-// texts and the skill mention's. Imported by the kinds and the web facet.
+// The prompt plugin's texts people see.
 
 import { promptPlugin } from "./plugin.ts";
 
@@ -48,6 +47,8 @@ export const messages = promptPlugin.messages({
 		skillsSession: "This session's agent gets:",
 		skillsNew: "New sessions here get:",
 		skillsSkipped: "Left out:",
+		skillMentionOnly: "Only when mentioned with @.",
+		skillNameUnusable: "Its name is too long to mention with @.",
 		noDescription: "No description.",
 		nameTaken: (by: string) => `Its name is taken by ${by}.`,
 		skillMention: "skill",
@@ -66,6 +67,7 @@ export const messages = promptPlugin.messages({
 		templatesSession: "This session offers:",
 		templatesNew: "New sessions here offer:",
 		templatesSkipped: "Left out:",
+		templateNameUnusable: "Its name can't be typed after / (it holds a space, or is empty).",
 		argumentHint: (hint: string) => `Arguments: ${hint}`,
 	},
 });

@@ -12,6 +12,7 @@
 // (`thing-records.ts`) and the make path's (`make.ts`, a keyed make's claim and wait `keyed-make.ts`); the tables are
 // `tables.ts`'s.
 
+import { withoutAbortSignal } from "@earendil-works/chord/context";
 import {
 	and,
 	type Context,
@@ -27,6 +28,7 @@ import {
 	type PartyKey,
 	type PersonId,
 	type PluginName,
+	type Problem,
 	query,
 	type SourceKey,
 	type Static,
@@ -66,6 +68,7 @@ import {
 	type KindHook,
 	KindHooks,
 	PersonsRemoved,
+	type RestoreId,
 	Selections,
 	ThingCleanups,
 	ThingInterfaces,
@@ -116,7 +119,8 @@ import {
 import { servePersonsRemoved } from "./persons-removed.ts";
 import { readAll } from "./read-all.ts";
 import { serveRemoval } from "./removal.ts";
-import { openRefusal, RoleWrites, type RowAt, roleRowRefusal } from "./role-rows.ts";
+import { ThingRestores } from "./restores.ts";
+import { extrasRefusal, openRefusal, RoleWrites, type RowAt, roleRowRefusal } from "./role-rows.ts";
 import { RowFacts } from "./row-facts.ts";
 import { Summaries } from "./summaries.ts";
 import type { SummaryDeclaration } from "./summary.ts";
@@ -200,6 +204,10 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		const cleanups = self.registry(ThingCleanups);
 		const runningCalls = self.registry(ThingCalls);
 		const calls = () => runningCalls.value;
+		// The process's restore under way, if any: every write refused meanwhile (`restores.ts`).
+		const restores = self.registry(ThingRestores);
+		// Why the restore under way is stuck, if it is: kept here, beside the gate, for the restoring plugin's code now.
+		const stuck = self.writable<Problem | null>(null);
 		// The machine's user names the owner's person at the first start.
 		const runtime = self.registry(ServerRuntime);
 		// Pi's id, for a group row's home: the queries run once the store is live, when `open` has made the World.
@@ -268,6 +276,8 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			}
 			const changed = summaries.notify(declared, ctx);
 			forms.record(kinds.value, new Set([...kinds.value.keys(), ...summaries.followedKinds()]), ctx);
+			// Told where judged: either registry's handler may run first and judge the other's kinds too.
+			world?.summariesChanged(changed);
 			return changed;
 		};
 		// A kind's summary as its registry declares it now.
@@ -351,7 +361,6 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			answer: async (workspace, thing, caller) => world?.answerNow(workspace, thing, caller),
 			group: async (group, caller, observer) => world?.attachGroup(group, caller, observer),
 			rows: async (source, observer) => world?.attachList(source, observer),
-			agents: async (source, after, count) => world?.agents(source, after, count),
 			value: async (source, observer) => world?.attachValue(source, observer),
 			view: async (source, observer) => world?.attachView(source, observer),
 			children: async (source, observer) => world?.attachChildren(source, observer),
@@ -360,6 +369,9 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			targetThings: async (source, observer) => world?.attachTargetThings(source, observer),
 			onPath: async (workspace, asker, observer) => world?.attachOnPath(workspace, asker, observer),
 			line: async (workspace, observer) => world?.attachLine(workspace, observer),
+			activity: async (workspace, observer) => world?.attachActivity(workspace, observer),
+			kindPulse: async (kind, observer) => world?.attachKindPulse(kind, observer),
+			movePulse: async (source, observer) => world?.attachMovePulse(source, observer),
 			// Asked only once the handle is open: the World exists then.
 			pi: () => world!.pi,
 			archived: async (source, observer) => world?.attachArchived(source, observer),
@@ -367,10 +379,48 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		// The store's own context while it is live: what effects after a commit and a kind's seeded thing run under.
 		let live: Ctx<P4Principal> | undefined;
 		/**
-		 * One write: its transaction under `ctx`, its check (when given) decided in its commit step, the World
+		 * A transaction of a write a restore refuses (`restores.ts`): refused at its turn on the line, so one that began
+		 * before a restore has committed and none after it runs. Every write of the store's data goes through it: `write`'s
+		 * and the records'.
+		 */
+		const gated: Transact = (body, ctx) =>
+			self.tx(async (tx) => {
+				restores.value.refuseWrite();
+				return body(tx);
+			}, ctx);
+		/**
+		 * One write (`gated`): its transaction under `ctx`, its check (when given) decided in its commit step, the World
 		 * following the commit before the write answers; then its effects (the file's head).
 		 */
-		const write = async <R>(
+		const write = <R>(fn: (tx: Tx, changes: Changes) => Promise<R>, ctx: Context, checked?: Checked): Promise<R> =>
+			writeIn(gated, fn, ctx, checked);
+		/**
+		 * Begins a restore by kind `kind` on the line (every write before it has committed, every one after it refuses),
+		 * answering its id. The transaction runs whatever the caller does, so a discarded one never leaves the gate up;
+		 * a caller cancelled while it waited, or before the answer, hears nothing of the gate, so it is ended here. A
+		 * caller still asks under a context nobody cancels (a lost answer would leave the gate up until the restart).
+		 */
+		const beginRestore = async (kind: KindName, ctx: Context): Promise<{ restore: RestoreId }> => {
+			let restore: RestoreId | undefined;
+			try {
+				await self.tx(async () => {
+					restore = restores.value.begin(kind);
+				}, withoutAbortSignal(ctx));
+			} catch (error) {
+				if (restore !== undefined) restores.value.end(restore);
+				throw error;
+			}
+			// Set by the transaction's callback, which ran (it answered).
+			const begun = restore!;
+			if (ctx.abortSignal?.aborted === true) {
+				restores.value.end(begun);
+				throw ctx.abortSignal.reason;
+			}
+			return { restore: begun };
+		};
+		/** `write` through `transact`: `gated` for every write but the cleanup of work begun before a restore. */
+		const writeIn = async <R>(
+			transact: Transact,
 			fn: (tx: Tx, changes: Changes) => Promise<R>,
 			ctx: Context,
 			checked?: Checked,
@@ -378,8 +428,9 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			const retired: Retired[] = [];
 			const removedPersons: PersonId[] = [];
 			const archivedUnder = new Set<WorkspaceId>();
+			const archivedRemoved = new Set<WorkspaceId>();
 			const cut = new Set<WorkspaceId>();
-			const result = await self.tx(async (tx) => {
+			const result = await transact(async (tx) => {
 				if (checked !== undefined) checks.put(tx, checked);
 				const retiring: Retiring = {
 					sources: new Set(),
@@ -393,6 +444,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					cut: [],
 					cleared: [],
 					archivedUnder,
+					archivedRemoved,
 					retiring,
 				};
 				const result = await fn(tx, changes);
@@ -411,6 +463,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			}, ctx);
 			// The archived lists the write changed, which no cache tells: asked now, after its commit.
 			if (archivedUnder.size > 0) world?.archivedChanged(archivedUnder);
+			if (archivedRemoved.size > 0) world?.archivedRemoved(archivedRemoved);
 			// A removal's cut ends the `made` of the workspaces it took off their live path: told before it answers.
 			if (cut.size > 0 && live !== undefined)
 				await pendingRun.cut((workspace) => tree.isUnder(workspace, cut), live);
@@ -432,12 +485,10 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 					deepest = at = child;
 				}
 			},
-			clear: async (workspace, kind, ctx) => {
-				await write(async (tx, changes) => {
-					await tree.clear(tx, changes, workspace, kind);
-					return null;
-				}, ctx);
-			},
+			// The cleanup of a removal committed before any restore began: a restore never holds it up.
+			clear: (workspace, kind, ctx) =>
+				writeIn(self.tx.bind(self), (tx, changes) => tree.clear(tx, changes, workspace, kind), ctx),
+			sweptArchived: () => world?.archivedSwept(),
 			hooks,
 			workspaceGoneNames: () =>
 				[...hooks.value].filter(([, { value }]) => value.workspaceGone !== undefined).map(([name]) => name),
@@ -484,6 +535,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			workspaceKinds: () => workspaceKinds.value,
 			hooks: () => hooks.value,
 			write: (fn, ctx, checked) => write(fn, ctx, checked),
+			refuseWrite: () => restores.value.refuseWrite(),
 			makeRefusal: async (workspace, caller, kind) => world!.makeRefusalNow(workspace, caller, kind),
 			asServer: (fn, context) => runtime.value.host.root(fn, context),
 			tree,
@@ -540,10 +592,14 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 		});
 		return {
 			...q,
-			make: ({ key, ...args }, ctx) =>
-				key === undefined
-					? make(makeStore, { ...args, makes: "thing" }, ctx)
-					: keyed.make(args.kind, key, (thing) => make(makeStore, { ...args, makes: "thing", thing }, ctx), ctx),
+			make: ({ key, ...args }, ctx) => {
+				if (args.fixed && (args.caller !== undefined || args.workspace !== world!.pi || key !== undefined))
+					throw invalid("args", "things: a fixed make requires server code, Pi as its workspace, and no key");
+				if (key === undefined) return make(makeStore, { ...args, makes: "thing" }, ctx);
+				// A keyed make claims its key before `make` runs: refused before the claim, as `make` refuses at its entry.
+				restores.value.refuseWrite();
+				return keyed.make(args.kind, key, (thing) => make(makeStore, { ...args, makes: "thing", thing }, ctx), ctx);
+			},
 			makeWorkspace: (args, ctx) => make(makeStore, { ...args, makes: "workspace" }, ctx),
 			remove: ({ caller, ...args }, ctx) =>
 				write(
@@ -618,6 +674,20 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			},
 			archivedOf: ({ workspaces }, ctx) => archivedOf(q, workspaces, ctx),
 			hasWorkspaceOfKind: ({ kind }, ctx) => hasWorkspaceOfKind(q, kind, ctx),
+			beginRestore: ({ kind }, ctx) => beginRestore(kind, ctx),
+			endRestore: async ({ restore }) => {
+				if (!restores.value.end(restore)) return null;
+				stuck.set(null);
+				// The seeded things a restore refused are made now (a kind loaded meanwhile is usable at once).
+				if (live !== undefined) void seeding.afterRestore(live);
+				return null;
+			},
+			markRestoreStuck: async ({ restore, problem }) => {
+				if (!restores.value.underWay(restore)) throw invalid("args", `things: restore ${restore} is not under way`);
+				stuck.set(problem);
+				return null;
+			},
+			stuckRestore: self.derive([stuck], ([now]) => now),
 			madePending: pendingRun.madePending(self),
 			rename: ({ thing, name, from }, ctx) =>
 				write((tx) => tree.rename(tx, thing, name), ctx, renameChecked(thing, from)),
@@ -711,6 +781,7 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 							// A live workspace only (an archived one is no workspace until restored), server code's too.
 							liveRefusal(asks.reads, workspace);
 							roleRowRefusal(asks.reads, rowAt(workspace, thing), party);
+							extrasRefusal(asks, { workspace, thing }, party, extras);
 						},
 					),
 				),
@@ -771,17 +842,6 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 						(asks) => addToGroupRefusal(asks.reads, args),
 					),
 				),
-			invitePreview: async ({ caller, workspace, target, role, group, agentsOn }) => {
-				// Read now, as the invite's check reads at its turn: the permission first, then the structure.
-				const reads = world!.listReads();
-				const permission = permitted(caller, (c) =>
-					allOf(shareCheck({ workspace, thing: target }, c), makeCheck(group, c)),
-				);
-				if (permission !== undefined && !permission.allowed(reads.rules)) throw permission.refusal();
-				inviteRefusal(caches, { workspace, target, group });
-				const asker = caller ?? SERVER_CALLER;
-				return reads.rules.invitePreview(workspace, { target, role, group, agentsOn }, reads.rules.who(asker));
-			},
 			createInvite: ({ caller, ...args }, ctx) =>
 				write(
 					(tx) => invites.create(tx, args),
@@ -843,7 +903,10 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 				// starts is queued ahead of this write). A write of other facts judges nothing.
 				const declared = declaredKind(args.kind)?.summary;
 				if (args.summary !== undefined && declared !== summaries.of(args.kind)) {
-					if (summaries.judge(args.kind, declared, live!)) world?.views.redeclaredFor([args.kind]);
+					if (summaries.judge(args.kind, declared, live!)) {
+						world?.views.redeclaredFor([args.kind]);
+						world?.summariesChanged([args.kind]);
+					}
 					forms.record(kinds.value, [args.kind], live!);
 				}
 				return write((tx) => facts.set(tx, args, declared), ctx);
@@ -877,12 +940,12 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 				});
 			},
 			checkRecordThing: ({ thing }, ctx) => self.tx((tx) => records.checkThing(tx, thing), ctx),
-			reserveRecord: (args, ctx) => self.tx((tx) => records.reserve(tx, args), ctx).catch(refusedRecordWrite),
-			commitRecord: (args, ctx) => self.tx((tx) => records.commit(tx, args), ctx).catch(refusedRecordWrite),
+			reserveRecord: (args, ctx) => gated((tx) => records.reserve(tx, args), ctx).catch(refusedRecordWrite),
+			commitRecord: (args, ctx) => gated((tx) => records.commit(tx, args), ctx).catch(refusedRecordWrite),
 			pendingRecord: ({ owner }, ctx) => self.tx((tx) => records.pending(tx, owner), ctx),
-			cancelPendingRecord: (args, ctx) => self.tx((tx) => records.cancelPending(tx, args), ctx),
+			cancelPendingRecord: (args, ctx) => gated((tx) => records.cancelPending(tx, args), ctx),
 			recordIsBound: (args, ctx) => self.tx((tx) => records.isBound(tx, args), ctx),
-			removeRecord: (args, ctx) => self.tx((tx) => records.remove(tx, args), ctx),
+			removeRecord: (args, ctx) => gated((tx) => records.remove(tx, args), ctx),
 		};
 	});
 }
@@ -1013,6 +1076,9 @@ function deleteOf(hooks: ReadonlyMap<KindName, TableItem<KindHook>>, { kind }: R
 	if (own === undefined) return WAIT;
 	return own.deleted === undefined ? NONE : { kind: "hook", deleted: own.deleted };
 }
+
+/** A transaction of the store under a context: its own (`self.tx`), or one a restore refuses (`gated`). */
+type Transact = <T>(body: (tx: Tx) => Promise<T>, ctx: Context) => Promise<T>;
 
 /** A kind without a hook, and one waiting for its kind (`DeleteOf`). */
 const NONE: DeleteOf = { kind: "none" };

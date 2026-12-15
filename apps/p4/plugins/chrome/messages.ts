@@ -1,6 +1,4 @@
-// The chrome's texts (everything that reaches the page is a message): the bar, the app switcher, the View sheet, a
-// title row's Settings, the Plugins chip, the connection, the account menu, the corner button, `/me` and its sign-ins,
-// the page's notes and what a view that throws shows.
+// The chrome's texts: everything that reaches the page is a message.
 
 import { formatTime } from "@earendil-works/p4/v1";
 import { chromePlugin } from "./plugin.ts";
@@ -18,11 +16,13 @@ export const messages = chromePlugin.messages({
 		plugin: "Page frame",
 		home: "Home",
 		apps: "Apps",
+		// The app list (`app-tiles.tsx`): each row's way in, and the search above many apps.
+		launch: "Launch",
+		searchApps: "Search apps",
 		more: "More",
-		view: "View",
 		settings: "Settings",
 		settingsOf: (name: string) => `Settings of ${name}`,
-		thisTab: "This tab",
+		closeSettings: "Close Settings",
 		pluginsChanged: (count: number) => (count === 1 ? "1 plugin changed" : `${count} plugins changed`),
 		applyFailed: "Apply failed",
 		restartNeeded: "Restart needed",
@@ -84,6 +84,14 @@ export const messages = chromePlugin.messages({
 		light: "Light",
 		dark: "Dark",
 		language: "Language",
+		textBigger: "Bigger text",
+		textSmaller: "Smaller text",
+		textReset: "Actual text size",
+		// The chrome's commands (`commands.tsx`, `plugins-commands.tsx`) beside the text size's.
+		openMe: "Open your page",
+		switchApp: "Switch app…",
+		applyPluginChanges: "Apply plugin changes",
+		restartServer: "Restart server",
 		browserLanguage: "Browser language",
 		unavailableLanguage: (locale: string) => `${locale} (not available)`,
 		owner: "Owner",

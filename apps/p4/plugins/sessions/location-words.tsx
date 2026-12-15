@@ -1,9 +1,8 @@
-// A location in plain words (the folder picker's trigger, a read-only row, the choices' recent folders): the machine
-// and the folder, the folder as `~/…` below the machine's home once that home is known (`Files`' followed `home`: the
-// files plugin's server object, as the person holds it, reaches the machine; one reference per page); a home that
-// can't be had leaves full paths, and says so where a choice depends on it.
+// A location in plain words: the machine and the folder, as `~/…` below the machine's home once that home is known.
+// The home is `Files`' followed `home` (it reaches the machine as the person holds it; one reference per page); a home
+// that can't be had leaves full paths, and says so where a choice depends on it.
 
-import type { FolderPath, WorkspaceId } from "@earendil-works/p4/v1";
+import { type FolderPath, fromHome, type WorkspaceId } from "@earendil-works/p4/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { Files } from "@earendil-works/p4/v1/files";
 import { useHeld, useMessages, useMessageText, useThings } from "@earendil-works/p4/v1/web";
@@ -13,7 +12,8 @@ import type { LocationPickerProps } from "./contract.web.ts";
 import { messages } from "./messages.ts";
 
 /**
- * A location in plain words: the machine and the folder (a pill: machine first; a row: folder first; a header's line:
+ * A location in plain words: the machine and the folder (a pill: machine first; a phrase: "~/webshop on build-box"; a
+ * row: folder first; a header's line:
  * machine first, on This device the folder alone, as the session's read-only line), the folder as `~/…` below the
  * machine's home once known; `null` This device's home (`~`), or `empty`'s words.
  */
@@ -32,7 +32,8 @@ export function LocationWords({
 /** The machine and the folder (see `LocationWords`), read from the machines, This device and the machine's home. */
 function Words({ workspace, value, look }: Pick<LocationPickerProps, "workspace" | "value" | "look">) {
 	const { t } = useMessages(messages);
-	const machines = useMachines(workspace);
+	const machinesHold = useMachines(workspace);
+	const machines = machinesHold.kind === "ready" ? machinesHold.rows : undefined;
 	const home = useHome(workspace, value?.machine);
 	const devices = useThings(workspace, { kind: ThisDevice });
 	// A machine no row names any more (deleted, out of reach): said so, once the machines are known.
@@ -43,6 +44,7 @@ function Words({ workspace, value, look }: Pick<LocationPickerProps, "workspace"
 				(machines === undefined ? "" : t("machineGone")));
 	const folder = value === null ? HOME : shortened(value.folder, home);
 	if (look === "row") return <>{t("machineFolder", folder, machine)}</>;
+	if (look === "phrase") return <>{t("folderOn", folder, machine)}</>;
 	// This device is where p4 runs: on a header's line its folder alone says where.
 	const here = value === null || (devices.kind === "ready" && devices.rows.some((row) => row.thing === value.machine));
 	return <>{look === "line" && here ? folder : t("machineFolder", machine, folder)}</>;
@@ -59,9 +61,7 @@ export type Home =
 
 /** `folder` as `~` or `~/…` when it is the known home or below it, else as it is. */
 export function shortened(folder: string, home: Home): string {
-	if (home.kind !== "known") return folder;
-	if (folder === home.home) return HOME;
-	return folder.startsWith(`${home.home}/`) ? `${HOME}${folder.slice(home.home.length)}` : folder;
+	return (home.kind === "known" ? fromHome(folder, home.home) : undefined) ?? folder;
 }
 
 /**

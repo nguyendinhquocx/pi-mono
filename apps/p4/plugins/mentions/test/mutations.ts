@@ -17,11 +17,11 @@ import { type Mutation, mutate } from "../../../test/mutate.ts";
 const M = "plugins/mentions";
 const WORKER = [`${M}/test/worker.test.ts`];
 const THINGS = [`${M}/test/things-type.test.ts`];
-// The page's rules on page stand-ins (`web.test.tsx`; ERNDL-1768): each `fails` is what the rule's failure prints,
+// The page's rules on page stand-ins (`web.stand-ins.test.tsx`; ERNDL-1768): each `fails` is what the rule's failure prints,
 // never a case's title: an assertion's message, an error the page reported (the case's teardown asserts them), or a
 // wait a mutant hangs, printed at the case's timeout by its line's source (`testing/page/waits.ts`). Without the
 // `@` entry's two spaces the probe's `@` entry no longer merges with it: the conflict is the rule's failure.
-const PAGE = [`${M}/test/web.test.tsx`];
+const PAGE = [`${M}/test/web.stand-ins.test.tsx`];
 const MARKS = ["plugins/transcript/test/mention-marks.test.ts"];
 
 /** The mutations, one per rule. */
@@ -220,8 +220,8 @@ const MUTATIONS: readonly Mutation[] = [
 	},
 	{
 		rule: "a late report for an older query, or from a retired source, is dropped",
-		file: "plugins/transcript/suggestions.tsx",
-		find: "\t\t\tif (found.query !== match.query || !sources.includes(source))\n\t\t\t\treturn seen === before.seen ? before : { ...before, seen };\n",
+		file: `${M}/reported-list.ts`,
+		find: "\t\t\tif (report.query !== query || !sources.includes(source)) return before;\n",
 		replace: "",
 		tests: PAGE,
 		fails: `shows('[data-suggestion="X now"]')`,
@@ -265,6 +265,14 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "",
 		tests: [`${M}/test/rank.test.ts`],
 		fails: "no words: no word match",
+	},
+	{
+		rule: "ERNDL-1793: a new query's search never waits on the old one (overlap, never busy)",
+		file: `${M}/mention-search.ts`,
+		find: "const { overlap } = useAction();",
+		replace: "const { run: overlap } = useAction();",
+		tests: PAGE,
+		fails: "probeSearches?.pla",
 	},
 ];
 

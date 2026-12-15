@@ -1,5 +1,5 @@
-// What the agents' `open` tool (`open-tool.ts`) leaves for the page (ERNDL-1314; target §6, §18): its installed name
-// and its call's `details`, which the card and the asker's auto-open (`openForAsker`) read. Browser-safe.
+// What the agents' `open` tool leaves for the page (target §6, §18): its installed name and its call's `details`.
+// Browser-safe.
 
 import {
 	agentTool,
@@ -17,7 +17,7 @@ export const OPEN_TOOL = agentTool(Workspace.name, "open");
 /**
  * An `open` call's details: the thing, and the person it was shown to with the name their message carried. Written by
  * the worker before its result, so a live slot has them. Where the thing lives is the reader's to find (the card
- * locates it from the session they read it in): where the agents found it may be a place the reader can't open.
+ * locates it as the reader): where the agents found it may be a place the reader can't open.
  */
 export type OpenDetails = {
 	readonly thing: ThingId;

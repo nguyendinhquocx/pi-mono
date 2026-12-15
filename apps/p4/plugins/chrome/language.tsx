@@ -40,7 +40,9 @@ export function LanguagePicker() {
 				disabled={action.pending}
 				{...popup}
 				onValueChange={(next: string | null) => {
-					if (next !== null) action.run((ctx) => set(next || null, ctx));
+					// The dropdown tells the value it shows again when that value's item leaves the list (an unavailable
+					// saved language, reset): nothing to write.
+					if (next !== null && next !== selected) action.run((ctx) => set(next || null, ctx));
 				}}
 			>
 				<Dropdown.Trigger aria-label={t("language")} data-preference-choice={Language.name}>
@@ -67,7 +69,7 @@ export function LanguagePicker() {
 }
 
 /** The languages `locales` offer (the preference contract's), each named in its own words. */
-function offeredLanguages(locales: readonly string[]): { readonly value: string; readonly label: string }[] {
+export function offeredLanguages(locales: readonly string[]): { readonly value: string; readonly label: string }[] {
 	const items: { readonly value: string; readonly label: string }[] = [];
 	for (const value of locales) {
 		// Catalog contributions can offer tags beyond the preference contract's bound, or tags that have no display name.

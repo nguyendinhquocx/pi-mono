@@ -1,12 +1,5 @@
-// p4's API v1 for server facets (`@earendil-works/p4/v1/server`): the base's names for server code and the packages it
-// pins, one instance per server. Chord's HTTP surface, sync layer, process locks and SQLite opener; Durable's and
-// pi-ai's roots whole, pi-env's and pi-mcp's clients; the registries the base serves (`Http`, `ServerRuntime`,
-// `ServerCommands`, ...), what a runner needs (the worker's control messages), the contract the route to session
-// workers holds (`SessionAccess`), the base's plugin state (applies, plugin rows, failures; read only), the token
-// helpers sign-ins use, `isJsonValue`; and the things layer's server side (target §3-§15: `thingServer`,
-// `workspaceServer` and their hooks, `Things`, `People`, `OneThing`, `ThingRecords` and `ThingCleanups`,
-// `PersonsRemoved`, `makeThing`, `thingIdFor`, `callerOf`, `givesTo`, `abortWhenLost`, the owner check `OwnerAccess`
-// and `admitOwner`). Built-in plugins' server contracts are `@earendil-works/p4/v1/server/<plugin>`.
+// p4's API v1 for server facets (`@earendil-works/p4/v1/server`): the base's names for server code.
+// It re-exports the packages it pins, one instance per server. Its things layer side: target §3-§15.
 
 import { createHash, randomBytes, timingSafeEqual } from "node:crypto";
 import {
@@ -78,6 +71,12 @@ export * from "@earendil-works/pi-ai";
 // pi-ai's names of the server's variables holding a provider's API key (`findEnvKeys`), for the login import's
 // server facet.
 export { findEnvKeys } from "@earendil-works/pi-ai/compat";
+// When pi-ai's built-in model data was generated, read from its manifest alone (no provider loaded): a remote catalog
+// is used only when it is newer.
+export { getBuiltinModelDataGeneratedAt } from "@earendil-works/pi-ai/providers/model-data-generated-at";
+// OpenRouter's per-key model list over a catalog, without loading the provider or its model data: a login's own catalog
+// (the providers plugin's account catalogs).
+export { personalizeOpenRouterCatalog } from "@earendil-works/pi-ai/providers/openrouter-user-models";
 export * from "@earendil-works/pi-durable";
 // Durable's environments, for server code that works with a machine's files (a machine's host, the backup's folder
 // target and its data directory).
@@ -85,14 +84,17 @@ export { type ExecutionEnv, FileError, type Result } from "@earendil-works/pi-du
 export { NodeExecutionEnv } from "@earendil-works/pi-durable/env/node";
 // pi-env's client, for machine kinds' connections (This device through its daemon, remote machines: an SSH host's
 // connection and its host-key trust, a Radius machine's relayed channel as a `Transport`), programs started there
-// with plain pipes (`openProcess`) and their kept terminals (`keptTerminals`, below); the daemons it starts are found by
+// with plain pipes (`openProcess`), their kept terminals (`keptTerminals`, below) and the HTTP requests sent from them
+// (`connectionFetch`, a machine host's `fetch`: `pi-env http` on its connection); the daemons it starts are found by
 // `piEnvDaemons` (exported below).
 export {
 	type AttachTerminalOptions,
 	acceptHostKey,
 	attachTerminal,
 	Connection,
+	type ConnectionFetch,
 	closeTerminal,
+	connectionFetch,
 	forgetHostKey,
 	type KeptTerminal,
 	LocalExecutionEnv,
@@ -113,7 +115,8 @@ export {
 	type TransportEvents,
 } from "@earendil-works/pi-env";
 // pi-mcp's client, for the MCP servers Pi's server connects to (the mcp plugin): over HTTP or as a program on This
-// device, with the errors a failed connect tells apart and the revision whose tool changes need a subscription.
+// device, with the errors a failed connect tells apart and the revision whose tool changes need a subscription; and a
+// server's namespace as pi names it, which a server's key (its sign-in's) starts with.
 export {
 	McpAuthRequiredError,
 	McpClient,
@@ -124,6 +127,7 @@ export {
 	McpSessionExpiredError,
 	McpTimeoutError,
 	type McpTransport,
+	mcpNamespace,
 	STATELESS_PROTOCOL_VERSION,
 	StdioTransport,
 	StreamableHttpTransport,
@@ -147,18 +151,21 @@ export {
 	startMcpSignIn,
 	waitForLoopbackSignIn,
 } from "@earendil-works/pi-mcp/oauth";
-// `ws`'s WebSocket client, for server code whose refused upgrade must say why (Node's own WebSocket hides the response's
-// status): a Radius machine's channel.
+// `ws`'s WebSocket client, for server code whose refused upgrade must say why (Node's own WebSocket hides the
+// response's status): a Radius machine's channel.
 export { WebSocket } from "ws";
 export { callerKey } from "../../app.ts";
 export { type PiEnvDaemons, piEnvDaemons } from "../../daemons.ts";
 // Data staged to replace this Pi's, taken at the next start (`ServerRuntime.restart`): a restore's.
-export { completeStaged, stagedDir } from "../../files.ts";
+export { completeStaged, stagedDir, unmarkStaged } from "../../files.ts";
+// The one minting point of a placed folder (`FolderPath`): a typed path as its machine spells it, through its env.
+export { placedFolder } from "../../placed-folder.ts";
 export { callerOf, callerOfPrincipal } from "../../things/callers.ts";
 export {
 	abortWhenLost,
 	Gives,
 	givesTo,
+	HasWorkspaceOfKind,
 	OneThing,
 	OwnerAccess,
 	People,
@@ -166,6 +173,7 @@ export {
 	type PersonsRemovedStep,
 	Redeemed,
 	RefusalReason,
+	RestoreId,
 	Spent,
 	type ThingCleanup,
 	ThingCleanups,
@@ -212,12 +220,24 @@ export { SessionAccess } from "./shared/session-access.ts";
 
 /** The server's process values, for plugins: what only the base has. */
 export type ServerRuntime = {
+	/**
+	 * The Pi's config directory: what a person writes, `pi.json`, the plugin root `plugins/` and a plugin's own file there
+	 * (the commands plugin's `keybindings.json`). Plugins read it, never write it. A stopgap until the configuration
+	 * work's `configFile` reads such files for plugins.
+	 */
+	readonly configDir: string;
 	/** The Pi's data directory (a real path, private): its stores, sign-ins and sockets. */
 	readonly dataDir: string;
 	/** The Pi's state directory (a real path, private): the background server's log. */
 	readonly stateDir: string;
 	/** The Pi's cache directory (a real path, private): what can be made again, such as Node's compile cache. */
 	readonly cacheDir: string;
+	/**
+	 * Where the server fetches live model catalogs (an origin: pi.dev unless `P4_MODEL_CATALOG` names another); `null`:
+	 * it fetches none (a test's server, or a bad `P4_MODEL_CATALOG`), its models the shipped ones and the saved
+	 * catalogs.
+	 */
+	readonly modelCatalogOrigin: string | null;
 	/**
 	 * This device's home folder (the server option `home`, `os.homedir()` unless given), a real path: the folder `~`
 	 * names on This device, where a new session works unless it names another.
@@ -248,11 +268,10 @@ export type ServerRuntime = {
 	/**
 	 * The base's one apply path (the control plugin's `apply` command and `ControlPlugins`' `apply()`): builds the
 	 * changed plugins and rolls them out (the server, the running workers through the runner's step, then the page),
-	 * records the outcome and answers both (`ApplyResult`: Chord's rollout, the base files changed since the start,
-	 * `restartNeeded`, which `p4 restart` applies, whether every base was compared, and the record). It first waits for
-	 * the bases' records (a release records none), bounded by `context` and the server's close. Applies run one at a
-	 * time: a call waits for the previous one; one whose context aborts before its rollout's first step builds or rolls
-	 * out nothing, and one aborted later stops waiting while its rollout runs to its end and is recorded.
+	 * records the outcome and answers it (`ApplyResult`). It first waits for the bases' records (a release records
+	 * none), bounded by `context` and the server's close. Applies run one at a time: a call waits for the previous one;
+	 * one whose context aborts before its rollout's first step builds or rolls out nothing, and one aborted later stops
+	 * waiting while its rollout runs to its end and is recorded.
 	 */
 	apply(context: Context): Promise<ApplyResult>;
 	/** The base's live view of plugins, for the control plugin's `ControlPlugins` (target §21). */
@@ -354,8 +373,7 @@ export type WorkerPluginsReport =
 	| { readonly kind: "exited"; readonly incarnation: WorkerIncarnation };
 
 /** The server's process values (`ServerRuntime`), served by the base. */
-// 2: `home` replaced `workRoot`. 3: `stateDir` and `cacheDir`.
-export const ServerRuntime = defineRegistry<never, ServerRuntime>("pi.server-runtime", { version: 3 });
+export const ServerRuntime = defineRegistry<never, ServerRuntime>("pi.server-runtime", { version: 4 });
 
 /**
  * A started session worker as the route gets it: the link to its host, and what to do when the route does not take that
@@ -477,7 +495,7 @@ export const SignedOutPageScripts = defineRegistry<SignedOutPageScript, string>(
 /**
  * A command the owner's `p4` runs on the server over the data directory's socket (`server.sock`: the control plugin's
  * `stop` and `apply`, the sign-in plugin's `owner-link`). Only the owner's OS user can reach that socket (the directory
- * is private; POSIX only, Windows: ERNDL-1059): a command runs for the owner, without a sign-in, for every process of
+ * is private; POSIX only): a command runs for the owner, without a sign-in, for every process of
  * that user (an agent's tools included). `args` are what the command line passed, as JSON (wire input: a command
  * checks them); its answer is sent as JSON.
  */

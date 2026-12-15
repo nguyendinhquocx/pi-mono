@@ -1,19 +1,15 @@
-// The restore of a Pi (ERNDL-1160; Cristina's d79d7329b), whoever asks for it (`restorePi`: the onboarding step, a
-// restore through a hand to another device, later a command): a whole Pi restored from a backup into an empty data
-// directory, before its server ever starts there. The server never restores itself: its own store is open while it
-// runs, and a session's worker may start with it (the start pass). So whatever restores runs it on the machine the Pi
-// will run on, then starts the Pi.
+// The restore of a Pi (`restorePi`): a whole Pi from a backup into an empty data directory, before its server starts.
+// The server never restores itself: its own store is open while it runs, and a session's worker may start with it. So
+// whatever restores runs it on the machine the Pi will run on, then starts the Pi.
 //
-// What it restores, read from the target alone (the rules about other Pis matter for a target several Pis' backups
-// share, an account; never for a folder, which is one Pi's): the server store a device left (`server-<device>`, the
-// backup's session index and the rest of that Pi's data), then every session whose latest slot that device wrote: a
-// session deleted there is gone from the target too, one another Pi continued since is that Pi's now, and a diverged
-// copy (`<session>.<id>`) is another Pi's version. Each store is pulled whole with Chord's `pullSession`; each
-// session's sync state is written where its worker's uploads look for it (`backup/<target id>/`, the target's id read
-// from the restored store), so its uploads go on with the same history. The server store's is not: the restored Pi gets
-// a device of its own, and its server store uploads anew under that name. The layout is the server's and the local
-// runner's: `<dataDir>/server/store.sqlite`, `<dataDir>/workers/<session>/store.sqlite`. Secrets need their keys: those
-// stay in the old machine's vault, so logins ask to sign in again.
+// It restores the server store a device left (`server-<device>`), then every session whose latest slot that device
+// wrote: one another Pi continued since is that Pi's now, and a diverged copy (`<session>.<id>`) is another Pi's
+// version (this matters for a target several Pis share, never for a folder, which is one Pi's). Each session's sync
+// state is written where its worker's uploads look for it, so its uploads go on with the same history. The server
+// store's is not: the restored Pi gets a device of its own, and its server store uploads anew under that name. The
+// layout is the server's and the local runner's. Secrets' keys stay in the old machine's vault, so logins ask to sign
+// in again, unless the restore is given the recovery key (the onboarding's, checked and written by the secrets plugin
+// before the mark, `onboarding.ts`).
 
 import { chmod, mkdir, mkdtemp, open, readdir, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
@@ -37,9 +33,9 @@ import { bookmarksOf } from "./uploader.ts";
  * The Pis' backups at `remote`, newest first, each by what the target's listing says: the name its server store's
  * description gives (the machine it ran on: `server-backup.ts`, `null` without one), when it last backed up (its
  * newest slot ending a store's history: its server store's or a session's), and its sessions: those whose history its
- * slot ends (`lastWriter`), the ones a restore takes (it reads each one's slots again as it pulls). A backup whose slots have no time (written before the target kept
- * one) has none, and comes last. What a restore offers to choose from (the onboarding's "which backup?", or
- * `--device`).
+ * slot ends (`lastWriter`), the ones a restore takes (it reads each one's slots again as it pulls). A backup whose
+ * slots have no time has none, and comes last. What a restore offers to choose from (the onboarding's "which
+ * backup?", or `--device`).
  */
 export async function backupsAt(remote: SessionSyncStore, context: Context): Promise<PiBackup[]> {
 	const stores = await storesAt(remote, context);
@@ -121,10 +117,14 @@ export class RestoreRefused extends Error {
 	}
 }
 
+/** How far a restore is: of the `total` sessions the target holds, `done` were looked at (pulled or not this Pi's). */
+export type Pulled = (done: number, total: number) => void;
+
 /**
  * Restores the Pi device `device` backed up to `remote` (any, when the target holds one Pi's backup only) into the
- * data directory `dataDir`, missing or empty, with `files` for its sync state. Refused (`RestoreRefused`) when the data
- * directory holds anything, when the target holds no Pi's backup, or several and `device` names none of them.
+ * data directory `dataDir`, missing or empty, with `files` for its sync state; `progress` hears how far it is once the
+ * server store is in, then after each session. Refused (`RestoreRefused`) when the data directory holds anything, when
+ * the target holds no Pi's backup, or several and `device` names none of them.
  */
 export async function restorePi(
 	dataDir: string,
@@ -132,6 +132,7 @@ export async function restorePi(
 	files: SyncFileSystem,
 	context: Context,
 	device?: string,
+	progress?: Pulled,
 ): Promise<Restored> {
 	// A restore writes a new Pi only, never over one: the data directory is missing or empty.
 	const there = await readdir(dataDir).catch((error: NodeJS.ErrnoException) => {
@@ -161,15 +162,20 @@ export async function restorePi(
 		}
 		const target = targetIdIn(serverStore);
 		const sessions: string[] = [];
-		await inTurns(candidates(stores), async (session) => {
+		const looked = candidates(stores);
+		let done = 0;
+		progress?.(done, looked.length);
+		await inTurns(looked, async (session) => {
 			// Its slots read now, not the listing read before: a session continued or deleted since is not taken.
-			if (lastSlot(await remote.list(session, context))?.device !== from) return;
-			const dir = join(dataDir, "workers", session);
-			await privateDirectory(dir);
-			// Without a target chosen at backup time no bookmark is kept: the first upload sends each store whole.
-			const state = target === undefined ? scratch : bookmarksOf(dir, target);
-			await pull(session, remote, join(dir, "store.sqlite"), new FileSyncStateStore(files, state), context);
-			sessions.push(session);
+			if (lastSlot(await remote.list(session, context))?.device === from) {
+				const dir = join(dataDir, "workers", session);
+				await privateDirectory(dir);
+				// Without a target chosen at backup time no bookmark is kept: the first upload sends each store whole.
+				const state = target === undefined ? scratch : bookmarksOf(dir, target);
+				await pull(session, remote, join(dir, "store.sqlite"), new FileSyncStateStore(files, state), context);
+				sessions.push(session);
+			}
+			progress?.(++done, looked.length);
 		});
 		// Pulled at once, so finished in any order: answered in id order.
 		return { device: from, sessions: sessions.sort() };
@@ -274,7 +280,7 @@ async function pull(
 function targetIdIn(serverStore: string): BackupTargetId | undefined {
 	const database = new DatabaseSync(serverStore, { readOnly: true });
 	try {
-		// The table's one row, whichever version wrote it (its key column is `id` at version 1, `slot` since).
+		// The table's one row, whichever version wrote it (its key column is `id` at version 1, `slot` later).
 		const row = database
 			.prepare(`SELECT target FROM "${backupPlugin.id("store")}:${backupPlugin.id("target")}" LIMIT 1`)
 			.get();

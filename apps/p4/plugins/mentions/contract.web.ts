@@ -1,23 +1,27 @@
-// The mentions plugin's contract for web facets (`@earendil-works/p4/v1/web/mentions`, target §18, §19): how the page
-// finds, shows and opens a mention type. A type's page side (`mentionType`) gives its group's heading and icon, a
-// `Source` (a component the composer's `@` and cmd+K render while a query is typed, which reports what it found per
-// query, never returns it), the chip a sent or composed mention of it shows, where a click on that chip goes, how a
-// path an answer wrote is read as a mention of it (`PathReader`), and the place a chip of it adds to where the
-// composer's sources look (`scope`: a workspace, a folder). `MentionTypes` holds them by type name, each with its
-// group: people and agents, things here (every kind opted in with `thingMention`, one group), or a group of its own. A
-// mention as the composer holds it (`MentionChip`, in drafts). Types, schemas and registrations only.
+// The mentions plugin's web contract (`@earendil-works/p4/v1/web/mentions`): how the page finds, shows, opens mentions.
+// A `Source` is a component rendered while a query is typed: it reports what it found per query, never returns it; the
+// list of their reports as the composer's `@` and the command menu's Go to show it (`useReportedList`).
 
 import {
+	arr,
+	bool,
+	type Ctx,
 	collect,
 	type FacetSelf,
 	type JsonValue,
 	lit,
 	type MessageData,
+	map,
+	nul,
+	num,
 	obj,
+	type P4Principal,
+	recursive,
 	type Static,
 	str,
 	type TableItem,
-	unknown,
+	union,
+	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import type { SentMention } from "@earendil-works/p4/v1/harness";
 import type { Destination, Target } from "@earendil-works/p4/v1/web";
@@ -26,8 +30,26 @@ import type { ComponentType, ReactElement, ReactNode } from "react";
 import { LABEL_MAX, type MentionScope, type MentionType, MentionTypeName, type MentionWhere } from "./contract.ts";
 import { mentionsPlugin } from "./plugin.ts";
 
+export {
+	carriesMentions,
+	type DraggedMentions,
+	dragMentions,
+	droppedMentions,
+} from "./mention-drag.ts";
 export { useMentionSearch } from "./mention-search.ts";
 export { byRank } from "./rank.ts";
+export {
+	groupOrder,
+	groupRank,
+	type ListGroup,
+	type ListItem,
+	type ListLimits,
+	type ListReport,
+	type ReportedList,
+	type ShownGroup,
+	type ShownList,
+	useReportedList,
+} from "./reported-list.ts";
 export { type ThingMentionPage, thingMention } from "./things-web.ts";
 
 /** A type's page side: how `@` and cmd+K find it, how a mention of it looks, where a click on one goes. */
@@ -37,7 +59,10 @@ export type MentionTypePage<R extends JsonValue> = {
 	readonly icon: ComponentType;
 	/** What matches a query, rendered while one is typed; none: never suggested (a type only code inserts). */
 	readonly source?: ComponentType<SourceProps<R>>;
-	/** How a mention of it shows; none: the generic chip (its icon and label, its title as the tooltip). */
+	/**
+	 * How a mention of it shows; none: the generic chip (its icon and label, its title as the tooltip). A sent chip that
+	 * opens is named by what this chip reads aloud, then what it is (`describe`): it reads its visible words first.
+	 */
 	readonly chip?: ComponentType<ChipProps<R>>;
 	/**
 	 * Where a click on a sent mention of `subject` (labelled `label`) goes; `where` is the chip's. None, or `undefined`
@@ -46,6 +71,17 @@ export type MentionTypePage<R extends JsonValue> = {
 	readonly open?: (subject: R, label: string, where: MentionWhere) => OpenAt | undefined;
 	/** What a screen reader says a chip of `subject` is ("person"); none: the title. */
 	readonly describe?: (subject: R) => MessageData;
+	/**
+	 * The text a sent chip of `subject` (labelled `label`) dragged out carries for targets other than this origin's page
+	 * (a field, a terminal, another app): a file's full path. None: the address a click on it opens, else `@<label>`.
+	 */
+	readonly dragText?: (subject: R, label: string) => string;
+	/**
+	 * The file a mention of `subject` (labelled `label`) dragged out of the page is, read in workspace `from` (where the
+	 * drag started), for a host that puts files where a drag is dropped (the apps: a file in Finder). None, or
+	 * `undefined` for a subject (a folder): it carries only its text.
+	 */
+	readonly dragFile?: (subject: R, label: string, from: WorkspaceId) => DragFile | undefined;
 	/**
 	 * The place a chip of `subject` (labelled `label`) adds to where the composer's sources look (a workspace, a
 	 * folder); `where` is the composer's own. None, or `undefined` for a subject: the chip adds none.
@@ -60,6 +96,15 @@ export type MentionTypePage<R extends JsonValue> = {
 	readonly pathReader?: ComponentType<PathReaderProps<R>>;
 };
 
+/**
+ * A file a mention dragged out of the page is (`MentionTypePage.dragFile`): the name it is written as, and its
+ * single-use download address, made when the host asks for it, with `ctx` (the asker's: live while it asks).
+ */
+export type DragFile = {
+	readonly name: string;
+	readonly url: (ctx: Ctx<P4Principal>) => Promise<string>;
+};
+
 /** What a type's `PathReader` is rendered with: where the conversation shows, and where it reports its `read`. */
 export type PathReaderProps<R extends JsonValue> = {
 	readonly where: MentionWhere;
@@ -72,7 +117,14 @@ export type PathReaderProps<R extends JsonValue> = {
  * from the home folder `~/…`, or relative to where the conversation works): a subject, or `undefined` when it names
  * nothing the reader may open (the words stay as written); it rejects when it can't be asked now (asked again later).
  */
-export type PathRead<R extends JsonValue> = (path: string) => Promise<R | undefined>;
+export type PathRead<R extends JsonValue> = (path: string) => Promise<PathSubject<R> | undefined>;
+
+/**
+ * What a path names, as its reader found it: the mention's subject, and how its chip is labelled from the words that
+ * wrote it (the words themselves, or as the type labels such a mention: a folder's with a slash at its end, which says
+ * where a click on it goes).
+ */
+export type PathSubject<R extends JsonValue> = { readonly subject: R; readonly label: (written: string) => string };
 
 /**
  * What a source is rendered with: the query, where the composer is, the place it looks in (`scope`: the list renders a
@@ -159,6 +211,14 @@ export type ChipTooltipProps = {
 export type MentionOutcome = SentMention["outcome"];
 
 /**
+ * A mention's subject as a chip holds it: a JSON value, whichever type's (its type's own schema checks it when it is
+ * sent), so a draft holding chips is data its slot can store.
+ */
+const ChipSubject = recursive<JsonValue>(mentionsPlugin.id("json"), (self) =>
+	union([str(), num(), bool(), nul(), arr(self), map(self)]),
+);
+
+/**
  * A mention as the composer holds it (an Elanor chip: `id` is the editor's, one per chip), every type alike: people,
  * things, files. Stored in drafts.
  */
@@ -167,7 +227,7 @@ export const MentionChip = obj({
 	id: str(),
 	label: str({ min: 1, max: LABEL_MAX }),
 	type: MentionTypeName,
-	subject: unknown(),
+	subject: ChipSubject,
 });
 
 /** A mention as the composer holds it (see `MentionChip`). */

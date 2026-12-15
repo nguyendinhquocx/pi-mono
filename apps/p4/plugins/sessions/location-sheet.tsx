@@ -1,24 +1,20 @@
-// The folder picker's choices (`LocationChoices`, inside `LocationPicker`'s popover or sheet), one sheet in two states.
-// Choosing: the machines the person may use where it is used (This device first, then the others by name; an offline
-// one greyed and not offered), a tap only showing that machine's folders below; then on the chosen machine its home,
-// the person's recent folders there (`RecentFolders`, up to five, newest first) and Browse…; a tap on a folder picks it.
-// Browsing (Browse…): the files plugin's folder picker (`FolderPicker`, `/v1/web`) drawn inline here, on the chosen
-// machine, opening at the folder shown (the value's on that machine, else the home), under a bar with Back and the
-// machine's name; its "Use …" picks the folder it shows. Without the files plugin there is no Browse…. Browsing is a
-// state of the sheet, not a history step: its Back returns to the choosing state, the page's Back closes the sheet.
-// Only a machine the person may use and that is online is the one whose folders show (the value's, else This device,
-// else the first): one gone offline or out of reach is never picked from or named as another; with none, the sheet
-// says so. Recent folders or a home that can't be read say so too.
+// The folder picker's choices (`LocationChoices`, inside `LocationPicker`'s popover or sheet): choosing and browsing.
+// A browsed folder is placed by the machine first (`Files.folder`): a location stores the machine's spelling. Back, a
+// newer pick or the sheet's close drops an answer still out. Browsing is a state of the sheet, not a history step: its
+// Back returns to choosing, the page's Back closes the sheet.
+//
+// Only a machine the person may use and that is online shows its folders: one gone offline or out of reach is never
+// picked from or named as another.
 
 import { Button, Stack, Text } from "@earendil-works/elanor-react";
-import type { FolderPath, WorkspaceId } from "@earendil-works/p4/v1";
+import { type FolderPath, type WorkspaceId, withAbortSignal } from "@earendil-works/p4/v1";
 import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
+import { Files } from "@earendil-works/p4/v1/files";
 import type { Location } from "@earendil-works/p4/v1/harness";
 import {
 	CheckIcon,
 	ChevronLeftIcon,
 	ChevronRightIcon,
-	ChoiceList,
 	ChoiceRow,
 	ComputerIcon,
 	ErrorLine,
@@ -26,6 +22,8 @@ import {
 	HistoryIcon,
 	HomeIcon,
 	RowHeading,
+	RowList,
+	useAction,
 	useComponent,
 	useHeld,
 	useMessages,
@@ -33,14 +31,14 @@ import {
 } from "@earendil-works/p4/v1/web";
 import { useMachines } from "@earendil-works/p4/v1/web/environments";
 import { FolderPicker } from "@earendil-works/p4/v1/web/files";
-import { useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import styles from "./location-picker.module.css";
 import { shortened, useHome } from "./location-words.tsx";
 import { messages } from "./messages.ts";
 import { RecentFolders } from "./own.ts";
 
 /** A machine's row as `useMachines` answers it. */
-type MachineRow = NonNullable<ReturnType<typeof useMachines>>[number];
+type MachineRow = Extract<ReturnType<typeof useMachines>, { kind: "ready" }>["rows"][number];
 
 /**
  * The choices (see the file's head): `onPick` gets the folder picked; `nullIsHome`, whether a `null` value is This
@@ -59,7 +57,8 @@ export function LocationChoices({
 }) {
 	const devices = useThings(workspace, { kind: ThisDevice });
 	const device = devices.kind === "ready" ? (devices.rows[0]?.thing as MachineId | undefined) : undefined;
-	const machines = useMachines(workspace);
+	const machinesHold = useMachines(workspace);
+	const machines = machinesHold.kind === "ready" ? machinesHold.rows : undefined;
 	const [chosen, setChosen] = useState<MachineId | undefined>(value?.machine);
 	// Browsing a machine from a folder (`null`: its home); `undefined` while choosing.
 	const [browsing, setBrowsing] = useState<{ readonly machine: MachineId; readonly start: FolderPath | null }>();
@@ -132,7 +131,7 @@ function Choose({
 	return (
 		<Stack className={styles.choices} data-sessions-location-choose="" gap="xxSmall">
 			<RowHeading>{t("machineHeading")}</RowHeading>
-			<ChoiceList>
+			<RowList>
 				{rows.map((row) => {
 					const offline = row.status === "unavailable";
 					const current = row.machine === machine?.machine;
@@ -149,7 +148,7 @@ function Choose({
 						/>
 					);
 				})}
-			</ChoiceList>
+			</RowList>
 			{machine === undefined ? (
 				<Text data-sessions-location-none="">{t("noMachine")}</Text>
 			) : (
@@ -188,7 +187,7 @@ function Folders({
 	const { t } = useMessages(messages);
 	const home = useHome(workspace, machine.machine);
 	const held = useHeld(RecentFolders, { machine: machine.machine }, FOLDERS);
-	const recent = held.kind === "ready" ? held.held.data.folders : undefined;
+	const recent = held.kind === "ready" ? held.held.data.folders.rows : undefined;
 	const homeFolder = home.kind === "known" ? home.home : undefined;
 	const current = (folder: FolderPath) =>
 		value === null
@@ -200,7 +199,7 @@ function Folders({
 	return (
 		<>
 			<RowHeading>{t("folderOnMachine", machine.name)}</RowHeading>
-			<ChoiceList>
+			<RowList>
 				<ChoiceRow
 					current={homeFolder !== undefined && current(homeFolder)}
 					data={{ "data-sessions-location-home": "" }}
@@ -240,12 +239,15 @@ function Folders({
 						onChoose={() => onBrowse(shownFolder)}
 					/>
 				) : null}
-			</ChoiceList>
+			</RowList>
 			{/* The recent folders that can't be read say so, never shown as none. */}
 			{held.kind === "failed" ? <ErrorLine text={held.error} /> : null}
 		</>
 	);
 }
+
+/** What the browsing state reads of `Files`: nothing, it only asks. */
+const NO_READ = [] as const;
 
 /**
  * The browsing state: the files plugin's folder picker on `machine`, inline, at `start` (see the file's head); once the
@@ -269,7 +271,30 @@ function Browse({
 }) {
 	const { t } = useMessages(messages);
 	const Picker = useComponent(FolderPicker);
+	const hold = useHeld(Files, { workspace, machine }, NO_READ);
+	const [error, setError] = useState<string>();
+	// The placing under way (its cancel): a newer pick and the browsing's end (Back, the sheet's close) cancel it, so a
+	// late answer picks nothing.
+	const placing = useRef<() => void>(undefined);
+	useEffect(() => () => placing.current?.(), []);
+	const files = hold.kind === "ready" ? hold.held.plain : undefined;
+	// A newer pick goes at once (`overlap`), the placing before it cancelled.
+	const action = useAction(files);
 	if (Picker === undefined) return null;
+	// The picker hands back the folder it shows; the machine places it (the spelling a location stores).
+	const pick = (held: NonNullable<typeof files>, path: string) => {
+		placing.current?.();
+		setError(undefined);
+		const placed = new AbortController();
+		placing.current = () => placed.abort();
+		void action
+			.overlap((ctx) => held.folder({ path }, withAbortSignal(placed.signal, ctx)))
+			.then((folder) => {
+				if (placed.signal.aborted) return;
+				if (folder.kind === "done") onPick(folder.value);
+				else setError(folder.error);
+			});
+	};
 	return (
 		<Stack align="stretch" className={styles.choices} data-sessions-location-browsing="" gap="xxSmall">
 			<div className={styles.bar}>
@@ -291,12 +316,14 @@ function Browse({
 					frame="inline"
 					machine={machine}
 					onClose={onBack}
-					// The picker hands back a resolved full path: a folder path.
-					onPick={(path) => onPick(path as FolderPath)}
+					// The picker shows a folder to use only while this same hold is ready; unavailable or failed (Use
+					// withdrawn), it says why itself.
+					onPick={(path) => files !== undefined && pick(files, path)}
 					workspace={workspace}
 					{...(start === null ? {} : { start })}
 				/>
 			)}
+			<ErrorLine text={error} />
 		</Stack>
 	);
 }

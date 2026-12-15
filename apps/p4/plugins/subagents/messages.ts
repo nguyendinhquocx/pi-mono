@@ -1,6 +1,4 @@
-// The subagents plugin's texts people see (decision 65): its title, the subagent tools' title and their tick's label
-// (as Share's preview shows it), and the page's words: the bar, the list, a subagent's breadcrumb and the tool's card.
-// Imported by the kind and the web facet.
+// The subagents plugin's texts people see: its title, the subagent tools' title and tick label, and the page's words.
 
 import { subagentsPlugin } from "./plugin.ts";
 
@@ -33,6 +31,12 @@ export const messages = subagentsPlugin.messages({
 		archive: "Archive",
 		restore: "Restore",
 		unavailable: "Not available",
+		// The command menu's conversation commands (`conversation-commands.tsx`).
+		switchConversation: "Switch conversation…",
+		backToMain: "Back to main conversation",
+		archiveSubagent: "Archive subagent",
+		conversations: "Conversations",
+		mainConversation: "Main conversation",
 		// A subagent's breadcrumb, the title of a session view bound to it.
 		back: "Back to the main conversation",
 		// The subagent tool's card.

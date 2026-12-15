@@ -125,7 +125,7 @@ export async function areaWorld(
 	await opened(w, async () => {
 		await recordHistory(w.page);
 		await w.page.open(address(deployFix, piece));
-		await w.page.browser.wait(`document.querySelector("[data-coding-side-toggle='${NOTES}']") !== null`);
+		await w.page.browser.wait(`document.querySelector("[data-coding-add]") !== null`);
 	});
 	return { w, deployFix };
 }
@@ -146,7 +146,7 @@ export async function goneWorld(
 		await w.page.server.apply(context);
 		await recordHistory(w.page);
 		await w.page.open(address(deployFix));
-		await w.page.browser.wait(`document.querySelector("[data-coding-side-toggle='${GONE}']") !== null`);
+		await w.page.browser.wait(`document.querySelector("[data-coding-add]") !== null`);
 	});
 	return { w, deployFix, file };
 }

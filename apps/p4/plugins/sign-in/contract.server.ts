@@ -1,8 +1,5 @@
-// The sign-in plugin's contract for server code (`@earendil-works/p4/v1/server/sign-in`, target §10): `SignIns` (the
-// sign-ins: one row each, a token `<id>.<secret>` whose secret is kept only as its hash), `SignInFlow` (what a provider
-// calls once someone proved who they are: an identity to a person, a sign-in issued) and `SignInProviders` (the
-// registry each provider contributes its title and routes to, served under `/_p4/sign-in/<name>/`). Server code only:
-// none of them checks a caller.
+// The sign-in plugin's contract for server code (`@earendil-works/p4/v1/server/sign-in`, target §10).
+// A token is `<id>.<secret>`, its secret kept only as its hash. Server code only: none of them checks a caller.
 
 import type { Ctx } from "@earendil-works/p4/v1";
 import {
@@ -15,6 +12,7 @@ import {
 	obj,
 	oneOf,
 	opt,
+	ordered,
 	P4Principal,
 	PersonId,
 	queries,
@@ -24,6 +22,7 @@ import {
 	union,
 } from "@earendil-works/p4/v1";
 import type { HttpRequest, HttpResponse } from "@earendil-works/p4/v1/server";
+import { PersonSignIns } from "./contract.ts";
 import { signInPlugin } from "./plugin.ts";
 
 /** Where every provider's routes live: `/_p4/sign-in/<name>/` and below, public. */
@@ -56,11 +55,12 @@ export const UrlTokenLasts = oneOf("once", "hour", "day");
 export type UrlTokenLasts = Static<typeof UrlTokenLasts>;
 
 /**
- * The server's sign-ins (one per server): their rows as named queries, issue, verify, revoke, and URL tokens for
- * navigations that carry no header (a download, a terminal attach, a media element's reads).
+ * The server's sign-ins (one per server): their rows as named queries, every person's counted (`people`), issue,
+ * verify, revoke, and URL tokens for navigations that carry no header (a download, a terminal attach, a media
+ * element's reads).
  */
 export const SignIns = signInPlugin.local("sign-ins", {
-	version: 1,
+	version: 2,
 	params: {},
 	members: {
 		/**
@@ -72,6 +72,11 @@ export const SignIns = signInPlugin.local("sign-ins", {
 			ofIdentity: obj({ provider: str(), subject: str() }),
 			all: obj({}),
 		}),
+		/**
+		 * Every person's sign-ins counted: one row per person with at least one, by person id, live; a sign-in used, made
+		 * or ended changes only its person's row.
+		 */
+		people: ordered(PersonSignIns, { key: ["person"], order: ["person"] }),
 		/**
 		 * A new sign-in for person `person` (named `name` now) as identity (`provider`, `subject`): its id and its
 		 * token (shown once, kept only hashed). The principal it authenticates as is that person's, with the sign-in's

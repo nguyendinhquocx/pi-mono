@@ -1,17 +1,14 @@
-// The corner button (decision 64): a view that takes the whole page (`area: "page"`) keeps one button no view can
-// hide, with Home (no π is drawn there), the app switcher's apps and the account's entries: a menu on a wide viewport
-// (`DesktopCorner`, Home and the apps its link items: Ctrl or middle click opens them elsewhere, Copy link copies them),
-// the apps sheet on a phone (`PhoneCorner`). The frame mounts one of the two by the viewport, so the sheet's history
-// entry goes with the phone's button when the viewport widens (no sheet stays open unseen). A failed Sign out shows
-// under Sign out, in the menu on a wide viewport (it stays open), in the sheet on a phone.
+// The corner button: a whole-page view (`area: "page"`) keeps one button no view can hide, with Home (no π there).
+// The frame mounts the menu or the phone's sheet by the viewport, so the sheet's history entry goes with the phone's
+// button when the viewport widens (no sheet stays open unseen).
 
-import { IconButton, Menu } from "@earendil-works/elanor-react";
+import { IconButton } from "@earendil-works/elanor-react";
 import {
 	Apps,
 	CheckIcon,
 	homePath,
+	Menu,
 	MenuIcon,
-	type PageShown,
 	PiMark,
 	useAction,
 	useLinkHref,
@@ -21,6 +18,7 @@ import {
 	useRegistry,
 	useSheet,
 } from "@earendil-works/p4/v1/web";
+import type { PageShown } from "@earendil-works/p4/v1/web/kit";
 import { AccountItems } from "./account-menu.tsx";
 import styles from "./corner-button.module.css";
 import { messages } from "./messages.ts";
@@ -60,7 +58,7 @@ export function DesktopCorner({ page }: { readonly page: PageShown }) {
 	const drawing = page.kind === "app" ? page.app.id : undefined;
 	return (
 		<div className={styles.corner}>
-			<Menu.Root {...popup}>
+			<Menu.Root popup={popup}>
 				<Menu.Trigger
 					data-corner-button="desktop"
 					render={<IconButton aria-label={t("menu")} hierarchy="secondary" />}

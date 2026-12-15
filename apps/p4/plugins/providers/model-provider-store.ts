@@ -1,44 +1,41 @@
-// The model providers' server store keeps an opaque Secrets token and account metadata per thing, including the
-// Pi's own Radius sign-in. A linked provider keeps no token and only the Radius plugin authorizes it. Each sign-in
-// selects a new secret; the named query each holder reads leaves out its token. Only the server resolves credentials.
+// The model providers' store on the server: an opaque Secrets token and account metadata per model provider.
+// Each sign-in selects a new secret; the named query each holder reads leaves out its token. Only the server resolves
+// credentials.
 //
-// A login may follow an environment variable (its source, `LoginSource`; the login import makes such logins): its key
-// is pi-ai's API key like a typed one, and whoever follows the variable hands its new value (`keyChanged`), which
-// writes a new secret and selects it only while the row still selects the one it compared, so a sign-in again or a
-// newer value that won meanwhile keeps its own (never written over at the row's token: a store a reload replaced may
-// still be writing). A sign-in again sets the source anew: a typed key's ends the following. A stored key that can't be
-// read (a restored Pi's, sealed by the old machine's vault) counts as another: the login works again by itself. Keys
-// are compared here only, never logged or answered; the log names the variable alone. The variables whose changes are
-// not picked up now (the follower's watch failed) are kept in memory (`notFollowed`), for the logins' `source`: the
-// shell environment plugin's next start (a reload or the server's start) follows them again.
+// A login following an environment variable gets its new value through `keyChanged`, which writes a new secret and
+// selects it only while the row still selects the one it compared: a sign-in again or a newer value that won meanwhile
+// keeps its own (never written over at the row's token: a store a reload replaced may still be writing; and a new
+// secret, not a rotation, so the login's own catalog of the old key no longer counts and is fetched again). A sign-in
+// again sets the source anew: a typed key's ends the following. A stored key that can't be read (a restored Pi's,
+// sealed by the old machine's vault) counts as another: the login works again by itself. Keys are compared here only,
+// never logged or answered; the log names the variable alone. The variables not followed now (`notFollowed`) are kept
+// in memory only: the shell environment plugin's next start follows them again.
 //
-// A provider may refuse its old refresh token after rotating it. The row's lease serializes refresh across reloads, and
-// background writes outlive the caller and store object. A refresh updates only the secret it leased. Its metadata
-// updates and lease release count only while the row still selects that token. A lease of a server host that is gone
-// holds nothing; one still running never has its refresh token sent a second time.
+// A request's auth refreshes the credential under its row's lease (`stored-credential.ts`), one request at a time per
+// model provider.
+//
+// A login's own model catalog (OpenRouter's per key, a Radius login's from its gateway: `account-catalog.ts`) is a row of
+// its own table (`AccountCatalogs`), never read with the login's row: a request's auth reads the login's row, and a
+// catalog can be hundreds of models. It records the secret it was fetched with (`token`) and is saved only while the
+// login's row still selects that secret (`saveCatalog`); it counts only while it still does, so whatever selects a new
+// one (a sign-in again, a followed variable's new key) leaves it behind without touching it, and a rotation, written at
+// the same token, keeps it. Rows left behind go as the store opens and with their login. Only the login's account reads
+// them (`model-provider-account.ts`), through queries of their own.
 
 import {
-	type Api,
-	type AuthContext,
-	type AuthResult,
 	arr,
 	BACKGROUND_CONTEXT,
 	bool,
 	type Context,
 	type Credential,
-	type CredentialStore,
 	type Ctx,
 	EpochMs,
-	epochNow,
 	eq,
 	evolveTable,
 	type FacetHost,
 	gt,
-	type Host,
 	invalid,
-	isChordError,
 	json,
-	type Model,
 	NO_TIME,
 	nul,
 	type P4Principal,
@@ -46,28 +43,38 @@ import {
 	type Provider,
 	query,
 	reportError,
-	sleep,
 	str,
-	ThingId,
 	type Tx,
 	union,
 	uuidv7,
 } from "@earendil-works/p4/v1";
-import { createModels, ModelsError, ServerRuntime } from "@earendil-works/p4/v1/server";
+import { ServerRuntime } from "@earendil-works/p4/v1/server";
 import { saveSignInCredential } from "@earendil-works/p4/v1/server/auth";
-import { MAX_SECRET_VALUE_BYTES, Secrets, withSecret } from "@earendil-works/p4/v1/server/secrets";
-import { ModelProviderTypes } from "./contract.server.ts";
+import { Secrets, valueUnavailable, withSecret } from "@earendil-works/p4/v1/server/secrets";
+import { AccountCatalog } from "./catalog-models.ts";
+import { type CredentialRow, ModelProviderTypes } from "./contract.server.ts";
+import { type LoginSource, ModelId, type PromptCache, ProviderId, ProviderTypeId, SignInMethod } from "./contract.ts";
 import {
-	type LoginSource,
-	ModelId,
-	type ProviderId,
-	ProviderTypeId,
-	type RequestAuth,
-	SignInMethod,
-} from "./contract.ts";
-import { messages } from "./messages.ts";
-import { DeviceId, ModelProviderStore, type ProviderChange, type ProviderSignIn, STORED } from "./own.server.ts";
+	type CarriedLogin,
+	DeviceId,
+	type LoginPlace,
+	ModelProviderStore,
+	type ProviderSignIn,
+	STORED,
+} from "./own.server.ts";
 import { providersPlugin } from "./plugin.ts";
+import { changedPromptCache } from "./prompt-cache.ts";
+import { catalogModelsOf } from "./provider-catalog.ts";
+import {
+	authorizeStored,
+	decodeCredential,
+	modelsOf,
+	nameOf,
+	RELEASED,
+	settleStored,
+	unusable,
+	writeCredential,
+} from "./stored-credential.ts";
 import { Turns } from "./turns.ts";
 
 /**
@@ -78,7 +85,7 @@ import { Turns } from "./turns.ts";
 export const RowsV1 = providersPlugin.table("model-providers", {
 	version: 1,
 	columns: {
-		provider: ThingId,
+		provider: ProviderId,
 		providerType: ProviderTypeId,
 		method: json(SignInMethod, { version: 1 }),
 		token: str(),
@@ -90,31 +97,50 @@ export const RowsV1 = providersPlugin.table("model-providers", {
 });
 
 /**
- * Version 2: the environment variable its key follows (`variable`, `""`: none, the key used as stored; rows from
- * before have none), indexed to find a variable's logins.
+ * Version 2: the environment variable its key follows (`variable`, `""`: none, the key used as stored; version 1's
+ * rows have none), indexed to find a variable's logins.
  */
 const RowsV2 = evolveTable(RowsV1, (t) =>
 	t.add("variable", str({ default: "" })).index("by_variable", ["variable", "provider"]),
 );
 
 /**
- * Version 3: `linked` on a provider with no credential of its own; `signIn` only on the Pi's own Radius thing.
- * Existing logins own their credentials, neither linked nor the Pi's own sign-in.
+ * Version 3: `linked` on a provider with no credential of its own (made by the Radius plugin), `signIn` only on that
+ * plugin's own credential (its thing's id as `provider`). Version 4 drops both.
  */
-const Rows = evolveTable(RowsV2, (t) =>
+export const RowsV3 = evolveTable(RowsV2, (t) =>
 	t
 		.add("linked", bool({ default: false }))
 		.add("signIn", str({ default: "" }))
 		.index("by_sign_in", ["signIn", "provider"]),
 );
 
-/** Index `by_sign_in`: only the Pi's own sign-in has a nonempty id. */
-const radius = query(Rows)
-	.where((row) => gt(row.signIn, ""))
-	.orderBy((row) => row.signIn);
+/**
+ * Version 4: every row is a model provider's own login. Version 3's rows that are not (linked rows, without a token,
+ * and the Radius plugin's credential, whose token is cleared here) are left without a token, which no login has: the
+ * store deletes them as it opens (the Radius plugin keeps its credential itself, signed in again once).
+ */
+export const RowsV4 = evolveTable(RowsV3, (t) =>
+	t
+		.update({ where: (row) => gt(row.signIn, ""), set: { token: "" } })
+		.drop("linked")
+		.drop("signIn"),
+);
 
-// The built-in pi-ai id of both the Radius thing's credential and the provider linked to it.
-const RADIUS = "radius" as ProviderTypeId;
+/**
+ * Version 5: its prompt cache settings (`PromptCache`): `longCache` for the long retention, `warmCache` whether a
+ * session's worker keeps the cache warm; version 4's rows have the defaults (`DEFAULT_PROMPT_CACHE`).
+ */
+const Rows = evolveTable(RowsV4, (t) =>
+	t.add("longCache", bool({ default: false })).add("warmCache", bool({ default: true })),
+);
+
+/** Each login's own model catalog (see the file's head): its model provider, the secret it was fetched with, the catalog. */
+const AccountCatalogs = providersPlugin.table("account-catalogs", {
+	version: 1,
+	columns: { provider: ProviderId, token: str(), catalog: json(AccountCatalog, { version: 1 }) },
+	key: ["provider"],
+});
 
 /** This Pi's device id (`device`), one row (`slot` `"pi"`), made by the first sign-in that needs it. */
 const Device = providersPlugin.table("device", {
@@ -126,44 +152,40 @@ const Device = providersPlugin.table("device", {
 /** The one device row's slot. */
 const PI_SLOT = "pi";
 
-/**
- * No ambient credentials: a model provider resolves only what it stored, never the server's environment variables or
- * files (the Pi's own keys become model providers of their own).
- */
-const NO_AMBIENT: AuthContext = { env: async () => undefined, fileExists: async () => false };
-
-/**
- * How long a model provider needing sign-in is refused at once before one request tries again: pi-ai reports a
- * refresh refusal and a network failure alike.
- */
-const RETRY_AFTER_MS = 2 * 60_000;
-
-/** Bounds waiting for an existing refresh and sets how often the waiter checks. */
-const WAIT_MS = 60_000;
-const POLL_MS = 50;
-
-/** A lease released: nobody holds the model provider. */
-const RELEASED = { holder: "" } as const;
-
-/** Whether authorization discovered that the selected credential needs sign-in again. */
-type Authorization = { needsSignIn: boolean };
-
 /** Serves `ModelProviderStore` on `host`. */
 export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 	host.serve(
 		ModelProviderStore,
 		(_params, self) => {
 			const rows = self.table(Rows);
+			const catalogs = self.table(AccountCatalogs);
 			const device = self.table(Device);
 			const types = self.registry(ModelProviderTypes);
 			const runtime = self.registry(ServerRuntime);
 			const secrets = self.get(Secrets, {});
 			self.open(
 				async (ctx) => {
-					// Every secret of a provider but its own goes (one a sign-in cancelled meanwhile put too).
-					for await (const { provider, token, linked } of rows.rows(query(Rows), ctx)) {
-						if (linked) continue;
-						await secrets.keepOnly({ thing: provider, token }, ctx);
+					// Every secret of a provider but its own goes (one a sign-in cancelled meanwhile put too); a row without
+					// a token is one of version 3's that was no login (see `RowsV4`), its secrets not the store's.
+					const noLogins: ProviderId[] = [];
+					for await (const { provider, token } of rows.rows(query(Rows), ctx)) {
+						if (token === "") noLogins.push(provider);
+						else await secrets.keepOnly({ thing: provider, tokens: [token] }, ctx);
+					}
+					if (noLogins.length > 0) {
+						await self.tx(async (tx) => {
+							for (const provider of noLogins) tx.delete(rows, { provider });
+						}, ctx);
+					}
+					// A catalog left behind (of a secret no longer selected, or of a login gone) goes: a login's own few.
+					const stale: ProviderId[] = [];
+					for await (const { provider, token } of catalogs.rows(query(AccountCatalogs), ctx)) {
+						if ((await read(provider, ctx))?.token !== token) stale.push(provider);
+					}
+					if (stale.length > 0) {
+						await self.tx(async (tx) => {
+							for (const provider of stale) tx.delete(catalogs, { provider });
+						}, ctx);
 					}
 				},
 				() => {},
@@ -173,16 +195,9 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 			const turns = new Turns();
 			/** One new value of a variable at a time, by variable: the last one handed is the one kept. */
 			const changes = new Turns();
-			const read = (provider: ThingId, context: Context) => self.tx((tx: Tx) => tx.get(rows, { provider }), context);
+			const read = (provider: ProviderId, context: Context) =>
+				self.tx((tx: Tx) => tx.get(rows, { provider }), context);
 			type ProviderRow = NonNullable<Awaited<ReturnType<typeof read>>>;
-			const credentialOf = async (row: ProviderRow, authorization: Authorization, context: Context) => {
-				try {
-					return await withSecret(secrets, { thing: row.provider, token: row.token }, decodeCredential, context);
-				} catch (error) {
-					if (unusable(error)) authorization.needsSignIn = true;
-					throw error;
-				}
-			};
 			/** pi-ai's provider `providerType`, loaded at its first use (the registry's entry keeps it). */
 			const providerOf = async (providerType: ProviderTypeId): Promise<Provider> => {
 				const found = types.value.get(providerType)?.value;
@@ -195,134 +210,40 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 					throw new PluginError(providersPlugin.id("provider-failed"), "providers: its provider could not load");
 				}
 			};
-			/** Changes metadata only while the model provider still selects the secret the writer used. */
-			const settle = (provider: ThingId, expectedToken: string, change: ProviderChange, context: Context) =>
-				self.tx(async (tx) => {
-					if ((await tx.get(rows, { provider }))?.token !== expectedToken) return false;
-					tx.update(rows, { provider }, change);
-					return true;
-				}, context);
-			/** A rotation that outlives this store is settled by its successor, without the caller's context. */
-			const ifStill = async (
-				host: Host<P4Principal>,
-				provider: ThingId,
-				expectedToken: string,
-				change: ProviderChange,
-			) => {
-				try {
-					return await settle(provider, expectedToken, change, BACKGROUND_CONTEXT);
-				} catch (error) {
-					if (!isChordError(error, "released") && !isChordError(error, "unavailable")) throw error;
-					return host.root(
-						async (ctx) =>
-							(await ctx.get(ModelProviderStore, {})).settle({ provider, expectedToken, change }, ctx),
-						BACKGROUND_CONTEXT,
-					);
-				}
+			/** Model provider `provider`'s row as `authorizeStored` and `settleStored` change it. */
+			const credentialRow = (provider: ProviderId): CredentialRow => {
+				const { host } = runtime.value;
+				return {
+					secrets,
+					host,
+					step: (decide, context) =>
+						self.tx(async (tx) => {
+							const found = await tx.get(rows, { provider });
+							const { change, answer } = decide(found && { ...found, thing: provider });
+							if (change !== undefined) tx.update(rows, { provider }, change);
+							return answer;
+						}, context),
+					settleLater: (token, change) =>
+						host.root(
+							async (ctx) =>
+								(await ctx.get(ModelProviderStore, {})).settle({ provider, expectedToken: token, change }, ctx),
+							BACKGROUND_CONTEXT,
+						),
+					// Read at a rotation only: its row says which provider's catalog.
+					models: async (ctx) => {
+						const found = await read(provider, ctx);
+						return found === undefined ? [] : catalogModelsOf(found.providerType, ctx);
+					},
+				};
 			};
-			/** Leases the selected secret, waiting for a refresh of this host (including one across reload). */
-			const lease = async (provider: ThingId, expectedToken: string, context: Context) => {
-				const me = runtime.value.host.incarnation;
-				const until = performance.now() + WAIT_MS;
-				for (;;) {
-					const leased = await self.tx(async (tx) => {
-						const row = await tx.get(rows, { provider });
-						if (row?.token !== expectedToken) return { kind: "changed" } as const;
-						if (cooling(row.failedAt)) return { kind: "cooling" } as const;
-						if (row.holder === me) return { kind: "held" } as const;
-						tx.update(rows, { provider }, { holder: me });
-						return { kind: "leased", row } as const;
-					}, context);
-					if (leased.kind !== "held") return leased;
-					if (performance.now() >= until) return { kind: "busy" } as const;
-					await sleep(POLL_MS, context);
-				}
-			};
-			/** The credential selected when this authorization started, read again under the lease for refresh. */
-			const credentialsOf = (
-				host: Host<P4Principal>,
-				selected: ProviderRow,
-				pi: Provider,
-				authorization: Authorization,
-				context: Context,
-			): CredentialStore => ({
-				read: async () => {
-					try {
-						return await credentialOf(selected, authorization, context);
-					} catch (error) {
-						if (authorization.needsSignIn) {
-							authorization.needsSignIn = false;
-							authorization.needsSignIn = await settle(
-								selected.provider,
-								selected.token,
-								{ failedAt: epochNow() },
-								context,
-							);
-						}
-						throw error;
-					}
-				},
-				list: async () => [{ providerId: pi.id, type: selected.method }],
-				modify: async (_provider, fn) => {
-					const { provider, token } = selected;
-					const leased = await lease(provider, token, context);
-					if (leased.kind === "cooling") {
-						authorization.needsSignIn = true;
-						throw new Error("providers: the credential needed sign-in a moment ago");
-					}
-					// Neither a superseded sign-in nor waiting too long means the account needs a sign-in.
-					if (leased.kind === "changed") throw new Error("providers: the credential changed");
-					if (leased.kind === "busy") throw new Error("providers: a refresh of this model provider still runs");
-					let result: Credential;
-					let change: ProviderChange = RELEASED;
-					try {
-						const current = await credentialOf(leased.row, authorization, context);
-						let next: Credential | undefined;
-						try {
-							next = await fn(current);
-						} catch (error) {
-							authorization.needsSignIn = true;
-							throw error;
-						}
-						result = next ?? current;
-						if (next !== undefined) {
-							const models = rotatedModels(provider, pi, next, context);
-							// The caller or old store may be gone. Save a rotated refresh token before releasing its lease.
-							await replaceCredential(host, leased.row, next);
-							change = {
-								...RELEASED,
-								method: next.type,
-								...(models === undefined ? {} : { models }),
-								failedAt: NO_TIME,
-							};
-						}
-					} catch (error) {
-						// A failed read or refresh needs sign-in; a vault refusal only releases the lease.
-						const settled = await ifStill(
-							host,
-							provider,
-							token,
-							authorization.needsSignIn ? { ...RELEASED, failedAt: epochNow() } : RELEASED,
-						);
-						if (!settled) authorization.needsSignIn = false;
-						throw error;
-					}
-					if (!(await ifStill(host, provider, token, change))) {
-						throw new Error("providers: the credential changed");
-					}
-					return result;
-				},
-				delete: async () => {
-					throw new Error("providers: a model provider is removed through its store");
-				},
-			});
 			/**
-			 * Replaces model provider `provider`'s key with `key` when it still follows `variable` and holds another key: at
-			 * the row's token, as a rotation, so a sign-in again that selected a new one meanwhile wins. A key that can't be
-			 * read (missing, unreadable: a restored Pi's, sealed by the old machine's vault) counts as another: a new secret
-			 * replaces it, so the login works again by itself. Whether it did.
+			 * Replaces model provider `provider`'s key with `key` when it still follows `variable` and holds another key: as a
+			 * new secret (`renew`), selected only while the row still selects the one compared, so a sign-in again that
+			 * selected a new one meanwhile wins; a new secret, not a rotation, so the login's own catalog (of the old key) no
+			 * longer counts and is fetched again. A key that can't be read (missing, unreadable: a restored Pi's, sealed by
+			 * the old machine's vault) counts as another, so the login works again by itself. Whether it did.
 			 */
-			const keepKey = async (provider: ThingId, variable: string, key: string, context: Context) => {
+			const keepKey = async (provider: ProviderId, variable: string, key: string, context: Context) => {
 				const row = await read(provider, context);
 				if (row?.variable !== variable) return false;
 				const next: Credential = { type: "api_key", key };
@@ -363,11 +284,11 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 				await secrets.remove({ thing: provider, token: selected ? row.token : token }, context).catch(() => {});
 				return selected;
 			};
-			const signedIn = async (providerType: ProviderTypeId, credential: Credential) => {
+			const signedIn = async (providerType: ProviderTypeId, credential: Credential, ctx: Ctx<P4Principal>) => {
 				const pi = await providerOf(providerType);
 				let models: ModelId[] | null;
 				try {
-					models = modelsOf(pi, credential);
+					models = await modelsOf(pi, credential, () => catalogModelsOf(providerType, ctx));
 				} catch {
 					throw new PluginError(
 						providersPlugin.id("models-failed"),
@@ -383,9 +304,7 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 				context: Ctx<P4Principal>,
 			) => {
 				const allowed = (row: ProviderRow | undefined) =>
-					mode === "create"
-						? row === undefined
-						: row?.providerType === providerType && !row.linked && row.signIn === "";
+					mode === "create" ? row === undefined : row?.providerType === providerType;
 				const refused = () =>
 					invalid(
 						"args",
@@ -399,7 +318,7 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 					// The matched provider flow supplies pi-ai's credential, including account-specific fields.
 					async (credential) => ({
 						value: credential,
-						metadata: await signedIn(providerType, credential as Credential),
+						metadata: await signedIn(providerType, credential as Credential, context),
 					}),
 					context,
 				);
@@ -423,29 +342,45 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 				}
 				return null;
 			};
+			/**
+			 * Model provider `provider`'s credential at `token`, for a restore's carry-over; `undefined` when it can't be
+			 * used here: missing, unreadable, no longer bound, or sealed with a key this machine lacks (a restored Pi's).
+			 */
+			const readable = async (provider: ProviderId, token: string, context: Context) => {
+				try {
+					return await withSecret(secrets, { thing: provider, token }, decodeCredential, context);
+				} catch (error) {
+					if (unusable(error) || valueUnavailable(error)) return undefined;
+					throw error;
+				}
+			};
 			return {
 				notFollowed: self.derive([notFollowed], ([variables]) => variables),
 				rows: self.queries(
 					rows,
 					{
-						map: ({ provider, providerType, method, failedAt, models, variable, linked, signIn }) => ({
+						map: ({ provider, providerType, method, failedAt, models, variable, longCache, warmCache }) => ({
 							provider,
 							providerType,
 							method,
 							status: failedAt > 0 ? ("signInAgain" as const) : ("signedIn" as const),
 							models,
-							source: linked
-								? { kind: "radius" as const }
-								: variable === ""
-									? STORED
-									: { kind: "env" as const, variable },
-							...(signIn === "" ? {} : { signIn }),
+							source: variable === "" ? STORED : { kind: "env" as const, variable },
+							promptCache: promptCacheOf(longCache, warmCache),
 						}),
 						// The Secrets token is never read for the many holders of a model provider.
-						reads: ["provider", "providerType", "method", "failedAt", "models", "variable", "linked", "signIn"],
+						reads: [
+							"provider",
+							"providerType",
+							"method",
+							"failedAt",
+							"models",
+							"variable",
+							"longCache",
+							"warmCache",
+						],
 					},
 					{
-						radius: (_args: Record<string, never>) => radius,
 						// The key.
 						one: ({ provider }: { provider: ProviderId }) =>
 							query(Rows).where((row) => eq(row.provider, provider)),
@@ -457,109 +392,60 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 								.orderBy((row) => row.provider),
 					},
 				),
-				link: ({ provider }, ctx) =>
-					self.tx(async (tx) => {
-						if (await tx.get(rows, { provider })) throw invalid("args", "providers: this login already exists");
-						tx.put(rows, {
-							provider,
-							providerType: RADIUS,
-							method: "oauth",
-							linked: true,
-							token: "",
-							failedAt: NO_TIME,
-							models: null,
-							...RELEASED,
-						});
-						return null;
-					}, ctx),
-				signIn: async ({ thing: provider, token, signIn }, ctx) => {
-					const previous = await self.tx(async (tx) => {
-						const row = await tx.get(rows, { provider });
-						if (row?.signIn === "")
-							throw invalid("args", "providers: a model provider cannot own the Pi's sign-in");
-						if (!row) {
-							for await (const _ of tx.rows(rows, radius))
-								throw invalid("args", "providers: the Pi has a Radius sign-in already");
-						}
-						tx.put(rows, {
-							provider,
-							providerType: RADIUS,
-							method: "oauth",
-							token,
-							signIn,
-							failedAt: NO_TIME,
-							models: null,
-							...RELEASED,
-						});
-						return row?.token;
-					}, ctx);
-					if (previous !== undefined && previous !== token)
-						await secrets.remove({ thing: provider, token: previous }, ctx).catch(() => undefined);
-					return null;
-				},
-				signOut: async (_args, ctx) => {
-					const previous = await self.tx(async (tx) => {
-						for await (const { provider, token } of tx.rows(rows, radius)) {
-							tx.delete(rows, { provider });
-							return { thing: provider, token };
-						}
-						return undefined;
-					}, ctx);
-					if (previous !== undefined) await secrets.remove(previous, ctx);
-					return null;
-				},
 				create: (signIn, ctx) => selectSignIn("create", signIn, ctx),
 				replace: (signIn, ctx) => selectSignIn("replace", signIn, ctx),
+				setPromptCache: ({ provider, change }, ctx) =>
+					self.tx(async (tx) => {
+						const row = await tx.get(rows, { provider });
+						if (row === undefined) throw invalid("args", `providers: no model provider ${provider}`);
+						const changed = changedPromptCache(promptCacheOf(row.longCache, row.warmCache), change);
+						tx.update(rows, { provider }, { longCache: changed.retention === "long", warmCache: changed.warm });
+						return changed;
+					}, ctx),
 				remove: ({ provider }, ctx) =>
 					self.tx(async (tx) => {
 						tx.delete(rows, { provider });
+						tx.delete(catalogs, { provider });
 						return null;
 					}, ctx),
-				authorize: ({ provider, signIn }, ctx) =>
+				tokens: self.queries(
+					rows,
+					// One holder (the login's account): which secret the login selects, so which catalog counts.
+					{ map: ({ provider, token }) => ({ provider, token }), reads: ["provider", "token"] },
+					{
+						// The key.
+						one: ({ provider }: { provider: ProviderId }) =>
+							query(Rows).where((row) => eq(row.provider, provider)),
+					},
+				),
+				catalogs: self.queries(
+					catalogs,
+					{ map: ({ provider, token, catalog }) => ({ provider, token, catalog }) },
+					{
+						// The key.
+						one: ({ provider }: { provider: ProviderId }) =>
+							query(AccountCatalogs).where((row) => eq(row.provider, provider)),
+					},
+				),
+				authorize: ({ provider }, ctx) =>
 					turns.run(provider, async () => {
 						const row = await read(provider, ctx);
 						if (row === undefined) throw invalid("args", `providers: no model provider ${provider}`);
-						if (row.linked || row.signIn !== (signIn ?? "") || cooling(row.failedAt)) throw needsSignIn(provider);
-						const { host } = runtime.value;
 						const pi = await providerOf(row.providerType);
-						const authorization: Authorization = { needsSignIn: false };
-						const models = createModels({
-							credentials: credentialsOf(host, row, pi, authorization, ctx),
-							authContext: NO_AMBIENT,
-						});
-						models.setProvider(pi);
-						let result: AuthResult | undefined;
-						try {
-							result = await models.getAuth(pi.id);
-						} catch (error) {
-							reportError(`providers: model provider ${provider}: its request auth failed`, nameOf(error), ctx);
-							if (authorization.needsSignIn) throw needsSignIn(provider);
-							// pi-ai's OAuth refusal outside a refresh (its `toAuth` refusing a credential, one of another
-							// Radius gateway, say) needs a sign-in again as a failed refresh does, while the row still
-							// selects that credential (a sign-in again meanwhile is not cooled).
-							if (isOAuthRefusal(error) && (await settle(provider, row.token, { failedAt: epochNow() }, ctx))) {
-								throw needsSignIn(provider);
-							}
-							throw new PluginError(
-								providersPlugin.id("auth-failed"),
-								`providers: model provider ${provider}: its request auth failed`,
-							);
-						}
-						if (result === undefined) {
-							await settle(provider, row.token, { failedAt: epochNow() }, ctx);
-							throw needsSignIn(provider);
-						}
-						// Working again without a refresh.
-						if (row.failedAt > 0) await settle(provider, row.token, { failedAt: NO_TIME }, ctx);
-						// Sign-out or another sign-in may have won while an unexpired bearer was being read.
-						if (signIn !== undefined && (await read(provider, ctx))?.signIn !== signIn)
-							throw needsSignIn(provider);
-						return requestAuth(result);
+						return authorizeStored({ ...row, thing: provider }, pi, credentialRow(provider), ctx);
 					}),
-				settle: ({ provider, expectedToken, change }, ctx) => settle(provider, expectedToken, change, ctx),
+				saveCatalog: ({ provider, token, catalog }, ctx) =>
+					self.tx(async (tx) => {
+						const row = await tx.get(rows, { provider });
+						if (row?.token !== token) return false;
+						tx.put(catalogs, { provider, token, catalog });
+						return true;
+					}, ctx),
+				settle: ({ provider, expectedToken, change }, ctx) =>
+					settleStored(credentialRow(provider), expectedToken, change, ctx),
 				keyChanged: ({ variable, key }, ctx) =>
 					changes.run(variable, async () => {
-						const providers: ThingId[] = [];
+						const providers: ProviderId[] = [];
 						// Index `by_variable`: the variable fixed.
 						for await (const { provider } of rows.rows(
 							query(Rows).where((row) => eq(row.variable, variable)),
@@ -604,37 +490,52 @@ export function serveModelProviderStore(host: FacetHost<P4Principal>): void {
 						tx.put(device, { slot: PI_SLOT, device: made });
 						return made;
 					}, ctx),
+				logins: async ({ among }, ctx) => {
+					const found: CarriedLogin[] = [];
+					for (const provider of among) {
+						const row = await read(provider, ctx);
+						if (row === undefined || row.token === "") continue;
+						const credential = await readable(provider, row.token, ctx);
+						if (credential === undefined) continue;
+						found.push({ provider, providerType: row.providerType, variable: row.variable, credential });
+					}
+					return found;
+				},
+				placeOf: async ({ providerType, variable, credential, among, match }, ctx) => {
+					// `logins` of the old Pi answered it: a credential its vault held, so pi-ai's (the carry-over sealed it
+					// on the way, the schema only says JSON).
+					const carried = credential as Credential;
+					let place: LoginPlace = { kind: "none" };
+					let sameLogin: ProviderId | undefined;
+					// The whole table, in key order: a Pi's model providers are few, and none is indexed by provider type.
+					for await (const row of rows.rows(query(Rows), ctx)) {
+						if (row.providerType !== providerType || !among.includes(row.provider)) continue;
+						const stored = row.token === "" ? undefined : await readable(row.provider, row.token, ctx);
+						if (stored !== undefined) {
+							if (!sameCredential(stored, carried)) continue;
+							if (row.variable === variable) return { kind: "holds", provider: row.provider };
+							// The same login from another source: it takes the carried one's (not matching `variable`).
+							if (match !== "variable") sameLogin ??= row.provider;
+							continue;
+						}
+						// The first that can't be used (matching `variable` or `own`, only one following the same
+						// variable), unless a later one follows the same variable.
+						const sameVariable = row.variable === variable && variable !== "";
+						if ((place.kind === "none" && match === "any") || sameVariable) {
+							place = { kind: "signInAgain", provider: row.provider };
+						}
+					}
+					return sameLogin === undefined ? place : { kind: "signInAgain", provider: sameLogin };
+				},
 			};
 		},
 		{ untraced: true },
 	);
 }
 
-/** Saves a rotation through a fresh reference that outlives an old Providers object or cancelled caller. */
-async function replaceCredential(
-	host: Host<P4Principal>,
-	row: { readonly provider: ThingId; readonly token: string },
-	credential: Credential,
-): Promise<void> {
-	await host.root(async (root) => {
-		const vault = await root.get(Secrets, {});
-		await writeCredential(credential, (value) =>
-			vault.replace({ thing: row.provider, token: row.token, value }, root),
-		);
-	}, BACKGROUND_CONTEXT);
-}
-
-/**
- * Whether `error` says the stored credential can't be used (missing, unreadable, not a credential), never that the
- * vault is unavailable: a sign-in again is what helps.
- */
-function unusable(error: unknown): boolean {
-	return (
-		error instanceof PluginError &&
-		(error.code === "pi.secrets.item-missing" ||
-			error.code === "pi.secrets.item-unreadable" ||
-			error.code === providersPlugin.id("credential-invalid"))
-	);
+/** A row's prompt cache settings, from its columns. */
+function promptCacheOf(longCache: boolean, warmCache: boolean): PromptCache {
+	return { retention: longCache ? "long" : "short", warm: warmCache };
 }
 
 /** The column of `source`: its variable, `""` for a credential used as stored (also absent: a sign-in's own). */
@@ -642,122 +543,23 @@ function variableOf(source: LoginSource | undefined): string {
 	return source?.kind === "env" ? source.variable : "";
 }
 
-const credentialDecoder = new TextDecoder("utf-8", { fatal: true });
-
-/** Reads authenticated bytes that only this store serialized. */
-function decodeCredential(value: Uint8Array): Credential {
-	try {
-		return JSON.parse(credentialDecoder.decode(value)) as Credential;
-	} catch {
-		throw new PluginError(providersPlugin.id("credential-invalid"), "providers: the stored credential is invalid");
-	}
-}
-
-/** Clears the serialized credential after Secrets settles. */
-async function writeCredential<T>(credential: Credential, write: (value: Uint8Array) => Promise<T>): Promise<T> {
-	const value = encodeCredential(credential);
-	try {
-		return await write(value);
-	} finally {
-		value.fill(0);
-	}
-}
-
-/** Bounds the byte allocation and leaves no serialized string in the waiting write. */
-function encodeCredential(credential: Credential): Uint8Array {
-	let text: string;
-	try {
-		text = JSON.stringify(credential);
-	} catch {
-		throw new PluginError(providersPlugin.id("credential-invalid"), "providers: the credential is not JSON");
-	}
-	if (Buffer.byteLength(text, "utf8") > MAX_SECRET_VALUE_BYTES) {
-		throw invalid("args", "providers: the credential is too large");
-	}
-	return Buffer.from(text, "utf8");
-}
-
-/** The ids of the models `credential`'s account has among `pi`'s (`null`: the provider says all of them). */
-function modelsOf(pi: Provider, credential: Credential): ModelId[] | null {
-	if (pi.filterModels === undefined) return null;
-	// pi-ai's model ids, each a model of this provider's: the ids are made here.
-	return pi.filterModels(pi.getModels() as readonly Model<Api>[], credential).map(({ id }) => id as ModelId);
-}
-
-/** The models of model provider `provider`'s account after rotation. A failed cut leaves the known model list alone. */
-function rotatedModels(
-	provider: ThingId,
-	pi: Provider,
-	next: Credential,
-	context: Context,
-): ModelId[] | null | undefined {
-	try {
-		return modelsOf(pi, next);
-	} catch {
-		// Nothing of the thrown value: a provider's (its name, its text) may carry anything, or throw itself.
-		reportError(`providers: model provider ${provider}: its models`, "its provider could not tell them", context);
-		return undefined;
-	}
-}
-
-/** Whether a model provider needed sign-in a moment ago: refuse it at once during the cooldown. */
-function cooling(failedAt: EpochMs): boolean {
-	return failedAt > 0 && Date.now() - failedAt < RETRY_AFTER_MS;
-}
-
-/** Whether `error`, what pi-ai's `getAuth` threw, is its OAuth refusal (`ModelsError` code `oauth`). */
-function isOAuthRefusal(error: unknown): boolean {
-	try {
-		return error instanceof ModelsError && error.code === "oauth";
-	} catch {
-		// A value whose field throws: no refusal.
-		return false;
-	}
-}
-
-/** The error of a model provider that needs a sign-in again: a fixed text, never the provider's. */
-function needsSignIn(provider: ThingId): PluginError {
-	return new PluginError(
-		providersPlugin.id("sign-in-again"),
-		`providers: model provider ${provider} needs a sign-in again`,
-		{
-			message: messages.message("signInFirst"),
-		},
-	);
-}
-
-/** pi-ai's `ModelsError` codes: fixed texts, the only part of a thrown value that is logged. */
-const CODES: ReadonlySet<unknown> = new Set([
-	"model_source",
-	"model_validation",
-	"provider",
-	"stream",
-	"auth",
-	"oauth",
-]);
-
 /**
- * A thrown value as the log may name it: pi-ai's `ModelsError` by its code, anything else as an error. A provider's
- * error (its name, its text) may carry what its server answered, access or refresh tokens among it, and its fields may throw.
+ * Whether two credentials are the same login: the same API key with the same provider-scoped settings (`env`: an AWS
+ * profile, a Cloudflare account; Bedrock's profiles hold no key), or the same OAuth refresh token (an OAuth login's
+ * access token changes at each refresh). An OAuth credential without a refresh token (OpenRouter's: its access token
+ * is a lasting key) compares by its access token. Field by field, never serialized.
  */
-export function nameOf(error: unknown): string {
-	try {
-		if (error instanceof ModelsError && CODES.has(error.code)) return `ModelsError(${error.code})`;
-	} catch {
-		// A provider's value whose field throws: named as any other.
-	}
-	return "an error";
+function sameCredential(a: Credential, b: Credential): boolean {
+	if (a.type === "api_key") return b.type === "api_key" && a.key === b.key && sameEnv(a.env ?? {}, b.env ?? {});
+	if (b.type !== "oauth") return false;
+	if (a.refresh !== "" || b.refresh !== "") return a.refresh === b.refresh;
+	return a.access === b.access;
 }
 
-/** pi-ai's request auth as the contract carries it: absent fields left out. */
-function requestAuth({ auth, env, source }: AuthResult): RequestAuth {
-	return {
-		auth: {
-			...(auth.apiKey === undefined ? {} : { apiKey: auth.apiKey }),
-			...(auth.headers === undefined ? {} : { headers: auth.headers }),
-			...(auth.baseUrl === undefined ? {} : { baseUrl: auth.baseUrl }),
-		},
-		...(env === undefined ? {} : { env }),
-		...(source === undefined ? {} : { source }),
-	};
+/** Whether two credentials' provider-scoped settings hold the same values under the same names. */
+function sameEnv(a: Readonly<Record<string, string>>, b: Readonly<Record<string, string>>): boolean {
+	const names = Object.keys(a);
+	return (
+		names.length === Object.keys(b).length && names.every((name) => Object.hasOwn(b, name) && a[name] === b[name])
+	);
 }
