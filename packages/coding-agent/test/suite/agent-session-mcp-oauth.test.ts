@@ -9,7 +9,7 @@ import { APP_NAME } from "../../src/config.ts";
 import { InMemoryAuthStorageBackend } from "../../src/core/auth-storage.ts";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import { runMcpCommand } from "../../src/extensions/mcp/cli.ts";
-import type { McpOAuthConfig, McpServerEntry } from "../../src/extensions/mcp/config.ts";
+import type { McpConnect, McpOAuthConfig, McpServerEntry } from "../../src/extensions/mcp/config.ts";
 import { createMcpExtension } from "../../src/extensions/mcp/index.ts";
 import { McpOAuthCredentialStore } from "../../src/extensions/mcp/oauth.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "./harness.ts";
@@ -22,13 +22,29 @@ describe("AgentSession MCP OAuth", () => {
 		while (cleanups.length > 0) await cleanups.pop()?.();
 	});
 
-	async function setup(browser: "follow" | "paste", oauth?: McpOAuthConfig) {
-		const server = await startOAuthMcpServer();
-		cleanups.push(server.close);
-		const backend = new InMemoryAuthStorageBackend();
+	async function setup(
+		browser: "follow" | "paste",
+		oauth?: McpOAuthConfig,
+		options?: {
+			connect?: McpConnect;
+			url?: string;
+			shared?: {
+				server: Awaited<ReturnType<typeof startOAuthMcpServer>>;
+				backend: InMemoryAuthStorageBackend;
+			};
+		},
+	) {
+		const server = options?.shared?.server ?? (await startOAuthMcpServer());
+		if (!options?.shared) cleanups.push(server.close);
+		const backend = options?.shared?.backend ?? new InMemoryAuthStorageBackend();
 		const entry: McpServerEntry = {
 			name: "issues",
-			config: { url: server.url, exposure: "direct", ...(oauth ? { oauth } : {}) },
+			config: {
+				url: options?.url ?? server.url,
+				exposure: "direct",
+				...(options?.connect ? { connect: options.connect } : {}),
+				...(oauth ? { oauth } : {}),
+			},
 			source: "test",
 		};
 		const notifications: string[] = [];
@@ -271,5 +287,48 @@ describe("AgentSession MCP OAuth", () => {
 
 		// The session still waits for a sign-in, and reconnects when the next turn starts.
 		expect(getMessageText(await callWhoami(harness))).toBe("token access-1");
+	});
+
+	it("signs in a lazy server that never connected, through the first 401 challenge", async () => {
+		const { harness, server, notifications } = await setup("follow", undefined, { connect: "lazy" });
+
+		await harness.session.prompt("/mcp login issues");
+
+		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
+		expect(server.log).toEqual(["401 none", "register", "token code"]);
+		expect(getMessageText(await callWhoami(harness))).toBe("token access-1");
+	});
+
+	it("stops sign-in on a transport failure without storing credentials", async () => {
+		const { harness, server, notifications, backend } = await setup("follow", undefined, {
+			connect: "lazy",
+			url: "http://127.0.0.1:1/mcp",
+		});
+
+		await harness.session.prompt("/mcp login issues");
+
+		expect(notifications.at(-1)).toContain("Sign-in failed:");
+		expect(server.log).toEqual([]);
+		const stored = backend.withLock((current) => ({ result: current }));
+		expect(stored ?? "").not.toContain("access_token");
+	});
+
+	it("signs out a never-connected server by deleting its credentials without connecting", async () => {
+		const first = await setup("follow", undefined, { connect: "lazy" });
+		await first.harness.session.prompt("/mcp login issues");
+		expect(first.notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
+
+		// A fresh session over the same server and credential store: nothing has connected yet.
+		const second = await setup("follow", undefined, {
+			connect: "lazy",
+			shared: { server: first.server, backend: first.backend },
+		});
+		const logLines = second.server.log.length;
+		await second.harness.session.prompt("/mcp logout issues");
+
+		expect(second.notifications.at(-1)).toBe('Signed out of MCP server "issues".');
+		expect(second.server.log).toHaveLength(logLines);
+		const result = await callWhoami(second.harness);
+		expect(result.isError).toBe(true);
 	});
 });

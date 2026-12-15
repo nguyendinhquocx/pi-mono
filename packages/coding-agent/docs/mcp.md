@@ -85,7 +85,7 @@ Keep personal servers and servers with credentials in the user-level file. Use t
 
 ### Inspect or change a server
 
-`/mcp` lists configured servers with their state, tool count, exposure, and configuration source. Servers that need attention appear first. Select a server to inspect its tools and connection details, reconnect, sign in or out, change exposure, or enable and disable it.
+`/mcp` lists configured servers with their state, tool count, exposure, and configuration source. Servers that need attention appear first. Select a server to inspect its tools and connection details, reconnect, sign in or out, change exposure, or enable and disable it. A lazy server that has not been needed yet shows as `not started`: it offers **Connect** (connects it now) and **Tools** (connects, then lists), and `/mcp reconnect <server>` accepts it too. Sign in/out appear for HTTP servers without an `Authorization` header or `auth.provider` — including before any connection: login connects first, while logout of a never-connected server only deletes the stored credentials.
 
 Exposure and enabled-state changes are saved to the file that defines the server without replacing unrelated content. In a trusted project, "Enable in this project" and "Disable in this project" add a project override for a user-level server; later changes to that server are saved to the override. Disabled servers remain listed. Outside the interactive TUI, `/mcp` prints server status; `/mcp login <server>`, `/mcp logout <server>`, and `/mcp reconnect <server>` perform those actions directly.
 
@@ -97,7 +97,33 @@ Run `pi mcp list` to connect to every enabled server and print its state, tools,
 
 Pi reports configuration errors, failed connections, and required sign-ins once after startup. Server logging notifications are appended to `~/.pi/agent/mcp.log` as `<time> [<server>] <level> <logger>: <message>`. The file moves to `mcp.log.1` after it grows past 5 MB.
 
-Pi connects every enabled server in the background when a session starts. A server's tools appear once it connects; the `codemode` description does not list them, so it does not change when servers connect. The first prompt waits up to 10 seconds only for servers with `direct` tools, which must be declared in its request. Other servers are waited for when they are needed: a codemode script waits for the servers it names (`mcp__<server>`) and, when it calls `searchTools()` or reads `ALL_TOOLS`, for all of them; `tool_search` and the resource tools also wait for all of them. HTTP network errors and transient statuses (408, 429, and 5xx) are retried twice. A dropped connection is shown as disconnected and reconnects on the next call. When a server announces a changed tool list, new tools are added and withdrawn tools become unreachable.
+Whether a session connects a server at startup or on first use is the server's `connect` policy (see [Control when servers connect](#control-when-servers-connect)). Eager connections run in the background; a server's tools appear once it connects, and the `codemode` description does not list them, so it does not change when servers connect. The first prompt waits up to 10 seconds only for eager servers with `direct` tools (which must be declared in its request) and for servers owning a tool restored from the transcript. Lazy servers are waited for when they are needed: a codemode script connects the servers it names (`mcp__<server>`) before its tools are snapshotted — every candidate when a name is built dynamically and no namespace can be derived from the source — and, when it calls `searchTools()` or reads `ALL_TOOLS`, every server it has not discovered yet; `tool_search` discovers the same way, and the resource tools connect at call time. HTTP network errors and transient statuses (408, 429, and 5xx) are retried twice. A dropped connection is shown as disconnected and reconnects on the next call. When a server announces a changed tool list, new tools are added and withdrawn tools become unreachable.
+
+#### Control when servers connect
+
+The per-server `connect` field decides when the session opens the transport:
+
+| `connect` | Behavior |
+|---|---|
+| `auto` (default) | Eager when the server has a `direct` tool (including a wildcard `toolExposure` entry), lazy otherwise. A session that never uses MCP spawns no process for lazy servers. |
+| `eager` | Connects at session start, whatever the exposure. |
+| `lazy` | Connects on first use: a named call, discovery, a resource call, or **Connect** in `/mcp`. |
+
+An explicit `connect` wins over the exposure-derived default. `lazy` on a server with direct tools is a deliberate trade-off Pi warns about once at startup: those tools are not declared before the first prompt and register only after discovery or Connect. One exception connects eagerly regardless of policy: the server that owns a `deferred` tool restored from the transcript (for example loaded by `tool_search` before resume, reload, or a branch switch), so its declaration survives; the first prompt waits for it within the same bound.
+
+`idleTimeoutSeconds` is a non-negative integer number of seconds a connection may idle before it is dropped (metadata is kept and the next call reconnects); `0` means never. An explicit value wins over the `auto` defaults — 300 seconds for servers without direct tools, 0 for servers with them. The field and its validation are available now, but idle disconnect itself is not yet active: connections stay open until the session ends or the transport drops (then the next call reconnects). To restore the previous connect-at-start behavior for a server, set `"connect": "eager"` on its entry (project overrides apply); `"idleTimeoutSeconds": 0` records the no-idle-drop intent for when the timer lands.
+
+Every new MCP server or extension that bundles one must declare its lifecycle cost before it can be enabled by default:
+
+| Declaration | Values / meaning |
+|---|---|
+| Type | In-process extension, shared HTTP service, stdio per session, or remote HTTP |
+| State | What lives in the session process, the project, or the remote service, and for how long |
+| Exposure | `direct`, `codemode`, `deferred`, or `hidden` (plus `toolExposure` overrides) |
+| Connect | `auto`, `eager`, or `lazy`, and the resulting first-connection trigger |
+| Idle | `idleTimeoutSeconds` (or the `auto` default; validated now, enforced when idle disconnect lands), and any long-running server-side work that requires `0` |
+
+A boot-time cost declaration is also required: what the server/extension adds to session startup (spawn count, import/load time) against the budget in [perf-extensions.md](perf-extensions.md). Missing declarations block review for enabling it by default.
 
 Stopping a stdio server closes its stdin, sends SIGTERM, then sends SIGKILL to its process group. This also stops servers launched through wrappers such as `npx` or `uvx`.
 
@@ -124,7 +150,7 @@ Remote servers that use OAuth, such as Sentry, need no credentials in `mcp.json`
 }
 ```
 
-When the server rejects an unauthenticated connection, `/mcp` shows that it needs sign-in. Select "Sign in", run `/mcp login sentry`, or run `pi mcp login sentry`. Pi opens the authorization page and waits for approval. If the browser runs on another machine, such as over SSH, paste its redirected URL into the sign-in screen. A running session uses the new credentials on its next turn.
+When the server rejects an unauthenticated connection, `/mcp` shows that it needs sign-in. Select "Sign in", run `/mcp login sentry`, or run `pi mcp login sentry`. Pi opens the authorization page and waits for approval. If the browser runs on another machine, such as over SSH, paste its redirected URL into the sign-in screen. A running session uses the new credentials on its next turn. Sign-in is an explicit action, so it connects the server first when needed — including a lazy server that has never connected — and continues through the server's first 401/challenge; a transport or configuration failure stops there without storing partial credentials. Signing out a server that never connected deletes the stored credentials without connecting it.
 
 Pi identifies itself to the authorization server with its Client ID Metadata Document or by registering a client, stores tokens in `~/.pi/agent/mcp-auth.json`, and refreshes access tokens when they expire or the server rejects them. If a server later requests additional scope, Pi asks for sign-in again. Signing out deletes the stored credentials.
 
@@ -203,7 +229,7 @@ Each server tool is registered as `mcp__<server>__<tool>`. The server's `exposur
 
 Servers with `codemode` or `deferred` tools are listed in the `mcp_servers` section of the system prompt, with how their tools are reached and one line from the configured `description` or, once connected, from the server instructions. Pi updates the section when a prompt starts, after waiting for servers with `direct` tools. When it changed, for example because a server connected and its summary became available, Pi appends the new section to the conversation instead of changing tool declarations, so earlier messages stay cached. `describeNamespace()` and the `namespace` option of `searchTools()` accept `mcp__dev-radius`, `mcp__dev_radius`, `dev-radius`, or `dev_radius`.
 
-Pi activates `codemode` when a server with `codemode` exposure connects. It activates `tool_search` for a server with `deferred` exposure. To make the model see a tool without searching, give it `direct` exposure with `toolExposure`.
+Pi activates `codemode` for servers with `codemode` exposure and `tool_search` for servers with `deferred` exposure from the config, before those servers connect. To make the model see a tool without searching, give it `direct` exposure with `toolExposure`.
 
 `toolExposure` overrides the server exposure for individual tools. Keys are exact server tool names or patterns where `*` matches any characters. Exact names win over patterns; among patterns, the first match wins. A server with `hidden` exposure can expose only selected tools:
 
@@ -237,13 +263,13 @@ Codemode scripts receive the complete MCP `CallToolResult`, including `content`,
 
 ## Use resources
 
-When a connected server offers [resources](https://modelcontextprotocol.io/specification/2025-11-25/server/resources), Pi adds the resource tools used by Codex and OpenCode:
+Pi registers the resource tools used by Codex and OpenCode as soon as an enabled, non-hidden server exists, before any server reports whether it actually offers [resources](https://modelcontextprotocol.io/specification/2025-11-25/server/resources). A call connects the named server (or every candidate, without `server`) and only then checks the capability, so a server without resources answers with a friendly error instead of silently missing from the list:
 
 - `list_mcp_resources` lists resources as JSON: `{ server?, resources: [{ server, uri, name, ... }], nextCursor? }`. With `server`, it lists one page; `cursor` continues with the next page. Without `server`, it lists every resource from every server.
 - `list_mcp_resource_templates` lists URI templates for resources the servers do not list directly.
 - `read_mcp_resource` reads a resource by `server` and `uri`. Text reaches the model as text and images as images. Other binary resources are saved to temporary files, and the model receives the path. Scripts receive `{ server, uri, contents }`.
 
-These tools reach every enabled, non-hidden server with resources. Their exposure is the widest exposure among those servers: `direct`, then `codemode` or `deferred`. Resource links in tool results identify `read_mcp_resource` and the server.
+These tools reach every enabled, non-hidden server with resources. Their exposure is the widest exposure among those servers — initially the widest in config, before discovery: `direct`, then `codemode` or `deferred`. Resource links in tool results identify `read_mcp_resource` and the server.
 
 Resources for MCP Apps, identified by `ui://` URIs or `text/html;profile=mcp-app`, are omitted because Pi does not render them. Resource icons are also omitted.
 

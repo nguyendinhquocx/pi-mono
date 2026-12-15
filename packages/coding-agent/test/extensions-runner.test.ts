@@ -89,6 +89,7 @@ describe("ExtensionRunner", () => {
 		setLabel: () => {},
 		getActiveTools: () => [],
 		getAllTools: () => [],
+		getRestoredToolOwners: () => ({ names: [], owners: {} }),
 		getSettings: () => ({}),
 		setActiveTools: () => {},
 		refreshTools: () => {},
