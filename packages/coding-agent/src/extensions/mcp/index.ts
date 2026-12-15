@@ -1612,13 +1612,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					// Any backslash in a script with tool accesses, or an identifier escape in a
 					// script that mentions MCP at all, is unresolved (conservative fallback: an escape
 					// in an unrelated string/comment may over-connect, which is accepted).
-					const hasIdentifierEscape = /\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})/.test(code);
-					const hasEscapedAccess =
-						accesses.length > 0
-							? code.includes("\\")
-							: hasIdentifierEscape && (code.includes("mcp__") || matched.length > 0);
+					const hasEscapedAccess = accesses.length > 0 && code.includes("\\");
+					// No identifiable tools access at all (escaped root `to\\u006fls`, code-point escape
+					// `to\\u{6f}ls`, or a computed global root like `globalThis["to"+"ols"]`) yet the
+					// script still mentions an MCP namespace or matched one statically: the call may
+					// reach any server, so it is unresolved. Over-connecting here is the accepted
+					// conservative trade; a fully dynamic script with neither an `mcp__` literal nor a
+					// recognizable tools access remains a documented limitation.
+					const mentionsMcpWithoutAccess = accesses.length === 0 && (code.includes("mcp__") || matched.length > 0);
 					const toolsWordCount = (code.match(/\btools\b/g) ?? []).length;
-					const dynamicUnresolved = hasDynamicBracket || hasEscapedAccess || toolsWordCount > accesses.length;
+					const dynamicUnresolved =
+						hasDynamicBracket || hasEscapedAccess || mentionsMcpWithoutAccess || toolsWordCount > accesses.length;
 					const onlyResourceAccess =
 						accesses.length > 0 &&
 						accesses.every(([, prop, bracket]) =>

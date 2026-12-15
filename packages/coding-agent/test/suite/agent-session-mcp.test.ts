@@ -1563,9 +1563,10 @@ describe("AgentSession MCP lazy connect", () => {
 	};
 
 	/**
-	 * Records the declared tool set at each turn_start — the last point before the provider call,
-	 * after before_agent_start barriers have passed. (The faux provider ignores onPayload, so
-	 * before_provider_request never fires under it; turn_start is the observable boundary here.)
+	 * Records the active tool set at each turn_start — the last point before the provider call,
+	 * after before_agent_start barriers have passed. This is a fixture-local proxy for the
+	 * declared set (the faux provider ignores onPayload, so before_provider_request never fires
+	 * under it), not a general payload capture.
 	 */
 	const providerRecorder =
 		(log: Array<{ tools: string[] }>): ExtensionFactory =>
@@ -2259,8 +2260,10 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			'await tools.mcp__foo__search({ query: "a" }); return (await tools["mcp__" + "bar__search"]({ query: "cat" })).structuredContent.hits;',
 			'const unused = "mcp__foo__search"; return (await to\\u006fls["mcp__" + "bar__search"]({ query: "root" })).structuredContent.hits;',
 			'const unused = "mcp__foo__search"; return (await \\x74ools["mcp__bar__search"]({ query: "rootx" })).structuredContent.hits;',
+			'const unused = "mcp__foo__search"; return (await to\\u{6f}ls["mcp__" + "bar__search"]({ query: "cp" })).structuredContent.hits;',
+			'const unused = "mcp__foo__search"; return (await globalThis["to" + "ols"]["mcp__" + "bar__search"]({ query: "glob" })).structuredContent.hits;',
 		];
-		const queries = ["esc", "dot", "tpl", "cat", "root", "rootx"];
+		const queries = ["esc", "dot", "tpl", "cat", "root", "rootx", "cp", "glob"];
 		for (const [index, code] of codes.entries()) {
 			const { harness, spawned } = await setupEntries([
 				{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
