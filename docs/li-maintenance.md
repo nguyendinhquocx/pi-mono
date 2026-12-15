@@ -365,7 +365,7 @@ Mỗi lần xét update là thủ công, có review. Không auto-merge vào `li/
    git -C ..\pi-mono-next merge --no-ff <target-sha>
    ```
    Resolve conflict theo quyết định rõ ràng; không rebase mù.
-6. **Chạy gates trên candidate:** `npm ci --ignore-scripts`, `node scripts/build-li.mjs --offline`,
+6. **Chạy gates trên candidate:** `npm ci --ignore-scripts` (worktree sạch còn thiếu generated gitignored `packages/ai/src/providers/data/*.json` + `.manifest.json` → copy từ worktree chính trước build, cùng pattern `resume-tool-loadout-smoke.ps1`; thiếu là build offline fail-closed), `node scripts/build-li.mjs --offline`,
    `npm run check`, `bash ./test.sh`, chạy lại test files Li (`test/li-*.test.ts`), smoke
    `li --version` + mở TUI.
    - Trước `npm run check`: nếu deps đổi → regen install-lock (`node scripts/generate-coding-agent-install-lock.mjs`)
