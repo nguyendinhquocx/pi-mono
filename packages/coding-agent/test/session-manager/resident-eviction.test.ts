@@ -1199,6 +1199,62 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
 	});
 
+	it("A1 v1 forward firstKeptEntryIndex keeps the self sentinel (invalid per path semantics) consistently through parse and resync", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a12fwd-"));
+		roots.push(dir);
+		const file = join(dir, "v1-forward.jsonl");
+		// indexes (incl. header): 0 header, 1 msg one, 2 compaction, 3 msg two (forward target), 4 msg three
+		const lines = [
+			JSON.stringify({ type: "session", id: "v1fwd", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "one", timestamp: 1 },
+			}),
+			JSON.stringify({
+				type: "compaction",
+				timestamp: "2026-01-01T00:00:02.000Z",
+				summary: "s",
+				firstKeptEntryIndex: 3,
+				tokensBefore: 10,
+			}),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:03.000Z",
+				message: { role: "user", content: "two", timestamp: 2 },
+			}),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:04.000Z",
+				message: { role: "user", content: "three", timestamp: 3 },
+			}),
+		];
+		const raw = `${lines.join("\n")}\n`;
+		writeFileSync(file, raw);
+		// Parser level: a forward firstKept is invalid per path semantics
+		// (kept context must precede the boundary; the strict validator
+		// rejects keptIndex >= boundary), so the defined degradation is the
+		// self-reference sentinel — resolvable and consistent, never dangling.
+		const parsed = parseSessionTranscriptStrict(raw);
+		const parsedCompaction = parsed.entries.find((e) => e.type === "compaction")!;
+		expect(parsedCompaction.type).toBe("compaction");
+		if (parsedCompaction.type === "compaction") {
+			expect(parsedCompaction.firstKeptEntryId).toBe(parsedCompaction.id);
+		}
+		// Resync level: migration renames ids; the sentinel remaps to the
+		// migrated compaction's own new id and the transcript stays valid.
+		const manager = SessionManager.open(file, dir);
+		manager.resyncAfterGuardReacquired();
+		const entries = manager.getEntries();
+		const compaction = entries.find((e) => e.type === "compaction")!;
+		expect(compaction.type).toBe("compaction");
+		if (compaction.type === "compaction") {
+			expect(compaction.firstKeptEntryId).toBe(compaction.id);
+			expect(manager.getEntry(compaction.firstKeptEntryId)).toBeDefined();
+		}
+		expect(manager.getBranch().map((e) => e.id)).toEqual(entries.map((e) => e.id));
+	});
+
 	it("A2 unguarded: newline-repair fold and repairs refuse typed rewriteRequiresOwnership; pure appends still allowed", () => {
 		// File without trailing newline -> pending newline repair at open.
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a2-"));

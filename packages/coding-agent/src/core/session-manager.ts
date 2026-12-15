@@ -945,6 +945,16 @@ export function parseSessionTranscriptStrict(raw: string): { header: SessionHead
 	const idsByLine: string[] = [];
 	const seenIds = new Set<string>();
 	let previousLegacyId: string | null = null;
+	// v1 compaction firstKeptEntryIndex resolution deferred until every entry
+	// is parsed so backward targets resolve against the full entry list.
+	// Forward targets (index past the compaction itself) are invalid per
+	// path semantics — kept context must precede the boundary — and keep
+	// the legacy self-reference sentinel instead of resolving.
+	const pendingFirstKeptResolutions: Array<{
+		record: Record<string, unknown>;
+		keptIndex: number;
+		ownIndex: number;
+	}> = [];
 	for (let i = 1; i < lines.length; i++) {
 		const line = lines[i]!;
 		if (line.trim() === "") {
@@ -964,9 +974,14 @@ export function parseSessionTranscriptStrict(raw: string): { header: SessionHead
 			if (record.type === "compaction") {
 				if (record.firstKeptEntryId === undefined) {
 					const keptIndex = record.firstKeptEntryIndex;
-					const target = typeof keptIndex === "number" ? [headerRecord, ...entries][keptIndex] : undefined;
-					record.firstKeptEntryId =
-						target && target.type !== "session" && typeof target.id === "string" ? target.id : record.id;
+					if (typeof keptIndex === "number") {
+						// ownIndex in [headerRecord, ...entries] coordinates: the
+						// header occupies 0, prior entries follow, this record is next.
+						pendingFirstKeptResolutions.push({ record, keptIndex, ownIndex: entries.length + 1 });
+					}
+					// Placeholder self-reference; patched after the loop when the
+					// target is resolvable (including forward targets).
+					record.firstKeptEntryId = record.id;
 				}
 				delete record.firstKeptEntryIndex;
 			}
@@ -982,6 +997,13 @@ export function parseSessionTranscriptStrict(raw: string): { header: SessionHead
 		idsByLine.push(id);
 		entries.push(record as unknown as SessionEntry);
 		previousLegacyId = id;
+	}
+	for (const pending of pendingFirstKeptResolutions) {
+		if (pending.keptIndex > pending.ownIndex) continue; // forward: keep sentinel
+		const target = [headerRecord, ...entries][pending.keptIndex] as { type?: unknown; id?: unknown } | undefined;
+		if (target && target.type !== "session" && typeof target.id === "string") {
+			pending.record.firstKeptEntryId = target.id;
+		}
 	}
 	validateStrictContextEdits(entries);
 	validateStrictPathResolution(header, entries, idsByLine);
