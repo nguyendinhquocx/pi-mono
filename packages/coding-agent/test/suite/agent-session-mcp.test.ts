@@ -7,6 +7,7 @@ import { createMcpToolName, type JsonRpcRequest, LATEST_PROTOCOL_VERSION } from 
 import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
 import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import type { SessionManager } from "../../src/core/session-manager.ts";
@@ -2484,6 +2485,411 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		} finally {
 			rmSync(agentDir, { recursive: true, force: true });
 			rmSync(cwd, { recursive: true, force: true });
+		}
+	});
+});
+
+describe("AgentSession MCP idle disconnect", () => {
+	const harnesses: Harness[] = [];
+
+	afterEach(() => {
+		while (harnesses.length > 0) harnesses.pop()?.cleanup();
+	});
+
+	const flushTurns = async (turns = 8): Promise<void> => {
+		for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve));
+	};
+
+	/**
+	 * Entries-driven harness counting transports per server with create/close events and a
+	 * close gate, so eviction races can be held open deterministically. Idle timeouts here are
+	 * real 2s timers (the fake-clock proof lives in the runtime tests); `waitForIdle` polls the
+	 * active count back to zero.
+	 */
+	async function setupIdle(entries: McpServerEntry[], options: { toolsFor?: (serverName: string) => unknown[] } = {}) {
+		const spawned: string[] = [];
+		const calls: string[] = [];
+		const notifications: string[] = [];
+		let activeNow = 0;
+		let maxActiveNow = 0;
+		let releaseClose: (() => void) | undefined;
+		let closeGate: Promise<void> | undefined;
+		let markEnteredClose: (() => void) | undefined;
+		let enteredClose: Promise<void> = Promise.resolve();
+		const harness = await createHarness({
+			initialActiveToolNames: [],
+			extensionFactories: [
+				createCodemodeExtension(),
+				createToolSearchExtension(),
+				createMcpExtension({
+					loadConfig: () => ({ servers: entries, errors: [] }),
+					createTransport: (entry) => {
+						spawned.push(entry.name);
+						activeNow++;
+						maxActiveNow = Math.max(maxActiveNow, activeNow);
+						const pair = createFakeServer(calls, {
+							listTools: options.toolsFor ? () => options.toolsFor!(entry.name) : undefined,
+						});
+						void pair.server.start();
+						const originalClose = pair.client.close.bind(pair.client);
+						// The in-memory peer closes back into this transport, so close re-enters once;
+						// only the first entry counts.
+						let closeCounted = false;
+						pair.client.close = async () => {
+							const firstClose = !closeCounted;
+							closeCounted = true;
+							try {
+								if (firstClose && closeGate) {
+									markEnteredClose?.();
+									await closeGate;
+								}
+								await originalClose();
+							} finally {
+								if (firstClose) activeNow--;
+							}
+						};
+						return pair.client;
+					},
+				}),
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({
+			uiContext: createTestUiContext({ notify: (message) => notifications.push(message) }),
+		});
+		return {
+			harness,
+			spawned,
+			calls,
+			notifications,
+			active: () => activeNow,
+			maxActive: () => maxActiveNow,
+			armCloseGate: () => {
+				enteredClose = new Promise<void>((resolve) => {
+					markEnteredClose = resolve;
+				});
+				closeGate = new Promise<void>((resolve) => {
+					releaseClose = resolve;
+				});
+			},
+			waitEnteredClose: () =>
+				Promise.race([
+					enteredClose,
+					new Promise<never>((_resolve, reject) =>
+						setTimeout(() => reject(new Error("idle eviction close was not entered")), 6_000),
+					),
+				]),
+			release: () => {
+				const release = releaseClose;
+				closeGate = undefined;
+				release?.();
+			},
+			waitForIdle: async () => await vi.waitFor(() => expect(activeNow).toBe(0), { timeout: 6_000, interval: 25 }),
+			waitForTools: async () =>
+				await vi.waitFor(
+					() => expect(harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(true),
+					{ timeout: 6_000, interval: 25 },
+				),
+		};
+	}
+
+	const callSearch = (query: string) => [
+		fauxAssistantMessage(
+			[
+				fauxToolCall("codemode", {
+					code: `return (await tools.mcp__docs__search({ query: "${query}" })).structuredContent.hits;`,
+				}),
+			],
+			{ stopReason: "toolUse" },
+		),
+		fauxAssistantMessage("done"),
+	];
+
+	it("idle-disconnects an eager connection, keeps its tools registered, reports idle, and reconnects on the next call", async () => {
+		const idle = await setupIdle([
+			{
+				name: "docs",
+				config: { url: "http://unused.invalid", exposure: "codemode", connect: "eager", idleTimeoutSeconds: 2 },
+				source: "test",
+			},
+		]);
+		await idle.waitForTools();
+		expect(idle.spawned).toEqual(["docs"]);
+
+		await idle.waitForIdle();
+		// Definitions and metadata stay registered while the transport is gone.
+		expect(idle.harness.session.getAllTools().map((tool) => tool.name)).toContain("mcp__docs__search");
+		await idle.harness.session.prompt("/mcp");
+		expect(idle.notifications.at(-1)).toContain("docs: idle");
+		expect(idle.spawned).toEqual(["docs"]);
+
+		idle.harness.setResponses(callSearch("back"));
+		await idle.harness.session.prompt("use it again");
+		expect(idle.spawned).toEqual(["docs", "docs"]);
+		expect(idle.maxActive()).toBe(1);
+		expect(JSON.parse(getMessageText(toolResult(idle.harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+			"back guide",
+			"back faq",
+		]);
+	});
+
+	it("idle-disconnects a discovery-only connection; cache discovery does not revive it, a named call reconnects", async () => {
+		const idle = await setupIdle([
+			{
+				name: "docs",
+				config: { url: "http://unused.invalid", exposure: "codemode", idleTimeoutSeconds: 2 },
+				source: "test",
+			},
+		]);
+		const discover = () => [
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `const found = await searchTools("search the docs", { limit: 10 }); return found.map((t) => t.name);`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		];
+		idle.harness.setResponses(discover());
+		await idle.harness.session.prompt("discover");
+		expect(idle.spawned).toEqual(["docs"]);
+
+		await idle.waitForIdle();
+		// Discovery in idle state serves the cache and must not drag the server back to life.
+		idle.harness.setResponses(discover());
+		await idle.harness.session.prompt("discover again");
+		expect(idle.spawned).toEqual(["docs"]);
+		expect(JSON.parse(getMessageText(toolResult(idle.harness, "codemode")).split("\n").at(-1) ?? "[]")).toContain(
+			"mcp__docs__search",
+		);
+
+		idle.harness.setResponses(callSearch("named"));
+		await idle.harness.session.prompt("call it");
+		expect(idle.spawned).toEqual(["docs", "docs"]);
+		expect(idle.maxActive()).toBe(1);
+	});
+
+	it("idle-disconnects after a manual /mcp reconnect (Connect path) and reports idle", async () => {
+		const idle = await setupIdle([
+			{
+				name: "docs",
+				config: { url: "http://unused.invalid", exposure: "codemode", idleTimeoutSeconds: 2 },
+				source: "test",
+			},
+		]);
+		expect(idle.spawned).toEqual([]);
+		await idle.harness.session.prompt("/mcp reconnect docs");
+		expect(idle.notifications.at(-1)).toContain('Reconnected to MCP server "docs"');
+		expect(idle.spawned).toEqual(["docs"]);
+
+		await idle.waitForIdle();
+		await idle.harness.session.prompt("/mcp");
+		expect(idle.notifications.at(-1)).toContain("docs: idle");
+		expect(idle.spawned).toEqual(["docs"]);
+
+		idle.harness.setResponses(callSearch("after"));
+		await idle.harness.session.prompt("call after idle");
+		expect(idle.spawned).toEqual(["docs", "docs"]);
+		expect(idle.maxActive()).toBe(1);
+	});
+
+	it("never sends a prepared call to a tool the server withdrew while idle", async () => {
+		let offered: unknown[] = SERVER_TOOLS;
+		const idle = await setupIdle(
+			[
+				{
+					name: "docs",
+					config: { url: "http://unused.invalid", exposure: "codemode", connect: "eager", idleTimeoutSeconds: 2 },
+					source: "test",
+				},
+			],
+			{ toolsFor: () => offered },
+		);
+		await idle.waitForTools();
+		const prepared = idle.harness.session.getToolDefinition("mcp__docs__search");
+		expect(prepared).toBeDefined();
+
+		await idle.waitForIdle();
+		const searchesBefore = idle.calls.filter((call) => call.startsWith("search:")).length;
+		// The server withdraws the tool while the connection is idle.
+		offered = SERVER_TOOLS.filter((tool) => tool.name !== "search");
+
+		// The call prepared against the pre-idle definition reconnects and rediscovers first;
+		// the final availability check then refuses it without anything reaching the server.
+		await expect(
+			prepared!.execute("prepared-1", { query: "q" }, undefined, undefined, undefined as never),
+		).rejects.toThrow('MCP tool "docs/search" is no longer available.');
+		expect(idle.spawned).toEqual(["docs", "docs"]);
+		expect(idle.calls.filter((call) => call.startsWith("search:")).length).toBe(searchesBefore);
+		expect(idle.harness.session.getAllTools().find((tool) => tool.name === "mcp__docs__search")?.exposure).toBe(
+			"hidden",
+		);
+	});
+
+	it("makes a request arriving during eviction wait for the close, then reconnects single-flight", async () => {
+		const idle = await setupIdle([
+			{
+				name: "docs",
+				config: { url: "http://unused.invalid", exposure: "codemode", connect: "eager", idleTimeoutSeconds: 2 },
+				source: "test",
+			},
+		]);
+		await idle.waitForTools();
+		idle.armCloseGate();
+		try {
+			await idle.waitEnteredClose();
+			// Eviction is gated mid-close: transport still counted active, no new one may open.
+			expect(idle.active()).toBe(1);
+
+			idle.harness.setResponses(callSearch("waited"));
+			const prompting = idle.harness.session.prompt("call during eviction");
+			await flushTurns();
+			expect(idle.spawned).toEqual(["docs"]);
+
+			idle.release();
+			await prompting;
+			expect(idle.spawned).toEqual(["docs", "docs"]);
+			expect(idle.maxActive()).toBe(1);
+			expect(JSON.parse(getMessageText(toolResult(idle.harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+				"waited guide",
+				"waited faq",
+			]);
+		} finally {
+			idle.release();
+		}
+	});
+
+	it("waits out an eviction before a replacement transport opens", async () => {
+		let api: ExtensionAPI | undefined;
+		const spawned: string[] = [];
+		let activeNow = 0;
+		let maxActiveNow = 0;
+		let releaseClose: (() => void) | undefined;
+		let closeGate: Promise<void> | undefined;
+		let markEnteredClose: (() => void) | undefined;
+		let enteredClose: Promise<void> = Promise.resolve();
+		const harness = await createHarness({
+			initialActiveToolNames: [],
+			extensionFactories: [
+				(pi) => {
+					api = pi;
+				},
+				createCodemodeExtension(),
+				createMcpExtension({
+					loadConfig: () => ({ servers: [], errors: [] }),
+					createTransport: (entry) => {
+						spawned.push(entry.name);
+						activeNow++;
+						maxActiveNow = Math.max(maxActiveNow, activeNow);
+						const pair = createFakeServer([]);
+						void pair.server.start();
+						const originalClose = pair.client.close.bind(pair.client);
+						pair.client.close = async () => {
+							try {
+								if (closeGate) {
+									markEnteredClose?.();
+									await closeGate;
+								}
+								await originalClose();
+							} finally {
+								activeNow--;
+							}
+						};
+						return pair.client;
+					},
+				}),
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
+		if (!api) throw new Error("No extension API");
+
+		api.registerMcpServer("late", { url: "http://v1.invalid", connect: "eager", idleTimeoutSeconds: 2 });
+		await vi.waitFor(() => expect(harness.session.getCallableToolNames()).toContain("mcp__late__search"), {
+			timeout: 6_000,
+			interval: 25,
+		});
+		enteredClose = new Promise<void>((resolve) => {
+			markEnteredClose = resolve;
+		});
+		closeGate = new Promise<void>((resolve) => {
+			releaseClose = resolve;
+		});
+		try {
+			await enteredClose;
+
+			api.registerMcpServer("late", { url: "http://v2.invalid", connect: "eager", idleTimeoutSeconds: 0 });
+			await flushTurns();
+			// The replacement is published but its transport waits for the gated eviction cleanup.
+			expect(spawned).toEqual(["late"]);
+			expect(maxActiveNow).toBe(1);
+
+			releaseClose?.();
+			await vi.waitFor(() => expect(spawned).toEqual(["late", "late"]), { timeout: 6_000, interval: 25 });
+			expect(maxActiveNow).toBe(1);
+		} finally {
+			releaseClose?.();
+		}
+	});
+
+	it("reconnects from idle via /mcp reconnect with a fresh transport", async () => {
+		const idle = await setupIdle([
+			{
+				name: "docs",
+				config: { url: "http://unused.invalid", exposure: "codemode", connect: "eager", idleTimeoutSeconds: 2 },
+				source: "test",
+			},
+		]);
+		await idle.waitForTools();
+		await idle.waitForIdle();
+
+		await idle.harness.session.prompt("/mcp reconnect docs");
+		expect(idle.notifications.at(-1)).toContain('Reconnected to MCP server "docs"');
+		expect(idle.spawned).toEqual(["docs", "docs"]);
+		expect(idle.maxActive()).toBe(1);
+
+		idle.harness.setResponses(callSearch("again"));
+		await idle.harness.session.prompt("call after reconnect");
+		expect(JSON.parse(getMessageText(toolResult(idle.harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+			"again guide",
+			"again faq",
+		]);
+	});
+
+	it("shutdown waits for an eviction in flight", async () => {
+		const idle = await setupIdle([
+			{
+				name: "docs",
+				config: { url: "http://unused.invalid", exposure: "codemode", connect: "eager", idleTimeoutSeconds: 2 },
+				source: "test",
+			},
+		]);
+		await idle.waitForTools();
+		idle.armCloseGate();
+		try {
+			await idle.waitEnteredClose();
+
+			let settled = false;
+			const shuttingDown = emitSessionShutdownEvent(idle.harness.session.extensionRunner, {
+				type: "session_shutdown",
+				reason: "quit",
+			});
+			void shuttingDown.then(() => {
+				settled = true;
+			});
+			await flushTurns();
+			// The shutdown promise itself is parked on the gated eviction close, not just the transport.
+			expect(settled).toBe(false);
+			expect(idle.active()).toBe(1);
+
+			idle.release();
+			await shuttingDown;
+			expect(settled).toBe(true);
+			expect(idle.active()).toBe(0);
+		} finally {
+			idle.release();
 		}
 	});
 });

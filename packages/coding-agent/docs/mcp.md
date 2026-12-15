@@ -31,7 +31,7 @@ Use `/mcp` inside an interactive session to inspect connections, sign in, reconn
 
 Pi reads user-level servers from `~/.pi/agent/mcp.json` and project servers from `.pi/mcp.json`. Project configuration is read only after [project trust](security.md#understand-project-trust) is granted. A project entry replaces a user-level entry with the same name.
 
-A project entry without `command`, `url`, or `type` overrides only `enabled`, `exposure`, and `toolExposure` of the user-level server with the same name and keeps the rest, including `env`, `headers`, and `auth`. For example, this turns off a user-level server in one project:
+A project entry without `command`, `url`, or `type` overrides only `enabled`, `exposure`, `toolExposure`, `connect`, and `idleTimeoutSeconds` of the user-level server with the same name and keeps the rest, including `env`, `headers`, and `auth`. For example, this turns off a user-level server in one project:
 
 ```json
 {
@@ -111,7 +111,7 @@ The per-server `connect` field decides when the session opens the transport:
 
 An explicit `connect` wins over the exposure-derived default. `lazy` on a server with direct tools is a deliberate trade-off Pi warns about once at startup: those tools are not declared before the first prompt and register only after discovery or Connect. One exception connects eagerly regardless of policy: the server that owns a `deferred` tool restored from the transcript (for example loaded by `tool_search` before resume, reload, or a branch switch), so its declaration survives; the first prompt waits for it within the same bound.
 
-`idleTimeoutSeconds` is a non-negative integer number of seconds a connection may idle before it is dropped (metadata is kept and the next call reconnects); `0` means never. An explicit value wins over the `auto` defaults — 300 seconds for servers without direct tools, 0 for servers with them. The field and its validation are available now, but idle disconnect itself is not yet active: connections stay open until the session ends or the transport drops (then the next call reconnects). To restore the previous connect-at-start behavior for a server, set `"connect": "eager"` on its entry (project overrides apply); `"idleTimeoutSeconds": 0` records the no-idle-drop intent for when the timer lands.
+`idleTimeoutSeconds` is a non-negative integer number of seconds a connection may idle before it disconnects; `0` means never. An explicit value wins over the `auto` defaults — 300 seconds for servers without direct tools, 0 for servers with them. The countdown starts after every successful connect that has no request in flight (including discovery-only, manual **Connect**, and eager connects) and restarts when the last in-flight request finishes; a request already running keeps its connection alive past the timeout. Idle disconnect closes the transport but keeps tools/instructions/resources metadata, and the server shows as `idle` in `/mcp`; the next call reconnects, rediscovers tools/instructions/capability, and hides tools the server withdrew while idle — a call prepared before the idle drop is availability-checked only after that rediscovery, so a withdrawn tool never reaches the server. A server that keeps working in the background after a tool call returns (long-running jobs whose progress the client cannot see in-flight) must set `"idleTimeoutSeconds": 0` and record why, in a config comment or its `description`: without the opt-out it will be disconnected 300 seconds after its last call. `idleTimeoutSeconds: 0` never disconnects.
 
 Every new MCP server or extension that bundles one must declare its lifecycle cost before it can be enabled by default:
 
@@ -121,7 +121,7 @@ Every new MCP server or extension that bundles one must declare its lifecycle co
 | State | What lives in the session process, the project, or the remote service, and for how long |
 | Exposure | `direct`, `codemode`, `deferred`, or `hidden` (plus `toolExposure` overrides) |
 | Connect | `auto`, `eager`, or `lazy`, and the resulting first-connection trigger |
-| Idle | `idleTimeoutSeconds` (or the `auto` default; validated now, enforced when idle disconnect lands), and any long-running server-side work that requires `0` |
+| Idle | `idleTimeoutSeconds` (or the `auto` default: 300s indirect, 0 direct); servers with long-running background work after tool calls return must use `0` and say why |
 
 A boot-time cost declaration is also required: what the server/extension adds to session startup (spawn count, import/load time) against the budget in [perf-extensions.md](perf-extensions.md). Missing declarations block review for enabling it by default.
 

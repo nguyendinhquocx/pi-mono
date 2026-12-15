@@ -8,7 +8,10 @@
  * in `mcp.json` takes precedence over a registered server of the same name. Eager connections run
  * in the background: the first prompt waits only for eager servers (and restored owners), while
  * codemode scripts, `tool_search`, and the resource tools connect the servers they need when they
- * run (`ensureConnected`, single-flight). Tools are
+ * run (`ensureConnected`, single-flight). Connections with no request in flight idle-disconnect
+ * after the effective `idleTimeoutSeconds` (300s default for indirect servers, 0 for direct):
+ * the transport closes, metadata stays, state shows `idle`, and the next use mints a fresh
+ * connection and rediscovers tools. Tools are
  * registered as `mcp__<server>__<tool>`. By default (`"exposure": "codemode"`) the tools are only
  * callable from codemode scripts, which keeps MCP tools out of the model's tool declarations and
  * the codemode description: scripts find the tools with `searchTools()` and the server instructions
@@ -270,6 +273,10 @@ function describeState(server: McpServer, withError = true): string {
 			const { tools, hasResources } = connection;
 			return `connected · ${tools.length} tool${tools.length === 1 ? "" : "s"}${hasResources ? " · resources" : ""}`;
 		}
+		case "idle": {
+			const { tools, hasResources } = connection;
+			return `idle · ${tools.length} tool${tools.length === 1 ? "" : "s"}${hasResources ? " · resources" : ""}`;
+		}
 		case "connecting":
 			return "connecting…";
 		default:
@@ -290,6 +297,7 @@ function attentionRank(server: McpServer): number {
 		case "disconnected":
 			return 2;
 		case "connected":
+		case "idle":
 			return 4;
 		default:
 			return 3;
@@ -523,17 +531,40 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					getClient: async () => {
 						// A prepared call can outlive this definition's connection while the readiness
 						// hook waits for a disable/re-enable. Resolve the replacement at execution time.
-						const current = findServer(server);
-						if (!current || !isEnabled(current)) throw new Error(`MCP server "${server}" is disabled.`);
-						const client = current.connection;
-						if (!client) throw new Error(`MCP server "${server}" is still starting.`);
-						if (
-							getMcpToolExposure(current.entry.config, tool.name) === "hidden" ||
-							(client.state === "connected" && !client.tools.some((offered) => offered.name === tool.name))
-						) {
-							throw new Error(`MCP tool "${server}/${tool.name}" is no longer available.`);
+						// Idle invariant: reconnect + rediscovery complete BEFORE the final availability
+						// check, even for a call prepared before the server idled out — a tool the server
+						// withdrew while idle must never reach it. Bounded re-resolve loop: if the server
+						// object is replaced mid-ensure, or ensure does not land `connected`, loop and
+						// re-ensure the current object instead of falling through to a client whose tool
+						// list was never rediscovered; a settled `needs-auth` throws the sign-in error
+						// here rather than letting the runtime reopen behind this check.
+						for (let iteration = 0; iteration < 3; iteration++) {
+							const current = findServer(server);
+							if (!current || !isEnabled(current)) throw new Error(`MCP server "${server}" is disabled.`);
+							await ensureConnected(current);
+							const refreshed = findServer(server);
+							if (!refreshed || !isEnabled(refreshed)) throw new Error(`MCP server "${server}" is disabled.`);
+							if (refreshed !== current) continue;
+							const client = refreshed.connection;
+							if (!client) continue;
+							if (getMcpToolExposure(refreshed.entry.config, tool.name) === "hidden") {
+								throw new Error(`MCP tool "${server}/${tool.name}" is no longer available.`);
+							}
+							if (client.state === "connected") {
+								if (!client.tools.some((offered) => offered.name === tool.name)) {
+									throw new Error(`MCP tool "${server}/${tool.name}" is no longer available.`);
+								}
+								return client;
+							}
+							if (client.state === "needs-auth") {
+								const provider =
+									"url" in refreshed.entry.config ? refreshed.entry.config.auth?.provider : undefined;
+								throw new Error(
+									`MCP server "${server}" requires sign-in. Run ${provider ? `/login ${provider}` : "/mcp"} to sign in.`,
+								);
+							}
 						}
-						return client;
+						throw new Error(`MCP server "${server}" is still starting.`);
 					},
 					readableResources: () => resourceServers().some((current) => current.name === server),
 				});
@@ -710,7 +741,15 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const server = findServer(connection.name);
 				if (server) server.generation = (server.generation ?? 0) + 1;
 			}
-			await Promise.allSettled(signedIn.map(([connection]) => connection.reconnect()));
+			await Promise.allSettled(
+				signedIn.map(async ([connection]) => {
+					// An idle-evicted object reconnects by minting a fresh connection, never by
+					// reopening itself.
+					const server = connection.idleEvicted ? findServer(connection.name) : undefined;
+					if (server) await ensureConnected(server);
+					else await connection.reconnect();
+				}),
+			);
 			// Tools registering now are past the first-request cutoff, so core leaves them inactive;
 			// a direct tool of a server that just signed in again is declared by naming it here.
 			const active = new Set(pi.getActiveTools());
@@ -814,8 +853,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		/**
 		 * Connect the server on demand, single-flight: concurrent callers join the in-flight attempt
 		 * (`server.ready`) instead of opening a second transport, and a closing connection is awaited
-		 * before any new transport opens. A settled failed/disconnected connection gets one reconnect
-		 * attempt. Returns whether the server ended up connected; failures stay visible in its state.
+		 * before any new transport opens. An idle-evicted connection is discarded through the cleanup
+		 * registry and replaced by a freshly minted one. A settled failed/disconnected connection gets
+		 * one reconnect attempt. Returns whether the server ended up connected; failures stay visible
+		 * in its state.
 		 */
 		const ensureConnected = async (server: McpServer, signal?: AbortSignal): Promise<boolean> => {
 			// Read state through a helper: the connection object is replaced across awaits, so
@@ -829,6 +870,20 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					const settled = await settleWithin(closing, signal);
 					if (!settled) return false;
 					if (server.closing === closing) server.closing = undefined;
+					continue;
+				}
+				if (stateNow() === "idle" || server.connection?.idleEvicted) {
+					// Reconnect after idle eviction mints a fresh connection object: the idle one is
+					// discarded through the per-name cleanup registry (its close waits out the eviction
+					// and any retired clients), and the loop then starts a new connection once that
+					// cleanup settles — never a transport beside the closing one.
+					const stale = server.connection;
+					if (!stale) continue;
+					server.connection = undefined;
+					server.ready = undefined;
+					server.connecting = false;
+					const priorClosing = server.closing;
+					server.closing = chainCleanup(server.entry.name, Promise.all([stale.close(), priorClosing]));
 					continue;
 				}
 				if (stateNow() === "connected") {
@@ -927,13 +982,19 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const url = "url" in server.entry.config ? server.entry.config.url : undefined;
 			if (!url) return `MCP server "${server.entry.name}" does not use OAuth.`;
 			let connection = server.connection;
-			const ownedAttempt = !connection && !server.ready && !server.connecting;
+			// An idle-evicted object counts as owned when this sign-in triggers the mint: its attempt
+			// is only installed after the old cleanup settles, so it is re-captured after the ensure.
+			let ownedAttempt = !connection && !server.ready && !server.connecting;
+			const mintFromIdle = connection?.state === "idle" || connection?.idleEvicted === true;
+			const attemptBeforeEnsure = server.attempt;
 			let loginAttempt: symbol | undefined;
 			let loginGeneration: number | undefined;
 			if (
 				!connection ||
 				connection.state === "connecting" ||
 				connection.state === "disconnected" ||
+				connection.state === "idle" ||
+				connection.idleEvicted ||
 				connection.state === "failed"
 			) {
 				// Sign-in is an explicit action, so it may connect first: an unauthenticated server
@@ -945,6 +1006,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				loginGeneration = server.generation ?? 0;
 				await ensuring;
 				connection = server.connection;
+				if (mintFromIdle && server.attempt !== attemptBeforeEnsure) {
+					// The mint this ensure waited for installed a new attempt during the wait; own it
+					// so a cancellation discards it instead of leaving it running behind the flow.
+					loginAttempt = server.attempt;
+					loginGeneration = server.generation ?? 0;
+					ownedAttempt = true;
+				}
 			}
 			if (cancel?.aborted || session.signal.aborted) {
 				if (
@@ -1001,11 +1069,11 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			}
 			// The challenge that asked for this sign-in (for example for more scope) is answered.
 			connection.challenge = undefined;
-			try {
-				await connection.reconnect();
-			} catch (error) {
-				return `Signed in, but ${errorMessage(error)}`;
-			}
+			// Reconnect through the coordinator, not the captured object: the flow may have outlived
+			// an idle eviction (or a replacement), and reconnecting must mint a fresh connection
+			// object rather than reopening the evicted one.
+			const reconnectFailure = await reconnect(server);
+			if (reconnectFailure) return `Signed in, but ${reconnectFailure}`;
 			return undefined;
 		};
 
@@ -1026,6 +1094,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const connection = server.connection;
 			if (!connection) {
 				// Never connected (lazy not-started/idle): reconnecting is connecting.
+				const connected = await ensureConnected(server);
+				if (connected) return undefined;
+				return server.connection?.error ?? `MCP server "${server.entry.name}" did not connect.`;
+			}
+			if (connection.state === "idle" || connection.idleEvicted) {
+				// After idle eviction, reconnecting mints a fresh connection (see ensureConnected),
+				// never reuses the idle-evicted object.
 				const connected = await ensureConnected(server);
 				if (connected) return undefined;
 				return server.connection?.error ?? `MCP server "${server.entry.name}" did not connect.`;
@@ -1175,15 +1250,29 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			} else {
 				const state = connection?.state;
 				const oauth = usesOAuthConfig(entry.config);
-				if (oauth && (state === "needs-auth" || state === "disconnected" || state === "failed" || !connection))
+				if (
+					oauth &&
+					(state === "needs-auth" ||
+						state === "disconnected" ||
+						state === "idle" ||
+						state === "failed" ||
+						!connection)
+				)
 					items.push({ value: "signin", label: "Sign in", description: "opens the browser" });
-				if (!connection) items.push({ value: "connect", label: "Connect", description: "connects this server" });
+				if (!connection || state === "idle")
+					items.push({ value: "connect", label: "Connect", description: "connects this server" });
 				if (state === "connected" && connection) {
 					items.push({ value: "tools", label: "Tools", description: `${connection.tools.length} offered` });
-				} else if (!connection) {
+				} else if (!connection || state === "idle") {
 					items.push({ value: "tools", label: "Tools", description: "connects, then lists tools" });
 				}
-				if (state === "failed" || state === "disconnected" || state === "connected" || state === "needs-auth") {
+				if (
+					state === "failed" ||
+					state === "disconnected" ||
+					state === "connected" ||
+					state === "idle" ||
+					state === "needs-auth"
+				) {
 					items.push({ value: "reconnect", label: "Reconnect" });
 				}
 				if (oauth && (connection?.oauthUrl !== undefined || !connection)) {
@@ -1372,12 +1461,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const connection = server.connection;
 				if (connection?.state === "needs-auth")
 					return `${name}: needs sign-in, run /mcp login ${name} (${exposure})`;
-				const tools = connection?.state === "connected" ? `, ${connection.tools.length} tools` : "";
+				const tools =
+					connection?.state === "connected" || connection?.state === "idle"
+						? `, ${connection.tools.length} tools`
+						: "";
 				const state = !isEnabled(server)
 					? "disabled"
 					: connection?.state === "disconnected"
 						? "disconnected, reconnects on next call"
-						: (connection?.state ?? (server.connecting ? "starting" : "not started"));
+						: connection?.state === "idle"
+							? "idle, reconnects on next call"
+							: (connection?.state ?? (server.connecting ? "starting" : "not started"));
 				const error =
 					connection?.error && connection.state !== "connected"
 						? `\n    ${connection.error.split("\n").join("\n    ")}`
@@ -1754,11 +1848,18 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		pi.on("session_shutdown", async () => {
 			session.abort();
 			const closing = connections();
+			// Snapshot in-flight attempts too: a reconnect/sign-out dropping a client holds no
+			// reference in `connections()` once detached, and its transport close must still land
+			// before shutdown returns.
+			const pendingAttempts = servers.flatMap((server) =>
+				[server.ready, server.closing].filter((attempt): attempt is Promise<void> => attempt !== undefined),
+			);
 			const pendingCleanups = [...cleanups.values()];
 			servers = [];
 			emitChange();
 			await Promise.all([
 				...backgroundActions,
+				...pendingAttempts,
 				...closing.map((connection) => connection.close()),
 				...pendingCleanups,
 			]);

@@ -13,7 +13,7 @@ import {
 	McpSessionExpiredError,
 } from "@earendil-works/pi-mcp";
 import { createInMemoryTransportPair, type InMemoryTransport } from "@earendil-works/pi-mcp/testing";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { InMemoryAuthStorageBackend } from "../src/core/auth-storage.ts";
 import {
 	addMcpServerConfig,
@@ -891,6 +891,452 @@ for await (const line of createInterface({ input: process.stdin })) {
 		expect(connection.hasResources).toBe(true);
 		expect(methods).toEqual(["initialize", "tools/list"]);
 		await connection.close();
+	});
+});
+
+describe("MCP idle disconnect", () => {
+	beforeEach(() => {
+		vi.useFakeTimers();
+	});
+	afterEach(() => {
+		vi.useRealTimers();
+	});
+
+	function deferred() {
+		let resolve!: () => void;
+		const promise = new Promise<void>((done) => {
+			resolve = done;
+		});
+		return { promise, resolve };
+	}
+
+	async function flush(turns = 20): Promise<void> {
+		for (let i = 0; i < turns; i++) await Promise.resolve();
+	}
+
+	interface IdleTransportOptions {
+		tools?: unknown[];
+		instructions?: string;
+		resources?: boolean;
+		/** Tools to list instead of `tools` for list_changed refreshes (by list index, 0 = connect). */
+		refreshTools?: (listIndex: number) => unknown[];
+		/** Held list responses (by list index); the response lands only after the promise resolves. */
+		holdList?: (listIndex: number) => Promise<void> | undefined;
+		/** Answer this list index with an error instead of a tool list. */
+		failList?: (listIndex: number) => boolean;
+		/** Held tool calls by name; the answer lands only after the promise resolves. */
+		holdCall?: (name: string) => Promise<void> | undefined;
+		/** Throw session-expired for calls to this tool, like an HTTP 404 for a forgotten session. */
+		expireFor?: (name: string) => boolean;
+		/** Fail the initialize request so the connect itself fails. */
+		failInitialize?: boolean;
+		/** Transport close waits on this gate; `onCloseEntered` fires when the close is entered. */
+		closeGate?: Promise<void>;
+		onCloseEntered?: () => void;
+		onCallEntered?: (name: string) => void;
+		onListEntered?: (listIndex: number) => void;
+	}
+
+	function createIdleTransport(gen: number, events: string[], options: IdleTransportOptions = {}) {
+		const pair = createInMemoryTransportPair();
+		let listIndex = 0;
+		pair.server.onMessage((message) => {
+			if (!("id" in message) || !("method" in message)) return;
+			const send = (response: JsonRpcMessage) => queueMicrotask(() => void pair.server.send(response));
+			if (message.method === "initialize") {
+				send({
+					jsonrpc: "2.0",
+					id: message.id,
+					result: {
+						protocolVersion: LATEST_PROTOCOL_VERSION,
+						capabilities: { tools: {}, ...(options.resources ? { resources: {} } : {}) },
+						serverInfo: { name: "fake", version: "1.0.0" },
+						...(options.instructions ? { instructions: options.instructions } : {}),
+					},
+				});
+			} else if (message.method === "tools/list") {
+				const index = listIndex++;
+				options.onListEntered?.(index);
+				const respond = () => {
+					if (options.failList?.(index)) {
+						send({ jsonrpc: "2.0", id: message.id, error: { code: -32603, message: "list boom" } });
+					} else {
+						send({
+							jsonrpc: "2.0",
+							id: message.id,
+							result: { tools: options.refreshTools?.(index) ?? options.tools ?? [] },
+						});
+					}
+				};
+				const hold = options.holdList?.(index);
+				if (hold) void hold.then(respond);
+				else respond();
+			} else if (message.method === "tools/call") {
+				const name = (message.params as { name: string }).name;
+				options.onCallEntered?.(name);
+				const respond = () =>
+					send({
+						jsonrpc: "2.0",
+						id: message.id,
+						result: { content: [{ type: "text", text: `ok:${name}` }] },
+					});
+				const hold = options.holdCall?.(name);
+				if (hold) void hold.then(respond);
+				else respond();
+			} else {
+				send({ jsonrpc: "2.0", id: message.id, result: {} });
+			}
+		});
+		void pair.server.start();
+		const originalClose = pair.client.close.bind(pair.client);
+		// The in-memory peer closes back into this transport, so close re-enters once; count it once.
+		let closeCounted = false;
+		pair.client.close = async () => {
+			const firstClose = !closeCounted;
+			closeCounted = true;
+			if (firstClose) {
+				events.push(`close:${gen}`);
+				options.onCloseEntered?.();
+				if (options.closeGate) await options.closeGate;
+			}
+			await originalClose();
+		};
+		if (options.failInitialize) {
+			const send = pair.client.send.bind(pair.client);
+			pair.client.send = async (message: JsonRpcMessage) => {
+				if ("method" in message && message.method === "initialize") throw new Error("boom");
+				return send(message);
+			};
+		}
+		if (options.expireFor) {
+			const send = pair.client.send.bind(pair.client);
+			pair.client.send = async (message: JsonRpcMessage) => {
+				const name =
+					"method" in message && message.method === "tools/call"
+						? (message.params as { name: string }).name
+						: undefined;
+				if (name !== undefined && options.expireFor!(name)) throw new McpSessionExpiredError("gone");
+				return send(message);
+			};
+		}
+		return pair;
+	}
+
+	function idleConnect(config: McpServerEntry["config"], gens: IdleTransportOptions[]) {
+		const events: string[] = [];
+		const toolSnapshots: string[][] = [];
+		let opened = 0;
+		const pairs: ReturnType<typeof createIdleTransport>[] = [];
+		const connection = new McpServerConnection({
+			entry: { name: "fake", config, source: "test" },
+			cwd: process.cwd(),
+			createTransport: () => {
+				const gen = opened++;
+				events.push(`create:${gen}`);
+				const pair = createIdleTransport(gen, events, gens[gen]);
+				pairs.push(pair);
+				return pair.client;
+			},
+			credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
+			onTools: (current) => toolSnapshots.push(current.tools.map((tool) => tool.name)),
+		});
+		return { connection, events, pairs, toolSnapshots, opened: () => opened };
+	}
+
+	const tool = (name: string) => ({ name, inputSchema: { type: "object" } });
+
+	it("idle-disconnects a discovery-only connection after the default 300s, keeps metadata, and rediscovers on reconnect", async () => {
+		const { connection, events, toolSnapshots, opened } = idleConnect({ command: "unused" }, [
+			{ tools: [tool("echo")], instructions: "Gen0 instructions", resources: true },
+			{ tools: [tool("echo"), tool("extra")], instructions: "Gen1 instructions" },
+		]);
+		// Discovery-only connect through getClient: no withClient lease ever ran, yet the timer starts.
+		await connection.getClient();
+		expect(connection.state).toBe("connected");
+		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo"]);
+		expect(connection.hasResources).toBe(true);
+
+		await vi.advanceTimersByTimeAsync(299_000);
+		expect(connection.state).toBe("connected");
+		expect(events).not.toContain("close:0");
+
+		await vi.advanceTimersByTimeAsync(1_000);
+		await flush();
+		expect(connection.state).toBe("idle");
+		expect(events).toContain("close:0");
+		// Metadata survives the eviction; only the transport is gone.
+		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo"]);
+		expect(connection.instructions).toBe("Gen0 instructions");
+		expect(connection.hasResources).toBe(true);
+		expect(connection.error).toBeUndefined();
+
+		expect(await connection.callTool("echo", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo" }] });
+		expect(opened()).toBe(2);
+		expect(connection.state).toBe("connected");
+		// Reconnect rediscovers tools and instructions instead of serving the idle cache.
+		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo", "extra"]);
+		expect(connection.instructions).toBe("Gen1 instructions");
+		expect(toolSnapshots.at(-1)).toEqual(["echo", "extra"]);
+
+		// The timer restarts after the reconnect's lease releases.
+		await vi.advanceTimersByTimeAsync(300_000);
+		await flush();
+		expect(connection.state).toBe("idle");
+		expect(events).toContain("close:1");
+		await connection.close();
+	});
+
+	it("keeps the connection alive while a request is in flight past the idle timeout", async () => {
+		const slow = deferred();
+		const enteredSlow = deferred();
+		const { connection, events } = idleConnect({ command: "unused", idleTimeoutSeconds: 5, timeout: 3600 }, [
+			{
+				tools: [tool("slow")],
+				holdCall: (name) => (name === "slow" ? slow.promise : undefined),
+				onCallEntered: () => enteredSlow.resolve(),
+			},
+		]);
+		const calling = connection.callTool("slow", {}, {});
+		await enteredSlow.promise;
+
+		await vi.advanceTimersByTimeAsync(60_000);
+		expect(connection.state).toBe("connected");
+		expect(events).not.toContain("close:0");
+
+		slow.resolve();
+		expect(await calling).toEqual({ content: [{ type: "text", text: "ok:slow" }] });
+
+		// The countdown runs from the lease release, not from the connect.
+		await vi.advanceTimersByTimeAsync(4_999);
+		expect(connection.state).toBe("connected");
+		await vi.advanceTimersByTimeAsync(1);
+		await flush();
+		expect(connection.state).toBe("idle");
+		expect(events).toContain("close:0");
+		await connection.close();
+	});
+
+	it.each([
+		{ name: "resolves", fail: false },
+		{ name: "rejects", fail: true },
+	])("fences a list_changed refresh that $name while the client is being evicted", async ({ fail }) => {
+		const listGate = deferred();
+		const enteredList = deferred();
+		const closeGate = deferred();
+		const enteredClose = deferred();
+		const { connection, pairs, toolSnapshots } = idleConnect({ command: "unused", idleTimeoutSeconds: 5 }, [
+			{
+				tools: [tool("echo")],
+				refreshTools: (index) => (index >= 1 ? [tool("poison")] : [tool("echo")]),
+				failList: (index) => fail && index >= 1,
+				holdList: (index) => (index >= 1 ? listGate.promise : undefined),
+				onListEntered: (index) => {
+					if (index >= 1) enteredList.resolve();
+				},
+				closeGate: closeGate.promise,
+				onCloseEntered: () => enteredClose.resolve(),
+			},
+			{ tools: [tool("echo2")] },
+		]);
+		await connection.getClient();
+		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo"]);
+
+		await pairs[0].server.send({ jsonrpc: "2.0", method: "notifications/tools/list_changed", params: {} });
+		await enteredList.promise;
+
+		// Eviction detaches the client (state idle) while its transport close is still gated.
+		const evicting = connection.disconnectIdle();
+		await enteredClose.promise;
+		expect(connection.state).toBe("idle");
+
+		// The pending refresh now settles against the detached client: neither outcome may land.
+		listGate.resolve();
+		await flush();
+		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo"]);
+		expect(connection.error).toBeUndefined();
+		expect(toolSnapshots).not.toContainEqual(["poison"]);
+
+		closeGate.resolve();
+		await evicting;
+		expect(connection.state).toBe("idle");
+		expect(connection.error).toBeUndefined();
+
+		expect(await connection.callTool("echo2", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo2" }] });
+		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo2"]);
+		await connection.close();
+	});
+
+	it("drains a session-expired retired client only after its in-flight call finishes", async () => {
+		const slow = deferred();
+		const enteredSlow = deferred();
+		const { connection, events, opened } = idleConnect({ command: "unused", idleTimeoutSeconds: 0, timeout: 3600 }, [
+			{
+				tools: [tool("slow"), tool("echo")],
+				holdCall: (name) => (name === "slow" ? slow.promise : undefined),
+				onCallEntered: (name) => {
+					if (name === "slow") enteredSlow.resolve();
+				},
+				expireFor: (name) => name === "echo",
+			},
+			{ tools: [tool("echo")] },
+		]);
+		const slowCall = connection.callTool("slow", {}, {});
+		await enteredSlow.promise;
+
+		// The echo call expires on gen0, retires it, and retries on gen1 while slow is still in flight.
+		expect(await connection.callTool("echo", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo" }] });
+		expect(opened()).toBe(2);
+		expect(events).toContain("create:1");
+		// The retired transport stays open for the in-flight slow call (the one known overlap exception).
+		expect(events).not.toContain("close:0");
+
+		slow.resolve();
+		expect(await slowCall).toEqual({ content: [{ type: "text", text: "ok:slow" }] });
+		await flush();
+		expect(events).toContain("close:0");
+		expect(connection.state).toBe("connected");
+		await connection.close();
+		expect(events).toContain("close:1");
+	});
+
+	it("waits for an eviction in flight when close() is called", async () => {
+		const closeGate = deferred();
+		const enteredClose = deferred();
+		const { connection } = idleConnect({ command: "unused", idleTimeoutSeconds: 5 }, [
+			{ tools: [tool("echo")], closeGate: closeGate.promise, onCloseEntered: () => enteredClose.resolve() },
+		]);
+		await connection.getClient();
+
+		const evicting = connection.disconnectIdle();
+		await enteredClose.promise;
+		let closed = false;
+		const closing = connection.close().then(() => {
+			closed = true;
+		});
+		await flush();
+		expect(closed).toBe(false);
+
+		closeGate.resolve();
+		await evicting;
+		await closing;
+		expect(closed).toBe(true);
+		expect(connection.state).toBe("closed");
+	});
+
+	it("does not poison eviction state when disconnectIdle runs twice with no client", async () => {
+		const { connection, events } = idleConnect({ command: "unused", idleTimeoutSeconds: 5 }, [
+			{ tools: [tool("echo")] },
+		]);
+		await connection.disconnectIdle();
+		await connection.disconnectIdle();
+
+		await connection.getClient();
+		expect(connection.state).toBe("connected");
+		// The timer still arms on this object after the redundant evictions.
+		await vi.advanceTimersByTimeAsync(5_000);
+		await flush();
+		expect(connection.state).toBe("idle");
+		expect(events).toContain("close:0");
+		await connection.close();
+	});
+
+	it("recovers after a failed connect when disconnectIdle ran with no client", async () => {
+		const { connection, opened } = idleConnect({ command: "unused", idleTimeoutSeconds: 0 }, [
+			{ failInitialize: true },
+			{ tools: [tool("echo")] },
+		]);
+		await expect(connection.getClient()).rejects.toThrow("failed to connect");
+		expect(connection.state).toBe("failed");
+		await connection.disconnectIdle();
+		expect(connection.state).toBe("failed");
+
+		expect(await connection.callTool("echo", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo" }] });
+		expect(opened()).toBe(2);
+		expect(connection.state).toBe("connected");
+		await connection.close();
+	});
+
+	it("close() waits for retired client leases to drain instead of force-closing", async () => {
+		const slow = deferred();
+		const enteredSlow = deferred();
+		const { connection, events } = idleConnect({ command: "unused", idleTimeoutSeconds: 0, timeout: 3600 }, [
+			{
+				tools: [tool("slow"), tool("echo")],
+				holdCall: (name) => (name === "slow" ? slow.promise : undefined),
+				onCallEntered: (name) => {
+					if (name === "slow") enteredSlow.resolve();
+				},
+				expireFor: (name) => name === "echo",
+			},
+			{ tools: [tool("echo")] },
+		]);
+		const slowCall = connection.callTool("slow", {}, {});
+		await enteredSlow.promise;
+		expect(await connection.callTool("echo", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo" }] });
+
+		let closed = false;
+		const closing = connection.close().then(() => {
+			closed = true;
+		});
+		await flush();
+		// Shutdown waits for the retired slow lease; gen0's transport is not force-closed under it.
+		expect(closed).toBe(false);
+		expect(events).not.toContain("close:0");
+
+		slow.resolve();
+		expect(await slowCall).toEqual({ content: [{ type: "text", text: "ok:slow" }] });
+		await closing;
+		expect(closed).toBe(true);
+		expect(events).toContain("close:0");
+		expect(connection.state).toBe("closed");
+	});
+
+	it("getClient waits out a reconnect drop instead of opening beside the closing transport", async () => {
+		const closeGate = deferred();
+		const enteredClose = deferred();
+		const { connection, events, opened } = idleConnect({ command: "unused", idleTimeoutSeconds: 0 }, [
+			{ tools: [tool("echo")], closeGate: closeGate.promise, onCloseEntered: () => enteredClose.resolve() },
+			{ tools: [tool("echo")] },
+		]);
+		await connection.getClient();
+
+		const reconnecting = connection.reconnect();
+		await enteredClose.promise;
+		const calling = connection.callTool("echo", {}, {});
+		await flush();
+		expect(opened()).toBe(1);
+		expect(events).not.toContain("create:1");
+
+		closeGate.resolve();
+		await reconnecting;
+		expect(await calling).toEqual({ content: [{ type: "text", text: "ok:echo" }] });
+		expect(opened()).toBe(2);
+		await connection.close();
+	});
+
+	it("close() waits for a reconnect drop already in flight", async () => {
+		const closeGate = deferred();
+		const enteredClose = deferred();
+		const { connection } = idleConnect({ command: "unused", idleTimeoutSeconds: 0 }, [
+			{ tools: [tool("echo")], closeGate: closeGate.promise, onCloseEntered: () => enteredClose.resolve() },
+			{ tools: [tool("echo")] },
+		]);
+		await connection.getClient();
+
+		const reconnecting = connection.reconnect();
+		void reconnecting.catch(() => undefined);
+		await enteredClose.promise;
+		let closed = false;
+		const closing = connection.close().then(() => {
+			closed = true;
+		});
+		await flush();
+		expect(closed).toBe(false);
+
+		closeGate.resolve();
+		await closing;
+		expect(closed).toBe(true);
+		await expect(reconnecting).rejects.toThrow("shut down");
 	});
 });
 

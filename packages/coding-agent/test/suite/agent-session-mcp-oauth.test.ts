@@ -29,6 +29,7 @@ describe("AgentSession MCP OAuth", () => {
 		oauth?: McpOAuthConfig,
 		options?: {
 			connect?: McpConnect;
+			idleTimeoutSeconds?: number;
 			url?: string;
 			shared?: {
 				server: Awaited<ReturnType<typeof startOAuthMcpServer>>;
@@ -45,6 +46,7 @@ describe("AgentSession MCP OAuth", () => {
 				url: options?.url ?? server.url,
 				exposure: "direct",
 				...(options?.connect ? { connect: options.connect } : {}),
+				...(options?.idleTimeoutSeconds !== undefined ? { idleTimeoutSeconds: options.idleTimeoutSeconds } : {}),
 				...(oauth ? { oauth } : {}),
 			},
 			source: "test",
@@ -420,5 +422,38 @@ describe("AgentSession MCP OAuth", () => {
 		expect(server.log).toEqual([]);
 		expect(backend.withLock((current) => ({ result: current })) ?? "").not.toContain("access_token");
 		expect(notifications.filter((message) => message.startsWith("Sign-in"))).toEqual([]);
+	});
+
+	it("signs out an idle server without reconnecting it", async () => {
+		const { harness, server, notifications } = await setup("follow", undefined, {
+			connect: "eager",
+			idleTimeoutSeconds: 2,
+		});
+		await harness.session.prompt("/mcp login issues");
+		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
+
+		// Plain status reports idle once the timer evicts the signed-in connection; polling the
+		// status never reconnects it.
+		const deadline = Date.now() + 15_000;
+		while (Date.now() < deadline && !notifications.at(-1)?.includes("issues: idle")) {
+			await harness.session.prompt("/mcp");
+			await new Promise((resolve) => setTimeout(resolve, 200));
+		}
+		expect(notifications.at(-1)).toContain("issues: idle");
+		const logBeforeLogout = [...server.log];
+
+		// Sign-out while idle goes through the idle-disconnect path: credentials are deleted and the
+		// server lands in needs-auth without any reconnect attempt.
+		await harness.session.prompt("/mcp logout issues");
+		expect(notifications.at(-1)).toBe('Signed out of MCP server "issues".');
+		expect(server.log).toEqual(logBeforeLogout);
+		await harness.session.prompt("/mcp");
+		expect(notifications.at(-1)).toBe("issues: needs sign-in, run /mcp login issues (direct)");
+		expect(server.log).toEqual(logBeforeLogout);
+
+		// Signing in again mints a fresh connection instead of reopening the idle-evicted object.
+		await harness.session.prompt("/mcp login issues");
+		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
+		expect(getMessageText(await callWhoami(harness))).toBe("token access-2");
 	});
 });
