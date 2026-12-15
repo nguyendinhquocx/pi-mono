@@ -848,6 +848,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					}
 					if (stateNow() === "needs-auth") return false;
 					if (!isEnabled(server) || !servers.includes(server)) return false;
+					// An abort that landed while waiting must not fall through into a fresh retry.
+					if (session.signal.aborted || signal?.aborted) return false;
 					// Settled without connecting: fall through to one reconnect/start below.
 				} else if (!server.connection) {
 					try {
@@ -1604,8 +1606,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					const hasDynamicBracket = accesses.some(
 						([, , bracket]) => bracket !== undefined && !isStaticLiteralBracket(bracket),
 					);
+					// An identifier escape (`tools.mcp__b\\u0061r__search`) resolves at runtime to a
+					// property the captured identifier text never spells out — the regex stops at the
+					// backslash, so the raw match alone cannot see it. Any backslash anywhere in a
+					// script that accesses tools at all is unresolved (conservative fallback).
+					const hasEscapedAccess = accesses.length > 0 && code.includes("\\");
 					const toolsWordCount = (code.match(/\btools\b/g) ?? []).length;
-					const dynamicUnresolved = hasDynamicBracket || toolsWordCount > accesses.length;
+					const dynamicUnresolved = hasDynamicBracket || hasEscapedAccess || toolsWordCount > accesses.length;
 					const onlyResourceAccess =
 						accesses.length > 0 &&
 						accesses.every(([, prop, bracket]) =>

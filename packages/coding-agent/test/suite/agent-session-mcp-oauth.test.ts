@@ -8,10 +8,12 @@ import { afterEach, describe, expect, it, vi } from "vitest";
 import { APP_NAME } from "../../src/config.ts";
 import { InMemoryAuthStorageBackend } from "../../src/core/auth-storage.ts";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
+import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
 import { runMcpCommand } from "../../src/extensions/mcp/cli.ts";
 import type { McpConnect, McpOAuthConfig, McpServerEntry } from "../../src/extensions/mcp/config.ts";
 import { createMcpExtension } from "../../src/extensions/mcp/index.ts";
 import { McpOAuthCredentialStore } from "../../src/extensions/mcp/oauth.ts";
+import { createDefaultTransport } from "../../src/extensions/mcp/runtime.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "./harness.ts";
 import { startOAuthMcpServer } from "./mcp-oauth-server.ts";
 
@@ -330,5 +332,93 @@ describe("AgentSession MCP OAuth", () => {
 		expect(second.server.log).toHaveLength(logLines);
 		const result = await callWhoami(second.harness);
 		expect(result.isError).toBe(true);
+	});
+
+	it("cancels a gated login attempt without touching the replacement generation", async () => {
+		const server = await startOAuthMcpServer();
+		cleanups.push(server.close);
+		const backend = new InMemoryAuthStorageBackend();
+		const notifications: string[] = [];
+		let api: ExtensionAPI | undefined;
+		const transports: string[] = [];
+		let starts = 0;
+		let activeNow = 0;
+		let maxActiveNow = 0;
+		let releaseStart!: () => void;
+		const startGate = new Promise<void>((resolve) => {
+			releaseStart = resolve;
+		});
+		let markEnteredStart!: () => void;
+		const enteredStart = new Promise<void>((resolve) => {
+			markEnteredStart = resolve;
+		});
+		const entry: McpServerEntry = {
+			name: "issues",
+			config: { url: server.url, exposure: "direct", connect: "lazy" },
+			source: "test",
+		};
+		const harness: Harness = await createHarness({
+			initialActiveToolNames: [],
+			extensionFactories: [
+				(pi) => {
+					api = pi;
+				},
+				createMcpExtension({
+					loadConfig: () => ({ servers: [entry], errors: [] }),
+					credentials: new McpOAuthCredentialStore(backend),
+					openUrl: () => {},
+					createTransport: (transportEntry, cwd, authProvider) => {
+						transports.push(transportEntry.name);
+						activeNow++;
+						maxActiveNow = Math.max(maxActiveNow, activeNow);
+						const transport = createDefaultTransport(transportEntry, cwd, authProvider);
+						const originalStart = transport.start.bind(transport);
+						const originalClose = transport.close.bind(transport);
+						transport.start = async () => {
+							starts++;
+							markEnteredStart();
+							if (starts === 1) await startGate;
+							return originalStart();
+						};
+						transport.close = async () => {
+							try {
+								await originalClose();
+							} finally {
+								activeNow--;
+							}
+						};
+						return transport;
+					},
+				}),
+			],
+		});
+		cleanups.push(() => harness.cleanup());
+		await harness.session.bindExtensions({
+			uiContext: createTestUiContext({ notify: (message) => notifications.push(message) }),
+		});
+		if (!api) throw new Error("No extension API");
+
+		// Login A starts its owned attempt and parks inside the gated transport start, at the
+		// extension-context level (no prompt loop involved in the replacement/cancel below).
+		const login = harness.session.prompt("/mcp login issues");
+		void login.catch(() => undefined);
+		await enteredStart;
+		api.registerMcpServer("issues", { url: server.url, exposure: "direct", connect: "eager" });
+		const shuttingDown = emitSessionShutdownEvent(harness.session.extensionRunner, {
+			type: "session_shutdown",
+			reason: "quit",
+		});
+		releaseStart();
+		await shuttingDown;
+		await login.catch(() => undefined);
+
+		// Only login's first transport was ever created or started; the replacement generation
+		// never opened one, nothing overlapped, and no credential was stored.
+		expect(transports).toEqual(["issues"]);
+		expect(starts).toBe(1);
+		expect(maxActiveNow).toBeLessThanOrEqual(1);
+		expect(server.log).toEqual([]);
+		expect(backend.withLock((current) => ({ result: current })) ?? "").not.toContain("access_token");
+		expect(notifications.filter((message) => message.startsWith("Sign-in"))).toEqual([]);
 	});
 });

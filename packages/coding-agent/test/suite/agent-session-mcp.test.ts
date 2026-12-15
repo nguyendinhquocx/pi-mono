@@ -2185,10 +2185,11 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 	it("treats escaped, template, and concatenated bracket names as unresolved dynamic reach", async () => {
 		const codes = [
 			'await tools.mcp__foo__search({ query: "a" }); return (await tools["mcp__b\\u0061r__search"]({ query: "esc" })).structuredContent.hits;',
-			'return (await tools[`mcp__bar__search`]({ query: "tpl" })).structuredContent.hits;',
-			'return (await tools["mcp__" + "bar__search"]({ query: "cat" })).structuredContent.hits;',
+			'await tools.mcp__foo__search({ query: "a" }); return (await tools.mcp__b\\u0061r__search({ query: "dot" })).structuredContent.hits;',
+			'await tools.mcp__foo__search({ query: "a" }); return (await tools[`mcp__bar__search`]({ query: "tpl" })).structuredContent.hits;',
+			'await tools.mcp__foo__search({ query: "a" }); return (await tools["mcp__" + "bar__search"]({ query: "cat" })).structuredContent.hits;',
 		];
-		const queries = ["esc", "tpl", "cat"];
+		const queries = ["esc", "dot", "tpl", "cat"];
 		for (const [index, code] of codes.entries()) {
 			const { harness, spawned } = await setupEntries([
 				{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
@@ -2284,6 +2285,7 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		await second.session.navigateTree(last.id);
 
 		second.setResponses([fauxAssistantMessage("done")]);
+		const assistantsBefore = second.session.messages.filter((message) => message.role === "assistant").length;
 		let settled = false;
 		const prompting = second.session.prompt("after trees").then(() => {
 			settled = true;
@@ -2292,6 +2294,9 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		// The prompt barrier includes the tree connects, which are parked on the gated close:
 		// no provider request can dispatch yet.
 		expect(settled).toBe(false);
+		// No NEW assistant message: the faux provider responds synchronously once a request is
+		// dispatched, so no request for this prompt has reached it while the gate is held.
+		expect(second.session.messages.filter((message) => message.role === "assistant")).toHaveLength(assistantsBefore);
 		expect(spawned).toEqual(["docs", "docs"]);
 		releaseClose?.();
 		await prompting;
@@ -2300,6 +2305,18 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			.filter((message): message is SystemMessage => message.role === "system")
 			.flatMap((message) => (message.toolsAdded ?? []).map((tool) => tool.name));
 		expect(declared).toContain("mcp__docs__search");
+		// The first provider request of this prompt carried the declaration: no assistant reply
+		// exists before it, and the active set at completion is the set the barrier dispatched
+		// (registration completed before dispatch; nothing registers between dispatch and reply).
+		const userIndex = second.session.messages.findIndex(
+			(message) => message.role === "user" && JSON.stringify(message.content).includes("after trees"),
+		);
+		expect(userIndex).toBeGreaterThanOrEqual(0);
+		const firstAssistantIndex = second.session.messages.findIndex(
+			(message, index) => index > userIndex && message.role === "assistant",
+		);
+		expect(firstAssistantIndex).toBeGreaterThan(userIndex);
+		expect(second.session.getActiveToolNames()).toContain("mcp__docs__search");
 	});
 
 	it("never loads the builtin mcp extension when it is disabled (--no-mcp)", async () => {
