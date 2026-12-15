@@ -1394,6 +1394,8 @@ export interface ReadSessionEntriesResult {
 	entries: FileEntry[];
 	/** True when the file's last line lacks the terminating newline. */
 	needsTrailingNewlineRepair: boolean;
+	/** Exact decoded text read for this result, so callers can anchor the content hash to the same buffer the entries came from. */
+	raw?: string;
 }
 
 /**
@@ -1408,6 +1410,12 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 	if (!existsSync(resolvedFilePath)) return { entries: [], needsTrailingNewlineRepair: false };
 
 	const entries: FileEntry[] = [];
+	const rawParts: string[] = [];
+	// Cap raw accumulation: beyond this the caller anchors from a re-read
+	// instead of materializing a second full copy of a giant transcript.
+	const RAW_ACCUMULATION_CAP = 64 * 1024 * 1024;
+	let rawLength = 0;
+	let rawTruncated = false;
 	let pending = "";
 	const fd = openSync(resolvedFilePath, "r");
 	try {
@@ -1418,7 +1426,13 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 			const bytesRead = readSync(fd, buffer, 0, buffer.length, null);
 			if (bytesRead === 0) break;
 
-			pending += decoder.write(buffer.subarray(0, bytesRead));
+			const decoded = decoder.write(buffer.subarray(0, bytesRead));
+			if (!rawTruncated) {
+				rawLength += decoded.length;
+				if (rawLength > RAW_ACCUMULATION_CAP) rawTruncated = true;
+				else rawParts.push(decoded);
+			}
+			pending += decoded;
 			let lineStart = 0;
 			let newlineIndex = pending.indexOf("\n", lineStart);
 			while (newlineIndex !== -1) {
@@ -1430,7 +1444,10 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 			pending = pending.slice(lineStart);
 		}
 
-		pending += decoder.end();
+		const tail = decoder.end();
+		if (!rawTruncated && rawLength + tail.length <= RAW_ACCUMULATION_CAP) rawParts.push(tail);
+		else rawTruncated = true;
+		pending += tail;
 		const finalEntry = parseSessionEntryLine(pending);
 		if (finalEntry) entries.push(finalEntry);
 	} finally {
@@ -1448,7 +1465,11 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 	// newer runtime must stay byte-identical (bytes and mtime) after refusal.
 	validateSessionFileEntries(entries, resolvedFilePath);
 
-	return { entries, needsTrailingNewlineRepair: pending.length > 0 };
+	return {
+		entries,
+		needsTrailingNewlineRepair: pending.length > 0,
+		raw: rawTruncated ? undefined : rawParts.join(""),
+	};
 }
 
 /**
@@ -1856,6 +1877,7 @@ export class SessionManager {
 		newSessionOptions?: NewSessionOptions,
 		preloadedFileEntries?: FileEntry[],
 		preloadedNeedsTrailingNewlineRepair?: boolean,
+		preloadedRawText?: string,
 	) {
 		this.cwd = resolvePath(cwd);
 		this.sessionDir = normalizePath(sessionDir);
@@ -1865,9 +1887,9 @@ export class SessionManager {
 		}
 
 		if (sessionFile) {
-			this._setSessionFile(sessionFile, preloadedFileEntries, preloadedNeedsTrailingNewlineRepair);
+			this._setSessionFile(sessionFile, preloadedFileEntries, preloadedNeedsTrailingNewlineRepair, preloadedRawText);
 		} else if (preloadedFileEntries?.length) {
-			this._loadEntries(preloadedFileEntries, newSessionOptions);
+			this._loadEntries(preloadedFileEntries, newSessionOptions, preloadedRawText);
 		} else {
 			this.newSession(newSessionOptions);
 		}
@@ -1944,15 +1966,17 @@ export class SessionManager {
 		sessionFile: string,
 		preloadedFileEntries?: FileEntry[],
 		preloadedNeedsTrailingNewlineRepair?: boolean,
+		preloadedRawText?: string,
 	): void {
 		this.sessionFile = resolvePath(sessionFile);
 		if (existsSync(this.sessionFile)) {
 			// Opening a transcript must not write to it: the newline repair and
 			// migration rewrite are deferred (see applyDeferredStartupRepairs) so a
 			// blocked open leaves the bytes exactly as loaded.
-			const { entries, needsTrailingNewlineRepair } = preloadedFileEntries
+			const { entries, needsTrailingNewlineRepair, raw } = preloadedFileEntries
 				? {
 						entries: preloadedFileEntries,
+						raw: preloadedRawText,
 						// Static open preloads via readSessionEntries; the flag carries the
 						// observed pending newline repair so it stays deferred like every
 						// other open path instead of being silently dropped.
@@ -1982,7 +2006,7 @@ export class SessionManager {
 				return;
 			}
 
-			this._loadEntries(entries);
+			this._loadEntries(entries, undefined, raw);
 			this.flushed = true;
 		} else {
 			const explicitPath = this.sessionFile;
@@ -2049,7 +2073,7 @@ export class SessionManager {
 		if (this.#generationSuppressDepth === 0) this.generation++;
 	}
 
-	private _loadEntries(entries: FileEntry[], options?: NewSessionOptions): void {
+	private _loadEntries(entries: FileEntry[], options?: NewSessionOptions, rawText?: string): void {
 		const header = entries.find((e) => e.type === "session") as SessionHeader | undefined;
 
 		if (header) {
@@ -2072,7 +2096,14 @@ export class SessionManager {
 		}
 
 		this._buildIndex();
-		this.#establishAnchorFromDisk();
+		// Anchor from the SAME buffer the entries were parsed from when the
+		// loader carried one; a second read could pair revision-A entries
+		// with a revision-B anchor if a writer intervened between reads.
+		if (rawText !== undefined) {
+			this.#resetAnchorFromBytes(rawText);
+		} else {
+			this.#establishAnchorFromDisk();
+		}
 		this.residentSettings = this.#computeSettingsFromResidentPath();
 		this.#bumpGeneration();
 	}
@@ -2167,6 +2198,21 @@ export class SessionManager {
 			);
 		}
 		if (!this.persist || !this.sessionFile) return;
+		// Fingerprint gate before any truncate (R15): when an anchor is
+		// known, the bytes on disk must still be the anchored revision.
+		// A competitor write completed before this rewrite is refused typed
+		// here instead of being silently truncated over. (Exclusive fencing
+		// during the write itself is provided by AgentSession's guard flows;
+		// direct-manager writes get this gate as the sync-caller fence.)
+		if (this.contentAnchor !== null && existsSync(this.sessionFile)) {
+			const currentHash = createHash("sha256").update(readFileSync(this.sessionFile)).digest("hex");
+			if (currentHash !== this.contentAnchor) {
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"transcript changed since the manager content anchor; refusing full rewrite over a newer revision",
+				);
+			}
+		}
 		const lines: string[] = [];
 		for (const entry of this.fileEntries) lines.push(`${JSON.stringify(entry)}\n`);
 		const fd = openSync(this.sessionFile, "w");
@@ -2648,17 +2694,17 @@ export class SessionManager {
 	}
 
 	getLeafEntry(): SessionEntry | undefined {
+		this.#assertFullAccessAllowed();
 		const resident = this.leafId ? this.byId.get(this.leafId) : undefined;
 		if (resident || this.isFullyResident() || !this.leafId) return resident;
-		this.#assertFullAccessAllowed();
 		return this.#readFullSnapshot().byId.get(this.leafId);
 	}
 
 	getEntry(id: string): SessionEntry | undefined {
+		this.#assertFullAccessAllowed();
 		const resident = this.byId.get(id);
 		if (resident) return resident;
 		if (this.isFullyResident()) return undefined;
-		this.#assertFullAccessAllowed();
 		return this.#readFullSnapshot().byId.get(id);
 	}
 
@@ -2666,6 +2712,7 @@ export class SessionManager {
 	 * Get all direct children of an entry.
 	 */
 	getChildren(parentId: string): SessionEntry[] {
+		this.#assertFullAccessAllowed();
 		if (this.isFullyResident()) {
 			const children: SessionEntry[] = [];
 			for (const entry of this.byId.values()) {
@@ -2844,6 +2891,37 @@ export class SessionManager {
 		return this.contentAnchor;
 	}
 
+	/**
+	 * Re-hash the transcript on disk and compare with the anchor. Used at
+	 * guard-acquire time to detect a writer that changed the file between
+	 * load and guard acquisition; a mismatch triggers resync-adopt instead
+	 * of pairing stale resident entries with eviction eligibility.
+	 */
+	verifyAnchorAgainstDisk(): boolean {
+		if (this.contentAnchor === null) return true;
+		if (!this.persist || !this.sessionFile || !existsSync(this.sessionFile)) return false;
+		try {
+			return createHash("sha256").update(readFileSync(this.sessionFile)).digest("hex") === this.contentAnchor;
+		} catch {
+			return false;
+		}
+	}
+
+	/**
+	 * Capture an anchor-checked full snapshot stage (detached parsed entries
+	 * + raw). Reload pinning calls this BEFORE the exclusive upgrade so the
+	 * rollback stage is the pre-replace state, never candidate bytes read
+	 * back through a plain handle under the exclusive lock.
+	 */
+	captureFullSnapshotStage(): StagedSessionReload {
+		return this.#readFullSnapshot();
+	}
+
+	/** Whether any entry (resident or dropped) exists in the metadata index. */
+	hasEntryMetadata(id: string): boolean {
+		return this.metadataById.has(id);
+	}
+
 	/** Whether the manager is in the post-eviction guard-lost fail-closed state. */
 	isGuardLost(): boolean {
 		return this.ownership === "guardLost";
@@ -2880,9 +2958,20 @@ export class SessionManager {
 		this.#refuseIfGuardLost();
 	}
 
-	/** Mint an eviction certificate bound to the current (sessionId, generation). */
+	/** Issued-certificate registry: only objects minted here are unforgeable capabilities. */
+	#issuedEvictionCertificates = new WeakSet<EvictionCertificate>();
+
+	/**
+	 * Mint an eviction certificate bound to the current (sessionId,
+	 * generation). The returned object identity is the capability: a
+	 * hand-built `{sessionId, generation}` literal is rejected (issue is
+	 * AgentSession's at the settled trigger point), so possession of the
+	 * manager alone does not let arbitrary callers forge idle proof.
+	 */
 	createEvictionCertificate(): EvictionCertificate {
-		return { sessionId: this.sessionId, generation: this.generation };
+		const certificate: EvictionCertificate = { sessionId: this.sessionId, generation: this.generation };
+		this.#issuedEvictionCertificates.add(certificate);
+		return certificate;
 	}
 
 	/** Full-history usage aggregates (copy; safe to read on hot paths). */
@@ -2998,7 +3087,8 @@ export class SessionManager {
 	#fullBranch(fromId?: string): SessionEntry[] {
 		const stage = this.#readFullSnapshot();
 		const path: SessionEntry[] = [];
-		let current = (fromId ?? this.leafId) ? stage.byId.get(fromId ?? this.leafId!) : undefined;
+		const startId = fromId ?? this.leafId;
+		let current = startId ? stage.byId.get(startId) : undefined;
 		while (current) {
 			path.push(current);
 			current = current.parentId ? stage.byId.get(current.parentId) : undefined;
@@ -3161,6 +3251,7 @@ export class SessionManager {
 	 * (never served stale after a mutation).
 	 */
 	getToolStateSummary(): ToolStateSummary {
+		this.#assertFullAccessAllowed();
 		const cached = this.toolStateSummary;
 		if (
 			cached &&
@@ -3182,6 +3273,7 @@ export class SessionManager {
 	 * full branch on the hot path once valid.
 	 */
 	getCodemodeStoreSnapshot(): Record<string, unknown> {
+		this.#assertFullAccessAllowed();
 		const cached = this.codemodeSnapshot;
 		if (cached && cached.generation === this.generation && cached.leafId === this.leafId) {
 			return Object.fromEntries(cached.store);
@@ -3225,6 +3317,7 @@ export class SessionManager {
 		if (this.hasDeferredStartupRepairs()) return fail("deferred-repairs-pending");
 		if (this.ownership !== "guarded") return fail("unguarded");
 		if (!certificate) return fail("no-certificate");
+		if (!this.#issuedEvictionCertificates.has(certificate)) return fail("invalid-certificate");
 		if (certificate.sessionId !== this.sessionId || certificate.generation !== this.generation) {
 			return fail("stale-certificate");
 		}
@@ -3261,9 +3354,12 @@ export class SessionManager {
 			}
 		}
 		const candidateDropped = pathIds.filter((id) => !keep.has(id));
-		const totalDropped = new Set(this.droppedIds);
-		for (const id of candidateDropped) totalDropped.add(id);
-		if (totalDropped.size < EVICTION_MINIMUM_DROPPED_ENTRIES) return fail("below-threshold");
+		// Threshold counts entries this trigger would newly drop
+		// (candidate = resident ∩ active-path ∩ complement(keep-set), per
+		// the sequential-simulation definition); already-dropped payloads
+		// from an earlier round do not count toward a later trigger.
+		const newlyDroppable = candidateDropped.filter((id) => !this.droppedIds.has(id));
+		if (newlyDroppable.length < EVICTION_MINIMUM_DROPPED_ENTRIES) return fail("below-threshold");
 
 		// Settings + summaries proven from the full path before any swap.
 		const settingsCandidate = this.isFullyResident()
@@ -3735,6 +3831,7 @@ export class SessionManager {
 		let header: SessionHeader | null = null;
 		let preloadedFileEntries: FileEntry[] | undefined;
 		let preloadedNeedsTrailingNewlineRepair: boolean | undefined;
+		let preloadedRawText: string | undefined;
 		if (cwdOverride === undefined && existsSync(resolvedPath)) {
 			try {
 				header = readSessionHeader(resolvedPath);
@@ -3748,6 +3845,7 @@ export class SessionManager {
 				const full = readSessionEntries(resolvedPath);
 				preloadedFileEntries = full.entries;
 				preloadedNeedsTrailingNewlineRepair = full.needsTrailingNewlineRepair;
+				preloadedRawText = full.raw;
 				const firstEntry = preloadedFileEntries[0];
 				header = firstEntry?.type === "session" ? firstEntry : null;
 			}
@@ -3763,6 +3861,7 @@ export class SessionManager {
 			undefined,
 			preloadedFileEntries,
 			preloadedNeedsTrailingNewlineRepair,
+			preloadedRawText,
 		);
 	}
 

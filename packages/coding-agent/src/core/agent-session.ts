@@ -656,6 +656,10 @@ interface HeldSessionDataLock {
 	lockId: string;
 	pathHash: string;
 	guard: TranscriptWriteGuard;
+	/** Full pre-replace stage pinned before the exclusive upgrade (evicted managers only); rollback target for reload. */
+	pinnedPreviousStage?: StagedSessionReload;
+	/** Anchor fingerprint at pin time; post-upgrade locked bytes must match it. */
+	pinnedFingerprint?: string;
 }
 
 function estimateMessagesTokens(messages: AgentMessage[]): number {
@@ -1202,7 +1206,13 @@ export class AgentSession {
 		const model = this.model;
 		if (!model) return;
 		const getModel = (provider: string, modelId: string) => this._modelRuntime.getModel(provider, modelId);
-		const recorded = getBranchSelection(branch, getModel);
+		let recorded = getBranchSelection(branch, getModel);
+		if (!recorded && !this.sessionManager.isFullyResident()) {
+			// The only selection evidence may be a dropped physical assistant
+			// response; resident settings were proven from the full path
+			// before the swap, so they carry that model without rehydrating.
+			recorded = this.sessionManager.getResidentSettings()?.model ?? undefined;
+		}
 		if (!recorded || (recorded.provider === model.provider && recorded.modelId === model.id)) return;
 		const recordedModel = getModel(recorded.provider, recorded.modelId);
 		if (!isVirtualModel(model) && !(recordedModel && isVirtualModel(recordedModel))) return;
@@ -6515,7 +6525,7 @@ export class AgentSession {
 		// Guarded startup repairs: the shared guard is held, so the deferred
 		// newline repair / migration rewrite can finally touch the transcript.
 		this.sessionManager.applyDeferredStartupRepairs();
-		this._syncManagerOwnershipAfterGuard();
+		this._syncManagerOwnershipAfterGuard({ revalidateAnchor: true });
 	}
 
 	/**
@@ -6523,12 +6533,20 @@ export class AgentSession {
 	 * is healed only by a full resync (strict load + anchor reset); a plain
 	 * ownership flag flip never resurrects dropped payloads.
 	 */
-	private _syncManagerOwnershipAfterGuard(): void {
+	private _syncManagerOwnershipAfterGuard(options?: { revalidateAnchor?: boolean }): void {
 		if (this.sessionManager.isGuardLost()) {
 			this.sessionManager.resyncAfterGuardReacquired();
-		} else {
-			this.sessionManager.setSessionOwnershipGuarded(true);
+			return;
 		}
+		if (options?.revalidateAnchor && !this.sessionManager.verifyAnchorAgainstDisk()) {
+			// A writer changed the transcript between load and guard
+			// acquisition: adopt the guarded disk revision wholesale instead
+			// of pairing stale preload entries with the new anchor.
+			this.sessionManager.resyncAfterGuardReacquired();
+			this._refreshFinalizedContext();
+			return;
+		}
+		this.sessionManager.setSessionOwnershipGuarded(true);
 	}
 
 	/**
@@ -6730,6 +6748,25 @@ export class AgentSession {
 			if (!promotionAfterClaim.ok) {
 				return { status: "refused", code: "promotion_required", message: promotionAfterClaim.message };
 			}
+			// P1 rollback pin: capture the full previous stage BEFORE the
+			// exclusive upgrade, while plain reads still work under the shared
+			// guard. The pinned fingerprint is re-checked against the locked
+			// bytes below; reload rollback reuses this pin (never candidate
+			// bytes read back under exclusive).
+			let pinnedPreviousStage: StagedSessionReload | undefined;
+			let pinnedFingerprint: string | undefined;
+			if (!this.sessionManager.isFullyResident()) {
+				try {
+					pinnedPreviousStage = this.sessionManager.captureFullSnapshotStage();
+					pinnedFingerprint = this.sessionManager.getContentAnchor() ?? undefined;
+				} catch (error) {
+					return {
+						status: "refused",
+						code: "fingerprint_mismatch",
+						message: `cannot pin previous stage before exclusive upgrade: ${error instanceof Error ? error.message : String(error)}`,
+					};
+				}
+			}
 			upgradeStarted = true;
 			const upgraded = await accessGuard.upgrade();
 			upgradeCompleted = true;
@@ -6781,7 +6818,22 @@ export class AgentSession {
 					observedFingerprint: lockedFingerprint,
 				};
 			}
-			this._heldSessionDataLock = { lockId, pathHash: identity.pathHash, guard: accessGuard };
+			if (pinnedFingerprint !== undefined && lockedFingerprint !== pinnedFingerprint) {
+				return {
+					status: "refused",
+					code: "fingerprint_mismatch",
+					message:
+						"transcript changed during the exclusive upgrade (post-upgrade fingerprint differs from the pinned anchor)",
+					observedFingerprint: lockedFingerprint,
+				};
+			}
+			this._heldSessionDataLock = {
+				lockId,
+				pathHash: identity.pathHash,
+				guard: accessGuard,
+				pinnedPreviousStage,
+				pinnedFingerprint,
+			};
 			success = true;
 			return {
 				status: "acquired",
@@ -7284,14 +7336,24 @@ export class AgentSession {
 			if (!verifiedJournal.ok) return refuse("registry_invalid", verifiedJournal.message);
 			const previousHeader = this.sessionManager.getHeader();
 			if (!previousHeader) return refuse("identity_changed", "current session header is missing");
-			// Rollback pin (P1): when evicted, `getEntries()` would re-read the
-			// transcript through a plain handle that the exclusive byte-range
-			// lock denies. Pin previousStage from the guard snapshot bytes
-			// already staged/verified in this reload instead (never a second
-			// handle read under exclusive); fully resident keeps baseline.
-			const previousStage = this.sessionManager.isFullyResident()
-				? buildStagedReload(previousHeader, this.sessionManager.getEntries(), "")
-				: this.sessionManager.stageReload(decodeSessionBytesStrict(readFileSync(snapshotPath)));
+			// Rollback pin (P1): when evicted, previousStage must be the stage
+			// pinned BEFORE the exclusive upgrade (held lock), i.e. the
+			// pre-replace state — never the candidate bytes in snapshotPath and
+			// never a plain-handle read under the exclusive lock. Without a pin
+			// there is no safe rollback target: refuse fail-closed. Fully
+			// resident keeps the baseline getEntries() pin.
+			let previousStage: StagedSessionReload;
+			if (this.sessionManager.isFullyResident()) {
+				previousStage = buildStagedReload(previousHeader, this.sessionManager.getEntries(), "");
+			} else if (held.pinnedPreviousStage) {
+				previousStage = held.pinnedPreviousStage;
+			} else {
+				return refuse(
+					"fingerprint_mismatch",
+					"previous stage was not pinned before the exclusive upgrade; refusing reload without a safe rollback target",
+					observedFingerprint,
+				);
+			}
 			const previousMessages = this.agent.state.messages;
 			const previousEntryIds = this._entryIdsByMessage;
 			try {

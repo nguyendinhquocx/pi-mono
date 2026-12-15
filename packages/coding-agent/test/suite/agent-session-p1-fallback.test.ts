@@ -28,9 +28,12 @@ describe("P1 fallback branch: persist refusal during a run carries no transactio
 			// message_end onward. (Counting, because _persist checks the gate
 			// after the entry is already pushed in RAM.)
 			let gateCalls = 0;
+			let refusals = 0;
 			harness.sessionManager.setWriteGate(() => {
 				gateCalls++;
-				return gateCalls <= 4 ? undefined : "spike-injected persist refusal";
+				if (gateCalls <= 4) return undefined;
+				refusals++;
+				return "spike-injected persist refusal";
 			});
 
 			let promptError: unknown;
@@ -52,12 +55,29 @@ describe("P1 fallback branch: persist refusal during a run carries no transactio
 			const serialized = JSON.stringify(errorLike, (_key, value) =>
 				value instanceof Error ? { name: value.name, message: value.message } : value,
 			);
+			// The gate really refused the assistant persistence, and the refusal
+			// surfaced observably (thrown error or agent_end error surface)
+			// through baseline channels.
+			expect(refusals).toBeGreaterThan(0);
+			const errorSurface = `${promptError instanceof Error ? `${promptError.name}: ${promptError.message}` : String(promptError ?? "")} ${serialized}`;
+			expect(errorLike.length).toBeGreaterThan(0);
+			expect(/spike-injected persist refusal|SessionWriteGatedError|session data lock/.test(errorSurface)).toBe(
+				true,
+			);
 			// Fallback branch: no caller token/delivery dedupe channel exists.
 			expect(serialized).not.toMatch(/transactionToken|pendingToken|retryPendingInitialization/i);
 			// The user entry persisted; the refused assistant entry did not.
 			const entries = harness.sessionManager.getEntries();
 			expect(entries.some((e) => e.type === "message" && e.message.role === "user")).toBe(true);
 			expect(entries.filter((e) => e.type === "message" && e.message.role === "assistant")).toHaveLength(0);
+
+			// Next prompt (gate cleared) succeeds exactly once: the refused
+			// assistant is not duplicated into the transcript afterwards.
+			await harness.session.prompt("second hello after refusal");
+			await harness.session.agent.waitForIdle();
+			const afterEntries = harness.sessionManager.getEntries();
+			expect(afterEntries.filter((e) => e.type === "message" && e.message.role === "user")).toHaveLength(2);
+			expect(afterEntries.filter((e) => e.type === "message" && e.message.role === "assistant")).toHaveLength(1);
 		} finally {
 			harness.cleanup();
 		}

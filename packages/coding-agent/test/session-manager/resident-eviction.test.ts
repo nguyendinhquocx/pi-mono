@@ -1,10 +1,11 @@
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
+import { APP_NAME, VERSION } from "../../src/config.ts";
 import { AgentSession } from "../../src/core/agent-session.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import {
@@ -14,6 +15,8 @@ import {
 	SessionResidentRefusalError,
 } from "../../src/core/session-manager.ts";
 import { SettingsManager } from "../../src/core/settings-manager.ts";
+import { TranscriptWriteGuard } from "../../src/core/transcript-write-guard.ts";
+import { VIRTUAL_MODEL_API } from "../../src/core/virtual-models.ts";
 import { createInMemoryModelRegistry, getModelRuntime } from "../model-runtime-test-utils.ts";
 import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, userMsg } from "../utilities.ts";
 
@@ -53,6 +56,8 @@ interface Fixture {
 	offBranchIds: string[];
 	customStateId: string;
 	sessionInfoId: string;
+	/** Every entry id in file order, captured before eviction. */
+	allIds: string[];
 }
 
 const STATE_TYPES = new Set(["custom", "label", "context_edit", "session_info"]);
@@ -163,6 +168,7 @@ function buildFixture(options?: { sentinel?: boolean; totalMessages?: number }):
 		offBranchIds: [...offBranchSink],
 		customStateId,
 		sessionInfoId,
+		allIds: manager.getEntries().map((e) => e.id),
 	};
 }
 
@@ -191,6 +197,13 @@ function assertReallyEvicted(fixture: Fixture): void {
 	}
 	expect(manager.getResidentEntry(fixture.customStateId)).toBeDefined();
 	expect(manager.getResidentEntry(fixture.sessionInfoId)).toBeDefined();
+	// Full keep-set sweep: every dropped id has no resident payload and
+	// every non-dropped id (keep-set + off-branch) still resolves resident.
+	const dropped = new Set(manager.getDroppedEntryIds());
+	for (const id of fixture.allIds) {
+		if (dropped.has(id)) expect(manager.getResidentEntry(id), `dropped ${id}`).toBeUndefined();
+		else expect(manager.getResidentEntry(id), `kept ${id}`).toBeDefined();
+	}
 }
 
 describe("resident eviction after compaction (production trigger path)", () => {
@@ -211,6 +224,12 @@ describe("resident eviction after compaction (production trigger path)", () => {
 
 		// No certificate at all: persist-only, never evict (direct-append contract).
 		expect(manager.evictSummarizedPrefix().evicted).toBe(false);
+		expect(manager.isFullyResident()).toBe(true);
+
+		// Forged literal certificate (right fields, wrong identity): rejected
+		// because issuance is a manager capability, not two public fields.
+		const forged = { sessionId: manager.getSessionId(), generation: manager.getGeneration() };
+		expect(manager.evictSummarizedPrefix(forged)).toMatchObject({ evicted: false, reason: "invalid-certificate" });
 		expect(manager.isFullyResident()).toBe(true);
 
 		const result = evict(manager);
@@ -236,6 +255,7 @@ describe("resident eviction after compaction (production trigger path)", () => {
 		const bytesBefore = readFileSync(file);
 		const hashBefore = sha256(bytesBefore);
 		const projectionBefore = manager.buildSessionProjection();
+		const contextBefore = manager.buildSessionContext();
 		const fullIdsBefore = manager.getEntries().map((e) => e.id);
 		const branchIdsBefore = manager.getBranch().map((e) => e.id);
 		const treeIdsBefore = flattenTreeIds(manager.getTree());
@@ -258,7 +278,12 @@ describe("resident eviction after compaction (production trigger path)", () => {
 		expect(projectionAfter.messages).toEqual(projectionBefore.messages);
 		expect(projectionAfter.model).toEqual(projectionBefore.model);
 		expect(projectionAfter.thinkingLevel).toBe(projectionBefore.thinkingLevel);
-		expect(manager.buildSessionContext()).toEqual(manager.buildSessionContext());
+		expect(manager.buildSessionContext()).toEqual(contextBefore);
+		// Provenance depth: source entry payloads behind each projected entry
+		// are the same entry objects (ids + serialized payloads), not just ids.
+		expect(projectionAfter.entries.map((e) => JSON.stringify(e.sourceEntry))).toEqual(
+			projectionBefore.entries.map((e) => JSON.stringify(e.sourceEntry)),
+		);
 
 		// Public full-history semantics restored from the snapshot.
 		expect(manager.getEntries().map((e) => e.id)).toEqual(fullIdsBefore);
@@ -282,6 +307,8 @@ describe("resident eviction after compaction (production trigger path)", () => {
 			...(toolSummaryBefore?.previouslySelectedNames ?? []),
 		]);
 		expect(toolSummaryAfter?.hasDeltas).toBe(toolSummaryBefore?.hasDeltas);
+		expect(toolSummaryAfter?.currentToolNames).toEqual(toolSummaryBefore?.currentToolNames);
+		expect(toolSummaryAfter?.hasSystemMessages).toBe(toolSummaryBefore?.hasSystemMessages);
 	});
 
 	it("append after evict extends the file by exactly one line and strict reopen sees full history with correct parent", () => {
@@ -347,11 +374,30 @@ describe("resident eviction after compaction (production trigger path)", () => {
 			projectionBefore.entries.map((e) => e.sourceEntry.id),
 		);
 		expect(projectionAfter.messages).toEqual(projectionBefore.messages);
-		// Second compaction right after a sentinel eviction stays correct.
-		const firstKept2 = manager.getLeafId()!;
+		// Second compaction after a sentinel eviction: a short segment alone
+		// must NOT evict (newly-droppable < 200), a long segment must, with
+		// parity against the free-function projection over full history.
+		const shortFirstKept = manager.getLeafId()!;
+		manager.appendCompaction("summary-short", shortFirstKept, 100, undefined, false, undefined);
+		const droppedBeforeShort = manager.getDroppedEntryIds();
+		expect(evict(manager).evicted).toBe(false);
+		expect(manager.getDroppedEntryIds()).toEqual(droppedBeforeShort);
+		for (let i = 0; i < 220; i++) manager.appendMessage(i % 2 === 0 ? userMsg(`s2-u${i}`) : assistantMsg(`s2-a${i}`));
+		const branch2 = manager.getBranch();
+		const firstKept2 = branch2[branch2.length - 15]!.id;
 		manager.appendCompaction("summary-two", firstKept2, 100, undefined, false, undefined);
+		const newlyExpected = expectedDroppedFor(manager.getBranch(), firstKept2).filter(
+			(id) => !droppedBeforeShort.includes(id),
+		);
+		expect(newlyExpected.length).toBeGreaterThanOrEqual(200);
+		const fullBeforeSecondEvict = buildFreeProjection(manager.getEntries(), manager.getLeafId());
 		expect(evict(manager).evicted).toBe(true);
 		expect(manager.isFullyResident()).toBe(false);
+		const residentAfterSecond = manager.buildSessionProjection();
+		expect(residentAfterSecond.entries.map((e) => e.sourceEntry.id)).toEqual(
+			fullBeforeSecondEvict.entries.map((e) => e.sourceEntry.id),
+		);
+		expect(residentAfterSecond.messages).toEqual(fullBeforeSecondEvict.messages);
 		expect(manager.getEntries().length).toBeGreaterThan(200);
 	});
 
@@ -364,15 +410,30 @@ describe("resident eviction after compaction (production trigger path)", () => {
 		assertReallyEvicted(fixture);
 		const droppedAfterFirst = new Set(manager.getDroppedEntryIds());
 
-		for (let i = 0; i < 30; i++) manager.appendMessage(assistantMsg(`round2-${i}`));
+		// Round 2 with only a short new segment: newly-droppable < 200, so the
+		// second trigger must refuse (threshold counts new drops, not cumulative).
+		for (let i = 0; i < 30; i++) manager.appendMessage(assistantMsg(`round2-short-${i}`));
+		const shortBranch = manager.getBranch();
+		const shortFirstKept = shortBranch[shortBranch.length - 25]!.id;
+		manager.appendCompaction("summary-short", shortFirstKept, 100, undefined, false, undefined);
+		expect(evict(manager).evicted).toBe(false);
+		expect(new Set(manager.getDroppedEntryIds())).toEqual(droppedAfterFirst);
+
+		// Round 2 with a long new segment: exact newly-dropped set asserted.
+		for (let i = 0; i < 220; i++) manager.appendMessage(assistantMsg(`round2-${i}`));
 		const branch = manager.getBranch();
-		const firstKept2 = branch[branch.length - 25]!.id;
+		const firstKept2 = branch[branch.length - 30]!.id;
 		manager.appendCompaction("summary-round2", firstKept2, 2048, undefined, false, undefined);
-		const fullProjection = manager.buildSessionProjection();
+		const pathBeforeSecondEvict = manager.getBranch();
+		const expectedTotalDropped = expectedDroppedFor(pathBeforeSecondEvict, firstKept2);
+		const expectedNewly = expectedTotalDropped.filter((id) => !droppedAfterFirst.has(id));
+		expect(expectedNewly.length).toBeGreaterThanOrEqual(200);
+		const fullProjection = buildFreeProjection(manager.getEntries(), manager.getLeafId());
 		expect(evict(manager).evicted).toBe(true);
 		expect(manager.isFullyResident()).toBe(false);
 		for (const id of droppedAfterFirst) expect(manager.getDroppedEntryIds()).toContain(id);
-		expect(manager.getDroppedEntryIds().length).toBeGreaterThan(droppedAfterFirst.size);
+		const newlyDropped = manager.getDroppedEntryIds().filter((id) => !droppedAfterFirst.has(id));
+		expect(newlyDropped.sort()).toEqual([...expectedNewly].sort());
 		const residentProjection = manager.buildSessionProjection();
 		expect(residentProjection.entries.map((e) => e.sourceEntry.id)).toEqual(
 			fullProjection.entries.map((e) => e.sourceEntry.id),
@@ -382,28 +443,43 @@ describe("resident eviction after compaction (production trigger path)", () => {
 });
 
 describe("eviction gates", () => {
-	it("below the 200 production threshold nothing is dropped", () => {
+	it("below the 200 production threshold nothing is dropped (candidate drops are 1..199, gate isolated)", () => {
 		const root = join(tmpdir(), `pi-resident-small-${Date.now()}`);
 		mkdirSync(join(root, "sessions"), { recursive: true });
 		roots.push(root);
 		const manager = SessionManager.create(root, join(root, "sessions"));
 		markGuarded(manager);
-		const first = manager.appendMessage(userMsg("q1"));
-		for (let i = 0; i < 20; i++) manager.appendMessage(assistantMsg(`a${i}`));
-		manager.appendCompaction("s", first, 10, undefined, false, undefined);
+		manager.appendMessage(userMsg("q1"));
+		for (let i = 0; i < 120; i++) manager.appendMessage(assistantMsg(`a${i}`));
+		const pathBefore = manager.getBranch();
+		const firstKept = pathBefore[60]!.id;
+		manager.appendCompaction("s", firstKept, 10, undefined, false, undefined);
+		const candidate = expectedDroppedFor(manager.getBranch(), firstKept);
+		expect(candidate.length).toBeGreaterThan(0);
+		expect(candidate.length).toBeLessThan(200);
+		const file = manager.getSessionFile()!;
+		const bytesBefore = readFileSync(file);
 		const result = evict(manager);
-		expect(result.evicted).toBe(false);
+		expect(result).toMatchObject({ evicted: false, reason: "below-threshold" });
 		expect(manager.isFullyResident()).toBe(true);
+		expect(manager.getDroppedEntryIds()).toEqual([]);
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 	});
 
-	it("in-memory managers never evict", () => {
+	it("in-memory managers never evict (candidate >= 200, gate isolated)", () => {
 		const manager = SessionManager.inMemory();
 		markGuarded(manager);
-		const first = manager.appendMessage(userMsg("q1"));
+		manager.appendMessage(userMsg("q1"));
 		for (let i = 0; i < 260; i++) manager.appendMessage(assistantMsg(`a${i}`));
-		manager.appendCompaction("s", first, 10, undefined, false, undefined);
-		expect(evict(manager).evicted).toBe(false);
+		const pathBefore = manager.getBranch();
+		const firstKept = pathBefore[pathBefore.length - 25]!.id;
+		manager.appendCompaction("s", firstKept, 10, undefined, false, undefined);
+		const candidate = expectedDroppedFor(manager.getBranch(), firstKept);
+		expect(candidate.length).toBeGreaterThanOrEqual(200);
+		const result = evict(manager);
+		expect(result).toMatchObject({ evicted: false, reason: "not-persisted" });
 		expect(manager.isFullyResident()).toBe(true);
+		expect(manager.getDroppedEntryIds()).toEqual([]);
 	});
 
 	it("unguarded ownership blocks eviction (baseline degraded startup stays fully resident)", () => {
@@ -414,34 +490,68 @@ describe("eviction gates", () => {
 		expect(fixture.manager.isFullyResident()).toBe(true);
 	});
 
-	it("pending deferred startup repairs block eviction", () => {
+	it("pending deferred startup repairs block eviction (candidate >= 200 with valid compaction, gate isolated)", () => {
 		const root = join(tmpdir(), `pi-resident-deferred-${Date.now()}`);
 		mkdirSync(join(root, "sessions"), { recursive: true });
 		roots.push(root);
-		const file = join(root, "sessions", "legacy.jsonl");
+		const file = join(root, "sessions", "deferred.jsonl");
 		const lines: string[] = [
-			JSON.stringify({ type: "session", id: "legacy-resident", timestamp: "2026-01-01T00:00:00.000Z", cwd: root }),
+			JSON.stringify({
+				type: "session",
+				version: 3,
+				id: "deferred-resident",
+				timestamp: "2026-01-01T00:00:00.000Z",
+				cwd: root,
+			}),
 		];
 		let prev: string | null = null;
 		for (let i = 0; i < 260; i++) {
 			const id = `m${i}`;
+			const message =
+				i % 2 === 0
+					? { role: "user", content: `x${i}`, timestamp: i }
+					: {
+							role: "assistant",
+							content: [{ type: "text", text: `x${i}` }],
+							api: "anthropic-messages",
+							provider: "anthropic",
+							model: "test",
+							usage: {
+								input: 1,
+								output: 1,
+								cacheRead: 0,
+								cacheWrite: 0,
+								totalTokens: 2,
+								cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 },
+							},
+							stopReason: "stop",
+							timestamp: i,
+						};
 			lines.push(
-				JSON.stringify({
-					type: "message",
-					id,
-					parentId: prev,
-					timestamp: "2026-01-01T00:00:01.000Z",
-					message: { role: i % 2 === 0 ? "user" : "assistant", content: `x${i}`, timestamp: i },
-				}),
+				JSON.stringify({ type: "message", id, parentId: prev, timestamp: "2026-01-01T00:00:01.000Z", message }),
 			);
 			prev = id;
 		}
-		// Legacy v1 body without trailing newline: migration rewrite + newline repair deferred.
+		lines.push(
+			JSON.stringify({
+				type: "compaction",
+				id: "comp-deferred",
+				parentId: prev,
+				timestamp: "2026-01-01T00:00:02.000Z",
+				summary: "s",
+				firstKeptEntryId: "m235",
+				tokensBefore: 10,
+			}),
+		);
+		// v3 body WITHOUT trailing newline: newline repair deferred at open.
 		writeFileSync(file, lines.join("\n"));
 		const manager = SessionManager.open(file);
 		markGuarded(manager);
 		expect(manager.hasDeferredStartupRepairs()).toBe(true);
-		expect(manager.evictSummarizedPrefix(manager.createEvictionCertificate()).evicted).toBe(false);
+		const candidate = expectedDroppedFor(manager.getBranch(), "m235");
+		expect(candidate.length).toBeGreaterThanOrEqual(200);
+		const result = manager.evictSummarizedPrefix(manager.createEvictionCertificate());
+		expect(result).toMatchObject({ evicted: false, reason: "deferred-repairs-pending" });
 		expect(manager.isFullyResident()).toBe(true);
 	});
 
@@ -559,6 +669,14 @@ describe("anchor, guard loss, and fail-closed gates (FAULT-INJECTION)", () => {
 			caught = error;
 		}
 		expect((caught as SessionResidentRefusalError).code).toBe("guardLost");
+		// Fail-closed covers resident hits and summary caches too, not only
+		// snapshot misses (R15 admission at every full-history API).
+		expect(() => manager.getEntry(fixture.compactionId)).toThrow(SessionResidentRefusalError);
+		expect(() => manager.getLeafEntry()).toThrow(SessionResidentRefusalError);
+		expect(() => manager.getChildren(fixture.droppedTargetId)).toThrow(SessionResidentRefusalError);
+		expect(() => manager.getToolStateSummary()).toThrow(SessionResidentRefusalError);
+		expect(() => manager.getCodemodeStoreSnapshot()).toThrow(SessionResidentRefusalError);
+		expect(() => manager.getBranch()).toThrow(SessionResidentRefusalError);
 
 		manager.resyncAfterGuardReacquired();
 		expect(manager.isFullyResident()).toBe(true);
@@ -663,9 +781,76 @@ describe("AgentSession settled-compaction trigger (integration)", () => {
 
 			const result = await session.compact();
 			expect(result.summary).toBe("integration summary");
-			// The settled trigger evicted for real on the production path.
+			void fullProjectionBefore;
+			// The settled trigger evicted for real on the production path, with
+			// the exact keep-set complement computed independently from the
+			// full snapshot path.
 			expect(manager.isFullyResident()).toBe(false);
 			expect(manager.getDroppedEntryIds().length).toBeGreaterThanOrEqual(200);
+			const fullPath = manager.getBranch();
+			const integrationCompaction = [...fullPath].reverse().find((e) => e.type === "compaction")!;
+			const integrationFirstKept =
+				integrationCompaction.type === "compaction" ? integrationCompaction.firstKeptEntryId : "";
+			const expectedDropped = expectedDroppedFor(fullPath, integrationFirstKept);
+			expect(manager.getDroppedEntryIds().sort()).toEqual([...expectedDropped].sort());
+			expect(manager.getResidentEntry(expectedDropped[0]!)).toBeUndefined();
+			// Stats parity against an independent baseline scan of full history.
+			let expUser = 0;
+			let expAssistant = 0;
+			let expToolResults = 0;
+			let expTotal = 0;
+			let expCalls = 0;
+			const expTokens = { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 };
+			let expCost = 0;
+			const add = (u: {
+				input: number;
+				output: number;
+				cacheRead: number;
+				cacheWrite: number;
+				cost: { total: number };
+			}) => {
+				expTokens.input += u.input;
+				expTokens.output += u.output;
+				expTokens.cacheRead += u.cacheRead;
+				expTokens.cacheWrite += u.cacheWrite;
+				expCost += u.cost.total;
+			};
+			for (const entry of manager.getEntries()) {
+				if (entry.type === "usage") add(entry.usage);
+				else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) add(entry.usage);
+				if (entry.type !== "message") continue;
+				expTotal++;
+				if (entry.message.role === "user") expUser++;
+				else if (entry.message.role === "toolResult") {
+					expToolResults++;
+					if (entry.message.usage) add(entry.message.usage);
+				} else if (entry.message.role === "assistant") {
+					expAssistant++;
+					if (Array.isArray(entry.message.content))
+						expCalls += entry.message.content.filter((c) => c.type === "toolCall").length;
+					add(entry.message.usage);
+				}
+			}
+			const stats = session.getSessionStats();
+			expect(stats.userMessages).toBe(expUser);
+			expect(stats.assistantMessages).toBe(expAssistant);
+			expect(stats.toolResults).toBe(expToolResults);
+			expect(stats.totalMessages).toBe(expTotal);
+			expect(stats.toolCalls).toBe(expCalls);
+			expect(stats.tokens).toMatchObject({
+				...expTokens,
+				total: expTokens.input + expTokens.output + expTokens.cacheRead + expTokens.cacheWrite,
+			});
+			expect(stats.cost).toBe(expCost);
+			// Export after evict still contains the full branch history.
+			const exportPath = join(root, "export-after-evict.jsonl");
+			session.exportToJsonl(exportPath);
+			const exportLines = readFileSync(exportPath, "utf8")
+				.trim()
+				.split("\n")
+				.map((l) => JSON.parse(l) as { id?: string });
+			expect(exportLines.length).toBe(manager.getEntries().length + 1);
+			expect(exportLines.slice(1).map((l) => l.id)).toEqual(manager.getBranch().map((e) => e.id));
 			// Resident projection must equal the free-function projection over
 			// the full snapshot history (byte invariance via append-only prefix:
 			// compact appends exactly one entry line and eviction writes nothing).
@@ -681,6 +866,484 @@ describe("AgentSession settled-compaction trigger (integration)", () => {
 			expect(bytesAfter.subarray(0, bytesBefore.length).equals(bytesBefore)).toBe(true);
 		} finally {
 			session.dispose();
+		}
+	});
+});
+
+describe("mutations targeting dropped entries (after evict)", () => {
+	it("appendContextEdit and appendLabelChange validate dropped targets on the full snapshot, then append against the resident leaf", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		expect(evict(manager).evicted).toBe(true);
+		assertReallyEvicted(fixture);
+		const bytesBefore = readFileSync(file);
+		const leafBefore = manager.getLeafId();
+
+		const editId = manager.appendContextEdit(fixture.droppedTargetId, { content: "edited dropped target" });
+		expect(manager.getResidentEntry(editId)).toBeDefined();
+		expect(manager.getEntry(editId)?.parentId).toBe(leafBefore);
+		const labelId = manager.appendLabelChange(fixture.droppedTargetId, "dropped-label");
+		expect(manager.getResidentEntry(labelId)).toBeDefined();
+		expect(manager.getLabel(fixture.droppedTargetId)).toBe("dropped-label");
+		const bytesAfter = readFileSync(file);
+		expect(bytesAfter.subarray(0, bytesBefore.length).equals(bytesBefore)).toBe(true);
+		expect(bytesAfter.length).toBeGreaterThan(bytesBefore.length);
+	});
+});
+
+describe("write-safety fault injection through real callers (FAULT-INJECTION)", () => {
+	it("FAULT-INJECTION deferred migration rewrite while evicted refuses typed before truncate via applyDeferredStartupRepairs", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		expect(evict(manager).evicted).toBe(true);
+		assertReallyEvicted(fixture);
+		const bytesBefore = readFileSync(file);
+		const leafBefore = manager.getLeafId();
+		// Fault injection: force a pending migration rewrite (unreachable in
+		// normal flow because eviction requires no deferred repairs).
+		(
+			manager as unknown as { deferredStartupRepair: { migrationRewrite: boolean } }
+		).deferredStartupRepair.migrationRewrite = true;
+		let caught: unknown;
+		try {
+			manager.applyDeferredStartupRepairs();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
+		expect(manager.getLeafId()).toBe(leafBefore);
+		expect(manager.getDroppedEntryIds().sort()).toEqual([...fixture.expectedDropped].sort());
+	});
+
+	it("FAULT-INJECTION partial append failure (read-only transcript) invalidates the anchor; resync recovers", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		expect(evict(manager).evicted).toBe(true);
+		assertReallyEvicted(fixture);
+		const generationBefore = manager.getGeneration();
+		chmodSync(file, 0o444);
+		try {
+			expect(() => manager.appendMessage(userMsg("into read-only file"))).toThrow();
+		} finally {
+			chmodSync(file, 0o644);
+		}
+		expect(manager.getGeneration()).toBe(generationBefore);
+		expect(manager.getDroppedEntryIds().sort()).toEqual([...fixture.expectedDropped].sort());
+		let caught: unknown;
+		try {
+			manager.getEntries();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("anchorMismatch");
+		manager.resyncAfterGuardReacquired();
+		expect(manager.isFullyResident()).toBe(true);
+		expect(manager.getEntries().map((e) => e.id)).toContain(fixture.droppedTargetId);
+	});
+
+	it.skipIf(!TranscriptWriteGuard.isPlatformSupported())(
+		"FAULT-INJECTION real OS guard: release after eviction triggers guardLost via onLost wiring; reacquire + resync recovers",
+		async () => {
+			offBranchSink.length = 0;
+			const fixture = buildFixture();
+			const { manager, file } = fixture;
+			markGuarded(manager);
+			expect(evict(manager).evicted).toBe(true);
+			assertReallyEvicted(fixture);
+
+			const acquired = await TranscriptWriteGuard.acquire(file, { mode: "shared" });
+			expect(acquired.ok).toBe(true);
+			if (!acquired.ok) return;
+			// Same wiring AgentSession installs on guard acquisition.
+			acquired.guard.onLost(() => manager.noteGuardLost());
+			await acquired.guard.release();
+			// Helper exit event is asynchronous; poll briefly for the loss callback.
+			const deadline = Date.now() + 3000;
+			while (!manager.isGuardLost() && Date.now() < deadline) {
+				await new Promise((r) => setTimeout(r, 50));
+			}
+			expect(manager.isGuardLost()).toBe(true);
+			expect(() => manager.appendMessage(userMsg("blocked after real guard loss"))).toThrow(
+				SessionResidentRefusalError,
+			);
+
+			const reacquired = await TranscriptWriteGuard.acquire(file, { mode: "shared" });
+			expect(reacquired.ok).toBe(true);
+			manager.resyncAfterGuardReacquired();
+			expect(manager.isFullyResident()).toBe(true);
+			const id = manager.appendMessage(userMsg("after real guard resync"));
+			expect(manager.getEntry(id)?.id).toBe(id);
+			if (reacquired.ok) await reacquired.guard.release();
+		},
+	);
+});
+
+describe("tool-state and settings variants after evict", () => {
+	function buildSystemVariant(systems: Array<Record<string, unknown>>): SessionManager {
+		const root = join(tmpdir(), `pi-resident-variant-${Date.now()}-${Math.random().toString(36).slice(2)}`);
+		mkdirSync(join(root, "sessions"), { recursive: true });
+		roots.push(root);
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		manager.appendMessage(userMsg("seed"));
+		for (const system of systems) manager.appendMessage(system as never);
+		for (let i = 0; i < 220; i++) manager.appendMessage(userMsg(`v${i}`));
+		const path = manager.getBranch();
+		const firstKept = path[path.length - 15]!.id;
+		manager.appendCompaction("variant", firstKept, 100, undefined, false, undefined);
+		markGuarded(manager);
+		expect(evict(manager).evicted).toBe(true);
+		expect(manager.isFullyResident()).toBe(false);
+		return manager;
+	}
+
+	it("legacy delta/remove without snapshot: summary keeps known/current/deltas after evict", () => {
+		const manager = buildSystemVariant([
+			{ role: "system", content: "base", timestamp: Date.now(), toolsAdded: [{ name: "alpha" }, { name: "beta" }] },
+			{ role: "system", content: "", timestamp: Date.now(), toolsRemoved: [{ name: "beta" }] },
+		]);
+		const summary = manager.getToolStateSummary();
+		expect(summary.latestSnapshot).toBeUndefined();
+		expect([...summary.knownNames].sort()).toEqual(["alpha", "beta"]);
+		expect(summary.currentToolNames).toEqual(["alpha"]);
+		expect(summary.hasDeltas).toBe(true);
+		expect(summary.hasSystemMessages).toBe(true);
+	});
+
+	it("explicit-empty snapshot + previously-selected names survive evict", () => {
+		const manager = buildSystemVariant([
+			{
+				role: "system",
+				content: "",
+				timestamp: Date.now(),
+				toolSelectionSnapshot: {
+					version: 1,
+					source: "explicit",
+					selectedNames: ["alpha", "beta"],
+					toolOwners: { alpha: "ns-a", beta: "ns-b" },
+				},
+			},
+			{
+				role: "system",
+				content: "",
+				timestamp: Date.now(),
+				toolSelectionSnapshot: { version: 1, source: "explicit", selectedNames: [] },
+			},
+		]);
+		const summary = manager.getToolStateSummary();
+		expect(summary.latestSnapshot?.selectedNames).toEqual([]);
+		expect([...summary.previouslySelectedNames].sort()).toEqual(["alpha", "beta"]);
+		expect(summary.hasSystemMessages).toBe(true);
+	});
+
+	it("virtual model_change before boundary with no assistant replacement resolves from resident settings", () => {
+		const root = join(tmpdir(), `pi-resident-virtual-${Date.now()}`);
+		mkdirSync(join(root, "sessions"), { recursive: true });
+		roots.push(root);
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		manager.appendMessage(userMsg("seed"));
+		manager.appendModelChange("virt-prov", "virt-model");
+		manager.appendThinkingLevelChange("high");
+		for (let i = 0; i < 220; i++) manager.appendMessage(userMsg(`v${i}`));
+		const path = manager.getBranch();
+		const firstKept = path[path.length - 15]!.id;
+		manager.appendCompaction("variant", firstKept, 100, undefined, false, undefined);
+		markGuarded(manager);
+		expect(evict(manager).evicted).toBe(true);
+		expect(manager.getResidentSettings()?.model).toEqual({ provider: "virt-prov", modelId: "virt-model" });
+		expect(manager.getResidentSettings()?.thinkingLevel).toBe("high");
+		expect(manager.buildSessionProjection().model).toEqual({ provider: "virt-prov", modelId: "virt-model" });
+	});
+});
+
+async function createLiteSession(manager: SessionManager, root: string): Promise<AgentSession> {
+	const fakeModel = {
+		id: "faux-model",
+		name: "Faux",
+		api: "faux",
+		provider: "faux",
+		baseUrl: "http://localhost",
+		reasoning: false,
+		input: ["text"],
+		cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+		contextWindow: 200_000,
+		maxTokens: 4096,
+	};
+	const agent = new Agent({
+		streamFn: streamSimple,
+		initialState: {
+			model: fakeModel as never,
+			systemPrompt: "test",
+			tools: [],
+			thinkingLevel: "off",
+			messages: manager.buildSessionContext().messages,
+		},
+	});
+	const session = new AgentSession({
+		agent,
+		sessionManager: manager,
+		settingsManager: SettingsManager.create(root, root),
+		cwd: root,
+		modelRuntime: getModelRuntime(await createInMemoryModelRegistry(AuthStorage.inMemory())),
+		resourceLoader: createTestResourceLoader(),
+		initialActiveToolNames: [],
+	});
+	return session;
+}
+
+describe("navigate and loadout after evict (AgentSession cold paths)", () => {
+	it("navigateTree to a dropped user target restores full residency, editor text, and snapshot owners; navigating back returns to head", async () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager } = fixture;
+		markGuarded(manager);
+		const entriesBefore = manager.getEntries();
+		const navTarget = entriesBefore.find(
+			(e, idx) =>
+				idx > 90 && e.type === "message" && e.message.role === "user" && fixture.expectedDropped.includes(e.id),
+		)!;
+		const expectedEditorText = (navTarget as { message: { content: string } }).message.content;
+		expect(evict(manager).evicted).toBe(true);
+		assertReallyEvicted(fixture);
+		expect(manager.getResidentEntry(navTarget.id)).toBeUndefined();
+		const headLeaf = manager.getLeafId()!;
+
+		const session = await createLiteSession(manager, fixture.root);
+		try {
+			const result = await session.navigateTree(navTarget.id);
+			expect(result.editorText).toBe(expectedEditorText);
+			expect(manager.isFullyResident()).toBe(true);
+			expect(manager.getLeafId()).toBe(navTarget.parentId);
+			const owners = session.getRestoredToolOwners();
+			expect(owners.names).toContain("alpha");
+			expect(owners.owners["alpha"]).toBe("ns-alpha");
+			const back = await session.navigateTree(headLeaf);
+			expect(back.cancelled).toBe(false);
+			expect(manager.getLeafId()).toBe(headLeaf);
+		} finally {
+			session.dispose();
+		}
+	});
+
+	it("_recordSelection falls back to resident settings when the only model evidence is a dropped physical assistant", async () => {
+		const root = join(tmpdir(), `pi-resident-record-${Date.now()}`);
+		mkdirSync(join(root, "sessions"), { recursive: true });
+		roots.push(root);
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		manager.appendMessage(userMsg("seed"));
+		manager.appendMessage(assistantMsg("physical reply"));
+		for (let i = 0; i < 220; i++) manager.appendMessage(userMsg(`r${i}`));
+		const path = manager.getBranch();
+		const firstKept = path[path.length - 15]!.id;
+		manager.appendCompaction("variant", firstKept, 100, undefined, false, undefined);
+		markGuarded(manager);
+		expect(evict(manager).evicted).toBe(true);
+		// Dropped assistant was the sole model evidence; resident branch scan
+		// finds no model_change/assistant, so the fallback must supply it.
+		expect(manager.getResidentSettings()?.model).toEqual({ provider: "anthropic", modelId: "test" });
+
+		const session = await createLiteSession(manager, root);
+		try {
+			const virtualModel = {
+				id: "virt-x",
+				name: "Virtual X",
+				api: VIRTUAL_MODEL_API,
+				provider: "virt-prov",
+				baseUrl: "http://localhost",
+				reasoning: false,
+				input: ["text"],
+				cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+				contextWindow: 200_000,
+				maxTokens: 4096,
+			};
+			session.agent.state.model = virtualModel as never;
+			const modelChangesBefore = manager.getEntries().filter((e) => e.type === "model_change").length;
+			(session as unknown as { _recordSelection: () => void })._recordSelection();
+			const modelChangesAfter = manager.getEntries().filter((e) => e.type === "model_change");
+			expect(modelChangesAfter.length).toBe(modelChangesBefore + 1);
+			expect(modelChangesAfter[modelChangesAfter.length - 1]).toMatchObject({
+				provider: "virt-prov",
+				modelId: "virt-x",
+			});
+		} finally {
+			session.dispose();
+		}
+	});
+});
+
+describe("reload previousStage pin and re-evict through real lock callers", () => {
+	it("acquire pin -> reload commit -> re-evict; injected commit failure rolls back to the pinned pre-replace stage", async () => {
+		if (!TranscriptWriteGuard.isPlatformSupported()) return;
+		const root = mkdtempSync(join(tmpdir(), "pi-resident-reload-"));
+		roots.push(root);
+		const transcriptDir = join(root, "sessions");
+		mkdirSync(transcriptDir, { recursive: true });
+		const sessionFile = join(transcriptDir, "synthetic.jsonl");
+		const header = {
+			type: "session",
+			version: 3,
+			id: "resident-reload-session",
+			timestamp: "2026-01-01T00:00:00.000Z",
+			cwd: root,
+		};
+		const lines: string[] = [JSON.stringify(header)];
+		let prev: string | null = null;
+		const allIds: string[] = [];
+		for (let i = 0; i < 260; i++) {
+			const id = `m${String(i).padStart(3, "0")}`;
+			const message = i % 2 === 0 ? userMsg(`q${i}`) : assistantMsg(`a${i}`);
+			lines.push(
+				JSON.stringify({ type: "message", id, parentId: prev, timestamp: "2026-01-01T00:00:01.000Z", message }),
+			);
+			allIds.push(id);
+			prev = id;
+		}
+		lines.push(
+			JSON.stringify({
+				type: "compaction",
+				id: "comp-reload",
+				parentId: prev,
+				timestamp: "2026-01-01T00:00:02.000Z",
+				summary: "s",
+				firstKeptEntryId: "m230",
+				tokensBefore: 10,
+			}),
+		);
+		allIds.push("comp-reload");
+		prev = "comp-reload";
+		for (let i = 0; i < 8; i++) {
+			const id = `post-${i}`;
+			lines.push(
+				JSON.stringify({
+					type: "message",
+					id,
+					parentId: prev,
+					timestamp: "2026-01-01T00:00:03.000Z",
+					message: userMsg(`post${i}`),
+				}),
+			);
+			allIds.push(id);
+			prev = id;
+		}
+		writeFileSync(sessionFile, `${lines.join("\n")}\n`);
+		// Promotion-gate receipt setup (mirrors agent-session-in-place-refresh harness).
+		const buildHash = createHash("sha256").update("synthetic-runtime-artifact").digest("hex");
+		const runtimePackageDir = join(root, "runtime-package");
+		mkdirSync(join(runtimePackageDir, "dist"), { recursive: true });
+		const previousPackageDir = process.env.PI_PACKAGE_DIR;
+		process.env.PI_PACKAGE_DIR = runtimePackageDir;
+		writeFileSync(
+			join(runtimePackageDir, "dist", "li-build-receipt.json"),
+			`${JSON.stringify({ packageName: "@earendil-works/pi-coding-agent", baseVersion: VERSION, gitDirty: false, gitDirtyPathCount: 0, artifactAlgorithm: "sha256", artifactHash: buildHash })}\n`,
+		);
+		const registryDir = join(root, "session-open-leases");
+		mkdirSync(join(registryDir, "leases"), { recursive: true });
+		mkdirSync(join(registryDir, "claims"), { recursive: true });
+		mkdirSync(join(registryDir, "guards"), { recursive: true });
+		const receiptPayload = `${JSON.stringify({ schema_version: 1, kind: "pi-core-t20-promotion-receipt", decision: "approved", runtime: APP_NAME, artifact_sha256: buildHash, protocol_version: 1, approved_at: "2026-01-01T00:00:00.000Z" })}\n`;
+		const receiptSha256 = createHash("sha256").update(receiptPayload).digest("hex");
+		const receiptPath = join(registryDir, "t20-canary.bin");
+		writeFileSync(receiptPath, receiptPayload);
+		writeFileSync(
+			join(registryDir, "registry.json"),
+			`${JSON.stringify({ format_version: 1, protocol_version: 1, real_write_enabled: true, approved_builds: [{ runtime: APP_NAME, launcher_path: "synthetic-test", artifact_sha256: buildHash, protocol_version: 1 }], t20_receipt_sha256: receiptSha256, t20_receipt_path: receiptPath })}\n`,
+		);
+
+		const sessionManager = SessionManager.open(sessionFile, transcriptDir);
+		const agent = new Agent({
+			getApiKey: () => undefined,
+			streamFn: streamSimple,
+			initialState: {
+				model: {
+					id: "test",
+					name: "Test",
+					api: "anthropic-messages",
+					provider: "anthropic",
+					baseUrl: "http://localhost",
+					reasoning: false,
+					input: ["text"],
+					cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+					contextWindow: 200_000,
+					maxTokens: 4096,
+				} as never,
+				systemPrompt: "test",
+				tools: [],
+				thinkingLevel: "off",
+				messages: sessionManager.buildSessionContext().messages,
+			},
+		});
+		const session = new AgentSession({
+			agent,
+			sessionManager,
+			settingsManager: SettingsManager.create(root, root),
+			cwd: root,
+			agentDir: root,
+			modelRuntime: getModelRuntime(await createInMemoryModelRegistry(AuthStorage.inMemory())),
+			resourceLoader: createTestResourceLoader(),
+			initialActiveToolNames: [],
+		});
+		try {
+			await session.bindExtensions({ mode: "tui" });
+			// Evict on the bound, guarded session (cert minted here simulates the
+			// settled-compaction trigger; production trigger is covered above).
+			expect(sessionManager.evictSummarizedPrefix(sessionManager.createEvictionCertificate()).evicted).toBe(true);
+			expect(sessionManager.getDroppedEntryIds().length).toBeGreaterThanOrEqual(200);
+
+			const lock = await session.acquireSessionDataLock();
+			expect(lock.status).toBe("acquired");
+			if (lock.status !== "acquired") return;
+			const reload = await session.reloadSessionFromDisk({
+				expectedFingerprint: lock.fingerprint,
+				lockId: lock.lockId,
+			});
+			expect(reload.status).toBe("reloaded");
+			// Reload re-evict trigger: committed stage was re-evicted synchronously.
+			expect(sessionManager.isFullyResident()).toBe(false);
+			expect(sessionManager.getDroppedEntryIds().length).toBeGreaterThanOrEqual(200);
+			await session.releaseSessionDataLock(lock.lockId);
+			expect(sessionManager.getEntries().map((e) => e.id)).toEqual(allIds);
+
+			// Rollback: inject commit failure on the candidate swap; the pinned
+			// pre-upgrade stage must restore the full logical state.
+			const lock2 = await session.acquireSessionDataLock();
+			expect(lock2.status).toBe("acquired");
+			if (lock2.status !== "acquired") return;
+			const originalCommit = sessionManager.commitStagedReload.bind(sessionManager);
+			let commitCalls = 0;
+			(
+				sessionManager as unknown as { commitStagedReload: SessionManager["commitStagedReload"] }
+			).commitStagedReload = (stage) => {
+				commitCalls++;
+				if (commitCalls === 1) throw new Error("injected commit failure");
+				return originalCommit(stage);
+			};
+			let failed: Awaited<ReturnType<AgentSession["reloadSessionFromDisk"]>>;
+			try {
+				failed = await session.reloadSessionFromDisk({
+					expectedFingerprint: lock2.fingerprint,
+					lockId: lock2.lockId,
+				});
+			} finally {
+				delete (sessionManager as unknown as { commitStagedReload?: unknown }).commitStagedReload;
+			}
+			expect(failed.status).toBe("failed");
+			await session.releaseSessionDataLock(lock2.lockId);
+			// Assert after downgrade: plain reads are denied while the exclusive
+			// byte-range lock is held (by design); RAM was restored from the pin.
+			expect(sessionManager.getEntries().map((e) => e.id)).toEqual(allIds);
+		} finally {
+			await session.releaseSessionDataAccess();
+			session.dispose();
+			if (previousPackageDir === undefined) delete process.env.PI_PACKAGE_DIR;
+			else process.env.PI_PACKAGE_DIR = previousPackageDir;
 		}
 	});
 });
