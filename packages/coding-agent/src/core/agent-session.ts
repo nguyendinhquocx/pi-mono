@@ -6572,7 +6572,10 @@ export class AgentSession {
 	/** Publish pending truncate-class startup repairs while holding exclusive ownership. */
 	private async _publishDeferredTruncateRepairsUnderGuard(guard: TranscriptWriteGuard): Promise<void> {
 		const upgraded = await guard.upgrade();
-		if (!upgraded.ok) return;
+		if (!upgraded.ok) {
+			this.sessionManager.noteTruncateRepairPublishRefused();
+			return;
+		}
 		const snapshotPath = this._snapshotPath("repair-fingerprint");
 		const candidatePath = this._snapshotPath("repair-candidate");
 		try {
@@ -6580,13 +6583,21 @@ export class AgentSession {
 				timeoutMs: guardSnapshotTimeoutMs(statSync(guard.path).size),
 			});
 			const anchor = this.sessionManager.getContentAnchor();
-			if (!observed.ok || anchor === null || observed.fingerprint !== anchor) return;
+			if (!observed.ok || anchor === null || observed.fingerprint !== anchor) {
+				this.sessionManager.noteTruncateRepairPublishRefused();
+				return;
+			}
 			this.sessionManager.serializeEntriesToTempFile(candidatePath);
 			const rewritten = await guard.rewrite(candidatePath);
-			if (!rewritten.ok) return;
+			if (!rewritten.ok) {
+				this.sessionManager.noteTruncateRepairPublishRefused();
+				return;
+			}
 			this.sessionManager.noteDeferredTruncateRepairsPublished(candidatePath);
 		} catch {
-			// Fail closed degraded: repairs stay pending and writes refuse typed.
+			// Fail closed degraded: repairs stay pending, the sync rewrite
+			// fallback is blocked, and writes refuse typed.
+			this.sessionManager.noteTruncateRepairPublishRefused();
 		} finally {
 			rmSync(snapshotPath, { force: true });
 			rmSync(candidatePath, { force: true });

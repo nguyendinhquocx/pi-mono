@@ -1918,6 +1918,16 @@ export class SessionManager {
 		initializeEmptyFile: false,
 	};
 
+	/**
+	 * Set when the exclusive-guard publish of truncate-class startup repairs
+	 * was refused (upgrade/fingerprint/rewrite). While set and truncate
+	 * repairs remain pending, the sync `_rewriteFile` fallback is blocked:
+	 * holding only a shared guard must not truncate under race (A1).
+	 * Cleared by a successful guarded publish or a resync that adopts a
+	 * revision needing no truncate-class repair.
+	 */
+	private truncateRepairPublishRefused = false;
+
 	private constructor(
 		cwd: string,
 		sessionDir: string,
@@ -2008,7 +2018,13 @@ export class SessionManager {
 		this.deferredStartupRepair.initializeEmptyFile = false;
 		this.deferredStartupRepair.migrationRewrite = false;
 		this.deferredStartupRepair.trailingNewline = false;
+		this.truncateRepairPublishRefused = false;
 		this.flushed = true;
+	}
+
+	/** Record a refused exclusive publish of truncate-class repairs (blocks the sync rewrite fallback). */
+	noteTruncateRepairPublishRefused(): void {
+		this.truncateRepairPublishRefused = true;
 	}
 
 	/**
@@ -2317,6 +2333,17 @@ export class SessionManager {
 			throw new SessionResidentRefusalError(
 				"rewriteRequiresOwnership",
 				"full transcript rewrite refused while history payloads are evicted; resync full residency under exclusive ownership first",
+			);
+		}
+		// A1: when the exclusive repair publish was refused, the sync rewrite
+		// must not fall back to truncating under a merely shared guard.
+		if (
+			this.truncateRepairPublishRefused &&
+			(this.deferredStartupRepair.initializeEmptyFile || this.deferredStartupRepair.migrationRewrite)
+		) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"exclusive repair publish was refused; sync rewrite fallback blocked until a guarded publish succeeds",
 			);
 		}
 		if (!this.persist || !this.sessionFile) return;
@@ -3282,6 +3309,15 @@ export class SessionManager {
 		const stage = buildStagedReload(header, entries, raw);
 		const preservedLeafId = this.leafId;
 		this.fileEntries = [...stage.entries];
+		// Recompute deferred-repair flags from the ADOPTED revision: flags
+		// describing the superseded preload must not survive adoption (a
+		// stale trailing-newline flag would append a blank line later).
+		this.deferredStartupRepair.trailingNewline = raw.length > 0 && !raw.endsWith("\n");
+		this.deferredStartupRepair.initializeEmptyFile = false;
+		this.deferredStartupRepair.migrationRewrite = migrateToCurrentVersion(this.fileEntries);
+		if (!this.deferredStartupRepair.migrationRewrite) {
+			this.truncateRepairPublishRefused = false;
+		}
 		this.byId = stage.byId;
 		this.labelsById = stage.labelsById;
 		this.labelTimestampsById = stage.labelTimestampsById;
@@ -4001,6 +4037,9 @@ export class SessionManager {
 		mkdirSync(dir, { recursive: true });
 		const reservationFd = openSync(destPath, "wx");
 		closeSync(reservationFd);
+		// File identity of OUR reservation: rollback may only delete a path
+		// that is still this exact file (ino + birthtime), never a successor's.
+		const reservedStat = statSync(destPath);
 		const emptyFingerprint = createHash("sha256").update("").digest("hex");
 		let candidateFingerprint: string | undefined;
 		let guard: TranscriptWriteGuard | undefined;
@@ -4065,16 +4104,38 @@ export class SessionManager {
 			}
 		} catch (error) {
 			failure = error;
+			// While still holding exclusive ownership, reduce the destination
+			// to empty reservation bytes so post-release rollback can verify
+			// identity+fingerprint before deleting (plain unlink is fenced
+			// out under the lock on Windows).
+			if (guard) {
+				const rollbackPath = join(dir, `.${basename(destPath)}.fork-rollback-${randomUUID()}.tmp`);
+				try {
+					writeFileSync(rollbackPath, "");
+					await guard.rewrite(rollbackPath);
+				} catch {
+					// Best effort: fingerprint+identity check below still gates deletion.
+				} finally {
+					rmSync(rollbackPath, { force: true });
+				}
+			}
 		} finally {
 			await guard?.release();
 		}
 		if (failure !== undefined) {
-			// Roll back only our own reservation bytes (guard released first so
-			// the plain read is not fenced out on Windows).
+			// Roll back only our own reservation: same file identity (ino +
+			// birthtime from the wx creation) and exactly the empty or
+			// candidate bytes this call left behind. A successor file (new
+			// identity or written content) is never deleted.
 			try {
 				if (existsSync(destPath)) {
-					const current = createHash("sha256").update(readFileSync(destPath)).digest("hex");
-					if (current === emptyFingerprint || current === candidateFingerprint) rmSync(destPath, { force: true });
+					const currentStat = statSync(destPath);
+					if (currentStat.ino === reservedStat.ino && currentStat.birthtimeMs === reservedStat.birthtimeMs) {
+						const current = createHash("sha256").update(readFileSync(destPath)).digest("hex");
+						if (current === emptyFingerprint || current === candidateFingerprint) {
+							rmSync(destPath, { force: true });
+						}
+					}
 				}
 			} catch {
 				// Best-effort reservation cleanup; the typed refusal still propagates.
@@ -4220,9 +4281,17 @@ export class SessionManager {
 					writeFileSync(fd, `${JSON.stringify(entry)}\n`);
 				}
 			}
-		} finally {
-			closeSync(fd);
+		} catch (error) {
+			// A failed write must not leave our reserved partial destination.
+			try {
+				closeSync(fd);
+			} catch {
+				// Already closed; cleanup continues below.
+			}
+			rmSync(newSessionFile, { force: true });
+			throw error;
 		}
+		closeSync(fd);
 
 		// Validate the wx-reserved destination strictly before publishing it:
 		// a malformed fork must not leave a half-written session behind.

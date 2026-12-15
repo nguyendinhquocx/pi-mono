@@ -43,7 +43,9 @@ import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, use
  * certificate-issued eviction, >=200 dropped active-path entries, dropped set
  * exactly the keep-set complement, a pre-boundary target with no resident
  * payload). A case that passes on a fully resident manager is a failure of the
- * test itself. Cases prefixed FAULT-INJECTION set up states that normal runtime
+ * test itself. (Scoped claim: the buildSystemVariant case below proves only the
+ * evicted flag, not the exact set — see the Fallback matrix.) Cases prefixed
+ * FAULT-INJECTION set up states that normal runtime
  * flow cannot reach (guarded ownership without AgentSession, gate-counted
  * refusals, external file edits) and assert the fail-closed contract for them.
  *
@@ -1039,7 +1041,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.hasDeferredStartupRepairs()).toBe(false);
 	});
 
-	it("A1 timing 1 (writer finishes before acquire): competitor append before guarded repair is fingerprint-refused, bytes intact", () => {
+	it("FAULT-INJECTION A1 timing 1 (writer finishes before acquire): competitor append before guarded repair is fingerprint-refused, bytes intact", () => {
 		offBranchSink.length = 0;
 		const fixture = buildFixture();
 		const { manager, file } = fixture;
@@ -1062,24 +1064,89 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(readFileSync(file).equals(competitorBytes)).toBe(true);
 	});
 
-	it("A1 timing 2 (writer inside acquire->publish window): exclusive guard fences the competitor write", async () => {
+	it("FAULT-INJECTION A1 timing 2 (writer inside acquire->publish window): exclusive guard fences competitor and the real repair caller", async () => {
 		offBranchSink.length = 0;
 		const fixture = buildFixture();
-		const { file } = fixture;
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		const bytesBefore = readFileSync(file);
+		(
+			manager as unknown as { deferredStartupRepair: { migrationRewrite: boolean } }
+		).deferredStartupRepair.migrationRewrite = true;
 		const acquired = await TranscriptWriteGuard.acquire(file, { mode: "exclusive" });
 		expect(acquired.ok).toBe(true);
 		if (!acquired.ok) return;
-		let fenced = false;
-		try {
-			appendFileSync(file, '{"type":"session_info"}\n');
-		} catch {
-			fenced = true;
-		}
-		expect(fenced).toBe(true);
+		// Competitor write inside the window is fenced by the exclusive guard.
+		expect(() => appendFileSync(file, '{"type":"session_info"}\n')).toThrow();
+		// The real repair caller inside the window cannot fingerprint/rewrite
+		// through the fence and must refuse without truncating.
+		expect(() => manager.applyDeferredStartupRepairs()).toThrow();
 		await acquired.guard.release();
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 	});
 
-	it("A2 unguarded: newline-repair append and repairs refuse typed; pure append and bytes unchanged", () => {
+	it("FAULT-INJECTION A1 refused exclusive publish blocks the sync rewrite fallback until resync recovery", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		const bytesBefore = readFileSync(file);
+		(
+			manager as unknown as { deferredStartupRepair: { migrationRewrite: boolean } }
+		).deferredStartupRepair.migrationRewrite = true;
+		manager.noteTruncateRepairPublishRefused();
+		// Both the deferred-repair sync path and the _persist migration branch
+		// must refuse typed instead of truncating under the shared guard.
+		let caught: unknown;
+		try {
+			manager.applyDeferredStartupRepairs();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		let caught2: unknown;
+		try {
+			manager.appendMessage(userMsg("must not persist"));
+		} catch (error) {
+			caught2 = error;
+		}
+		expect(caught2).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught2 as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
+		// Recovery: an external guarded publish (simulated by writing the
+		// serialized candidate) + resync adopts it, recomputes flags (no
+		// truncate repair pending), and pure appends flow again.
+		const candidatePath = join(fixture.root, "recovery-candidate.jsonl");
+		manager.serializeEntriesToTempFile(candidatePath);
+		writeFileSync(file, readFileSync(candidatePath));
+		manager.resyncAfterGuardReacquired();
+		expect(manager.hasDeferredStartupRepairs()).toBe(false);
+		manager.appendMessage(userMsg("recovered append"));
+		expect(readFileSync(file, "utf8")).toContain("recovered append");
+	});
+
+	it("A1 resync recomputes deferred flags from the adopted revision (no stale newline double-append)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a12-"));
+		roots.push(dir);
+		const file = join(dir, "a12.jsonl");
+		const header = { type: "session", version: 3, id: "a12session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa230001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body);
+		const manager = SessionManager.open(file, dir);
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
+		// Competitor completes the trailing newline; resync adopts that revision.
+		appendFileSync(file, "\n");
+		manager.resyncAfterGuardReacquired();
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(false);
+		manager.applyDeferredStartupRepairs();
+		const raw = readFileSync(file, "utf8");
+		expect(raw).toBe(`${body}\n`);
+		expect(raw).not.toContain("\n\n");
+		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
+	});
+
+	it("A2 unguarded: newline-repair fold and repairs refuse typed rewriteRequiresOwnership; pure appends still allowed", () => {
 		// File without trailing newline -> pending newline repair at open.
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a2-"));
 		roots.push(dir);
@@ -1110,7 +1177,20 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			caught2 = error;
 		}
 		expect(caught2).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught2 as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect(readFileSync(file, "utf8")).toBe(body);
+		// Pure appends on a clean transcript remain allowed unguarded.
+		const cleanFile = join(dir, "a2-clean.jsonl");
+		writeFileSync(
+			cleanFile,
+			`${JSON.stringify(header)}
+${JSON.stringify({ type: "message", id: "aa220002", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "clean", timestamp: 1 } })}
+`,
+		);
+		const cleanManager = SessionManager.open(cleanFile, dir);
+		expect(cleanManager.hasDeferredStartupRepairs()).toBe(false);
+		cleanManager.appendMessage(userMsg("pure append ok"));
+		expect(readFileSync(cleanFile, "utf8")).toContain("pure append ok");
 	});
 
 	it("FAULT-INJECTION competitor truncate-to-empty is still a revision change: known-anchor rewrite refuses", () => {
@@ -1413,12 +1493,13 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		offBranchSink.length = 0;
 		const fixture = buildFixture();
 		const { manager } = fixture;
-		const dirBefore = readdirSync(fixture.root).filter((n) => n.endsWith(".jsonl"));
+		const sessionsDir = join(fixture.root, "sessions");
+		const dirBefore = readdirSync(sessionsDir).filter((n) => n.endsWith(".jsonl"));
 		await expect(SessionManager.forkBranchedSessionGuarded(manager, "missing-leaf")).rejects.toThrow(/not found/);
-		expect(readdirSync(fixture.root).filter((n) => n.endsWith(".jsonl"))).toEqual(dirBefore);
+		expect(readdirSync(sessionsDir).filter((n) => n.endsWith(".jsonl"))).toEqual(dirBefore);
 	});
 
-	it("A3 staleSnapshot: a session_before_tree handler mutating the tree aborts navigate typed, no silent retry", async () => {
+	it("FAULT-INJECTION A3 staleSnapshot: a session_before_tree handler mutating the tree aborts navigate typed, no silent retry", async () => {
 		offBranchSink.length = 0;
 		const fixture = buildFixture();
 		const { manager } = fixture;
@@ -1495,6 +1576,8 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 			const baselineEntries = manager.getEntries();
 			const baselineIds = baselineEntries.map((e) => e.id);
 			const baselineTree = flattenTreeIds(manager.getTree());
+			const baselineTreeFull = manager.getTree();
+			const baselineLeafId = manager.getLeafId();
 			const baselineFork = session.getUserMessagesForForking();
 			const sinceId = fixture.expectedDropped[Math.floor(fixture.expectedDropped.length / 2)]!;
 			const baselineSinceIds = baselineIds.slice(baselineIds.indexOf(sinceId) + 1);
@@ -1504,11 +1587,15 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 			// getEntries + since slice; see B4 matrix for the dist-e2e gap):
 			const entries = manager.getEntries();
 			expect(entries.map((e) => e.id)).toEqual(baselineIds);
+			// Full payload parity (not only ids) and leafId from the response:
+			expect(entries).toEqual(baselineEntries);
+			expect(manager.getLeafId()).toBe(baselineLeafId);
 			const sinceIndex = entries.findIndex((e) => e.id === sinceId);
 			expect(sinceIndex).toBeGreaterThanOrEqual(0);
 			expect(entries.slice(sinceIndex + 1).map((e) => e.id)).toEqual(baselineSinceIds);
-			// rpc-mode get_tree mirror:
+			// rpc-mode get_tree mirror (full topology, not only flatten order):
 			expect(flattenTreeIds(manager.getTree())).toEqual(baselineTree);
+			expect(manager.getTree()).toEqual(baselineTreeFull);
 			// rpc-mode get_fork_messages mirror:
 			const forkMessages = session.getUserMessagesForForking();
 			expect(forkMessages).toEqual(baselineFork);
