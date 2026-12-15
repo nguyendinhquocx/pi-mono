@@ -979,8 +979,8 @@ export function parseSessionTranscriptStrict(raw: string): { header: SessionHead
 						// header occupies 0, prior entries follow, this record is next.
 						pendingFirstKeptResolutions.push({ record, keptIndex, ownIndex: entries.length + 1 });
 					}
-					// Placeholder self-reference; patched after the loop when the
-					// target is resolvable (including forward targets).
+					// Placeholder self-reference; patched after the loop only for
+					// backward targets (forward indices keep the sentinel).
 					record.firstKeptEntryId = record.id;
 				}
 				delete record.firstKeptEntryIndex;
