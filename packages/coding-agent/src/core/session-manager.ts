@@ -28,12 +28,13 @@ import {
 	readdirSync,
 	readFileSync,
 	readSync,
+	rmSync,
 	type Stats,
 	statSync,
 	writeFileSync,
 } from "fs";
 import { readdir, stat } from "fs/promises";
-import { basename, join, resolve } from "path";
+import { basename, dirname, join, resolve } from "path";
 import { createInterface } from "readline";
 import { StringDecoder } from "string_decoder";
 import { APP_NAME, getAgentDir as getDefaultAgentDir, getSessionsDir } from "../config.ts";
@@ -48,6 +49,7 @@ import {
 	snapshotCustomMessage,
 } from "./messages.ts";
 import { parseJsonStrict } from "./session-open-lease.ts";
+import { fingerprintThroughGuard, guardSnapshotTimeoutMs, TranscriptWriteGuard } from "./transcript-write-guard.ts";
 import { addUsageToTotals, createUsageTotals, type UsageTotals } from "./usage-totals.ts";
 export const CURRENT_SESSION_VERSION = 3;
 const VALID_THINKING_LEVELS: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
@@ -3811,33 +3813,22 @@ export class SessionManager {
 	}
 
 	/**
-	 * Create a new session file containing only the path from root to the specified leaf.
-	 * Useful for extracting a single conversation path from a branched session.
-	 * Returns the new session file path, or undefined if not persisting.
+	 * Pure branch-head computation shared by the sync fork and the guarded
+	 * async fork protocol: re-chained label-free path, fresh header, and the
+	 * resolved labels on the retained path. Never mutates this manager.
 	 */
-	createBranchedSession(leafId: string): string | undefined {
-		this.#refuseIfGated();
-		this.#refuseIfGuardLost();
-		// Direct sync fork of an evicted manager cannot pre-acquire exclusive
-		// ownership of the destination (declared narrow breaking change,
-		// SPEC-2026-12-15 R1): refuse typed before any manager mutation. The
-		// runtime persisted path opens a fresh full manager from disk and is
-		// unaffected. Resync full residency first to fork an evicted session.
-		if (!this.isFullyResident()) {
-			throw new SessionResidentRefusalError(
-				"forkRequiresGuard",
-				"direct fork of an evicted session requires guard pre-acquire; resync full residency first",
-			);
-		}
+	#computeBranchHead(leafId: string): {
+		header: SessionHeader;
+		newSessionId: string;
+		newSessionFile: string;
+		pathWithoutLabels: SessionEntry[];
+		labelsToWrite: Array<{ targetId: string; label: string; timestamp: string }>;
+	} {
 		const previousSessionFile = this.sessionFile;
 		const path = this.getBranch(leafId);
 		if (path.length === 0) {
 			throw new Error(`Entry ${leafId} not found`);
 		}
-
-		// Filter out LabelEntry from path - we'll recreate them from the resolved map.
-		// Because labels are real tree entries, later entries can be children of labels;
-		// removing labels requires re-chaining the retained path to avoid orphaned subtrees.
 		const pathWithoutLabels: SessionEntry[] = [];
 		const replacementByLabelId = new Map<string, string>();
 		const pendingLabelIds: string[] = [];
@@ -3865,12 +3856,10 @@ export class SessionManager {
 			);
 			pathParentId = entry.id;
 		}
-
 		const newSessionId = createSessionId();
 		const timestamp = new Date().toISOString();
 		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
 		const newSessionFile = join(this.getSessionDir(), `${fileTimestamp}_${newSessionId}.jsonl`);
-
 		const header: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
@@ -3879,8 +3868,6 @@ export class SessionManager {
 			cwd: this.cwd,
 			parentSession: this.persist ? previousSessionFile : undefined,
 		};
-
-		// Collect labels for entries in the path
 		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
 		const labelsToWrite: Array<{ targetId: string; label: string; timestamp: string }> = [];
 		for (const [targetId, label] of this.labelsById) {
@@ -3888,34 +3875,74 @@ export class SessionManager {
 				labelsToWrite.push({ targetId, label, timestamp: this.labelTimestampsById.get(targetId)! });
 			}
 		}
+		return { header, newSessionId, newSessionFile, pathWithoutLabels, labelsToWrite };
+	}
 
+	/**
+	 * Build the persisted fork candidate (header + re-chained path + label
+	 * entries) without mutating this manager. Used by the guarded async fork
+	 * protocol (R1) so publication can reserve/own/validate the destination
+	 * before any state swap.
+	 */
+	#buildPersistedBranchedCandidate(leafId: string): {
+		newSessionId: string;
+		newSessionFile: string;
+		fileEntries: FileEntry[];
+		hasConversation: boolean;
+	} {
+		const { header, newSessionId, newSessionFile, pathWithoutLabels, labelsToWrite } =
+			this.#computeBranchHead(leafId);
+		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
+		let parentId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
+		const labelEntries: LabelEntry[] = [];
+		for (const { targetId, label, timestamp: labelTimestamp } of labelsToWrite) {
+			const labelEntry: LabelEntry = {
+				type: "label",
+				id: generateId(new Set(pathEntryIds)),
+				parentId,
+				timestamp: labelTimestamp,
+				targetId,
+				label,
+			};
+			pathEntryIds.add(labelEntry.id);
+			labelEntries.push(labelEntry);
+			parentId = labelEntry.id;
+		}
+		const fileEntries: FileEntry[] = [header, ...pathWithoutLabels, ...labelEntries];
+		const hasConversation = fileEntries.some(
+			(e) => e.type === "message" && (e.message.role === "user" || e.message.role === "assistant"),
+		);
+		return { newSessionId, newSessionFile, fileEntries, hasConversation };
+	}
+
+	/**
+	 * Create a new session file containing only the path from root to the specified leaf.
+	 * Useful for extracting a single conversation path from a branched session.
+	 * Returns the new session file path, or undefined if not persisting.
+	 */
+	createBranchedSession(leafId: string): string | undefined {
+		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
+		// Direct sync fork of an evicted manager cannot pre-acquire exclusive
+		// ownership of the destination (declared narrow breaking change,
+		// SPEC-2026-12-15 R1): refuse typed before any manager mutation. The
+		// runtime persisted path opens a fresh full manager from disk and is
+		// unaffected. Resync full residency first to fork an evicted session.
+		if (!this.isFullyResident()) {
+			throw new SessionResidentRefusalError(
+				"forkRequiresGuard",
+				"direct fork of an evicted session requires guard pre-acquire; resync full residency first",
+			);
+		}
 		if (this.persist) {
-			// Build label entries
-			const lastEntryId = pathWithoutLabels[pathWithoutLabels.length - 1]?.id || null;
-			let parentId = lastEntryId;
-			const labelEntries: LabelEntry[] = [];
-			for (const { targetId, label, timestamp: labelTimestamp } of labelsToWrite) {
-				const labelEntry: LabelEntry = {
-					type: "label",
-					id: generateId(new Set(pathEntryIds)),
-					parentId,
-					timestamp: labelTimestamp,
-					targetId,
-					label,
-				};
-				pathEntryIds.add(labelEntry.id);
-				labelEntries.push(labelEntry);
-				parentId = labelEntry.id;
-			}
-
-			this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
-			this.sessionId = newSessionId;
-			this.sessionFile = newSessionFile;
+			const candidate = this.#buildPersistedBranchedCandidate(leafId);
+			this.fileEntries = candidate.fileEntries;
+			this.sessionId = candidate.newSessionId;
+			this.sessionFile = candidate.newSessionFile;
 			this._buildIndex();
-
 			// Use the same rule as _persist(): write now if the branched path already
 			// has a conversation, otherwise let _persist() create the file later.
-			if (this._hasConversation()) {
+			if (candidate.hasConversation) {
 				this._rewriteFile();
 				this.flushed = true;
 			} else {
@@ -3923,9 +3950,11 @@ export class SessionManager {
 			}
 			this.residentSettings = this.#computeSettingsFromResidentPath();
 			this.#bumpGeneration();
-
-			return newSessionFile;
+			return candidate.newSessionFile;
 		}
+
+		const { header, newSessionId, pathWithoutLabels, labelsToWrite } = this.#computeBranchHead(leafId);
+		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
 
 		// In-memory mode: replace current session with the path + labels
 		const labelEntries: LabelEntry[] = [];
@@ -3948,6 +3977,111 @@ export class SessionManager {
 		this.residentSettings = this.#computeSettingsFromResidentPath();
 		this.#bumpGeneration();
 		return undefined;
+	}
+
+	/**
+	 * Guarded async fork protocol (R1) for already-conversed branches: build
+	 * the candidate without mutating the source manager, reserve the
+	 * destination with wx, pre-acquire exclusive ownership, fingerprint the
+	 * reservation through the guard, publish candidate bytes via the guard
+	 * helper while holding exclusive, and strictly validate the published
+	 * bytes before releasing ownership. Returns the destination path, or
+	 * undefined when the branch has no conversation yet (the
+	 * pending-initialization transaction for that case is not implemented;
+	 * callers fall back to the sync path which creates no file). On any
+	 * refusal the reservation is removed only while it still holds exactly
+	 * the empty or candidate bytes this call published.
+	 */
+	static async forkBranchedSessionGuarded(sourceManager: SessionManager, leafId: string): Promise<string | undefined> {
+		if (!sourceManager.isPersisted()) return undefined;
+		const candidate = sourceManager.#buildPersistedBranchedCandidate(leafId);
+		if (!candidate.hasConversation) return undefined;
+		const destPath = candidate.newSessionFile;
+		const dir = dirname(destPath);
+		mkdirSync(dir, { recursive: true });
+		const reservationFd = openSync(destPath, "wx");
+		closeSync(reservationFd);
+		const emptyFingerprint = createHash("sha256").update("").digest("hex");
+		let candidateFingerprint: string | undefined;
+		let guard: TranscriptWriteGuard | undefined;
+		let failure: unknown;
+		try {
+			const acquired = await TranscriptWriteGuard.acquire(destPath, { mode: "exclusive" });
+			if (!acquired.ok) {
+				throw new SessionResidentRefusalError(
+					"forkRequiresGuard",
+					`fork destination ownership refused: ${acquired.message}`,
+				);
+			}
+			guard = acquired.guard;
+			const snapshotPath = join(dir, `.${basename(destPath)}.fork-fingerprint-${randomUUID()}.tmp`);
+			try {
+				const observed = await fingerprintThroughGuard(guard, snapshotPath, {
+					timeoutMs: guardSnapshotTimeoutMs(0),
+				});
+				if (!observed.ok || observed.fingerprint !== emptyFingerprint) {
+					throw new SessionResidentRefusalError(
+						"forkRequiresGuard",
+						"fork destination reservation changed before publish; refusing to overwrite",
+					);
+				}
+			} finally {
+				rmSync(snapshotPath, { force: true });
+			}
+			const candidatePath = join(dir, `.${basename(destPath)}.fork-candidate-${randomUUID()}.tmp`);
+			const validatePath = join(dir, `.${basename(destPath)}.fork-validate-${randomUUID()}.tmp`);
+			try {
+				const bytes = candidate.fileEntries
+					.map(
+						(entry) => `${JSON.stringify(entry)}
+`,
+					)
+					.join("");
+				candidateFingerprint = createHash("sha256").update(bytes).digest("hex");
+				writeFileSync(candidatePath, bytes);
+				const rewritten = await guard.rewrite(candidatePath);
+				if (!rewritten.ok) {
+					throw new SessionResidentRefusalError("forkRequiresGuard", `fork publish refused: ${rewritten.message}`);
+				}
+				const published = await fingerprintThroughGuard(guard, validatePath, {
+					timeoutMs: guardSnapshotTimeoutMs(Buffer.byteLength(bytes)),
+				});
+				if (!published.ok || published.fingerprint !== candidateFingerprint) {
+					throw new SessionResidentRefusalError(
+						"forkRequiresGuard",
+						"published fork bytes do not match the candidate fingerprint",
+					);
+				}
+				const parsed = parseSessionTranscriptStrict(readFileSync(validatePath, "utf8"));
+				if (parsed.header.id !== candidate.newSessionId) {
+					throw new SessionResidentRefusalError(
+						"forkRequiresGuard",
+						"published fork transcript identity does not match the candidate",
+					);
+				}
+			} finally {
+				rmSync(candidatePath, { force: true });
+				rmSync(validatePath, { force: true });
+			}
+		} catch (error) {
+			failure = error;
+		} finally {
+			await guard?.release();
+		}
+		if (failure !== undefined) {
+			// Roll back only our own reservation bytes (guard released first so
+			// the plain read is not fenced out on Windows).
+			try {
+				if (existsSync(destPath)) {
+					const current = createHash("sha256").update(readFileSync(destPath)).digest("hex");
+					if (current === emptyFingerprint || current === candidateFingerprint) rmSync(destPath, { force: true });
+				}
+			} catch {
+				// Best-effort reservation cleanup; the typed refusal still propagates.
+			}
+			throw failure;
+		}
+		return destPath;
 	}
 
 	/**
@@ -4088,6 +4222,18 @@ export class SessionManager {
 			}
 		} finally {
 			closeSync(fd);
+		}
+
+		// Validate the wx-reserved destination strictly before publishing it:
+		// a malformed fork must not leave a half-written session behind.
+		try {
+			const parsed = parseSessionTranscriptStrict(readFileSync(newSessionFile, "utf8"));
+			if (parsed.header.id !== newSessionId) {
+				throw new Error(`fork validation failed: destination session id does not match ${newSessionId}`);
+			}
+		} catch (error) {
+			rmSync(newSessionFile, { force: true });
+			throw error;
 		}
 
 		return new SessionManager(resolvedTargetCwd, dir, newSessionFile, true);

@@ -332,11 +332,18 @@ export class AgentSessionRuntime {
 			if (!existsSync(currentSessionFile)) {
 				throw new Error("This session has not been saved yet. Send a message before cloning or forking it.");
 			}
-			const sessionManager = SessionManager.open(currentSessionFile, sessionDir);
-			const forkedSessionPath = sessionManager.createBranchedSession(targetLeafId);
+			const sourceManager = SessionManager.open(currentSessionFile, sessionDir);
+			// R1 guarded fork for conversed branches: reserve/own/validate the
+			// destination under exclusive guard before publishing. Branches
+			// without a conversation return undefined here (pending-init
+			// transaction not implemented) and keep the sync fallback, which
+			// creates no file until the first append.
+			const guardedForkPath = await SessionManager.forkBranchedSessionGuarded(sourceManager, targetLeafId);
+			const forkedSessionPath = guardedForkPath ?? sourceManager.createBranchedSession(targetLeafId);
 			if (!forkedSessionPath) {
 				throw new Error("Failed to create forked session");
 			}
+			const sessionManager = guardedForkPath ? SessionManager.open(forkedSessionPath, sessionDir) : sourceManager;
 			await this.teardownCurrent("fork", sessionManager.getSessionFile());
 			this.apply(
 				await this.createRuntime({

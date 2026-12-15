@@ -6,6 +6,7 @@ import {
 	existsSync,
 	mkdirSync,
 	mkdtempSync,
+	readdirSync,
 	readFileSync,
 	rmSync,
 	writeFileSync,
@@ -24,6 +25,7 @@ import {
 	getEvictionIssuer,
 	loadEntriesFromFile,
 	mintEvictionCertificate,
+	parseSessionTranscriptStrict,
 	SessionManager,
 	SessionResidentRefusalError,
 } from "../../src/core/session-manager.ts";
@@ -1330,6 +1332,56 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		} finally {
 			session.dispose();
 		}
+	});
+
+	it("A4 guarded fork: conversed branch publishes a strictly-valid destination without mutating the source", async () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		const sourceBytesBefore = readFileSync(file);
+		const sourceSessionId = manager.getSessionId();
+		const leafId = manager.getLeafId()!;
+		const expectedPathIds = manager
+			.getBranch(leafId)
+			.filter((e) => e.type !== "label")
+			.map((e) => e.id);
+		const destPath = await SessionManager.forkBranchedSessionGuarded(manager, leafId);
+		expect(destPath).toBeDefined();
+		const parsed = parseSessionTranscriptStrict(readFileSync(destPath!, "utf8"));
+		expect(parsed.header.id).not.toBe(sourceSessionId);
+		expect(parsed.header.parentSession).toBe(file);
+		// Destination re-creates resolved labels as trailing label entries;
+		// the retained non-label path must match exactly.
+		expect(parsed.entries.filter((e) => e.type !== "label").map((e) => e.id)).toEqual(expectedPathIds);
+		for (const entry of parsed.entries) {
+			if (entry.type === "label") expect(expectedPathIds).toContain(entry.targetId);
+		}
+		// Source manager and file untouched by the guarded publication.
+		expect(manager.getSessionId()).toBe(sourceSessionId);
+		expect(manager.getSessionFile()).toBe(file);
+		expect(readFileSync(file).equals(sourceBytesBefore)).toBe(true);
+	});
+
+	it("A4 guarded fork: branch without conversation returns undefined and creates no file (pending-init gap)", async () => {
+		const root = join(tmpdir(), `pi-p1-a4empty-${Date.now()}`);
+		mkdirSync(join(root, "sessions"), { recursive: true });
+		roots.push(root);
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		manager.appendModelChange("anthropic", "m");
+		const modelEntry = manager.getEntries()[0]!;
+		const dirBefore = readdirSync(join(root, "sessions"));
+		const result = await SessionManager.forkBranchedSessionGuarded(manager, modelEntry.id);
+		expect(result).toBeUndefined();
+		expect(readdirSync(join(root, "sessions"))).toEqual(dirBefore);
+	});
+
+	it("A4 guarded fork: unknown leaf rejects before any destination is reserved", async () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager } = fixture;
+		const dirBefore = readdirSync(fixture.root).filter((n) => n.endsWith(".jsonl"));
+		await expect(SessionManager.forkBranchedSessionGuarded(manager, "missing-leaf")).rejects.toThrow(/not found/);
+		expect(readdirSync(fixture.root).filter((n) => n.endsWith(".jsonl"))).toEqual(dirBefore);
 	});
 
 	it("A3 staleSnapshot: a session_before_tree handler mutating the tree aborts navigate typed, no silent retry", async () => {
