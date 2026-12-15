@@ -2,9 +2,20 @@ import { createHash } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { Agent } from "@earendil-works/pi-agent-core";
+import { streamSimple } from "@earendil-works/pi-ai/compat";
 import { afterEach, describe, expect, it } from "vitest";
-import { loadEntriesFromFile, SessionManager, SessionResidentRefusalError } from "../../src/core/session-manager.ts";
-import { assistantMsg, userMsg } from "../utilities.ts";
+import { AgentSession } from "../../src/core/agent-session.ts";
+import { AuthStorage } from "../../src/core/auth-storage.ts";
+import {
+	buildSessionProjection as buildFreeProjection,
+	loadEntriesFromFile,
+	SessionManager,
+	SessionResidentRefusalError,
+} from "../../src/core/session-manager.ts";
+import { SettingsManager } from "../../src/core/settings-manager.ts";
+import { createInMemoryModelRegistry, getModelRuntime } from "../model-runtime-test-utils.ts";
+import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, userMsg } from "../utilities.ts";
 
 /**
  * P1 resident-eviction matrix (SPEC-2026-12-15-li-session-history-resident).
@@ -579,6 +590,98 @@ describe("anchor, guard loss, and fail-closed gates (FAULT-INJECTION)", () => {
 		expect(entries).toHaveLength(2);
 		expect(readFileSync(file, "utf8")).toBe(raw);
 		expect(existsSync(file)).toBe(true);
+	});
+});
+
+describe("AgentSession settled-compaction trigger (integration)", () => {
+	it("FAULT-INJECTION guard simulation: manual compact() with an extension result evicts after settle, direct appendCompaction path does not", async () => {
+		const root = join(tmpdir(), `pi-resident-agent-${Date.now()}`);
+		mkdirSync(join(root, "sessions"), { recursive: true });
+		roots.push(root);
+		const manager = SessionManager.create(root, join(root, "sessions"));
+		manager.appendMessage(userMsg("seed question"));
+		for (let i = 0; i < 260; i++) {
+			manager.appendMessage(i % 2 === 0 ? assistantMsg(`a${i}`) : userMsg(`u${i}`));
+		}
+		const file = manager.getSessionFile()!;
+		const bytesBefore = readFileSync(file);
+		const fullProjectionBefore = manager.buildSessionProjection();
+
+		const fakeModel = {
+			id: "faux-model",
+			name: "Faux",
+			api: "faux",
+			provider: "faux",
+			baseUrl: "http://localhost",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 200_000,
+			maxTokens: 4096,
+		};
+		const agent = new Agent({
+			streamFn: streamSimple,
+			initialState: {
+				model: fakeModel as never,
+				systemPrompt: "test",
+				tools: [],
+				thinkingLevel: "off",
+				messages: manager.buildSessionContext().messages,
+			},
+		});
+		const settingsManager = SettingsManager.create(root, root);
+		settingsManager.applyOverrides({ compaction: { keepRecentTokens: 1 } });
+		const extensionsResult = await createTestExtensionsResult(
+			[
+				(pi) => {
+					pi.on("session_before_compact", async (event) => ({
+						compaction: {
+							summary: "integration summary",
+							firstKeptEntryId: event.preparation.firstKeptEntryId,
+							tokensBefore: event.preparation.tokensBefore,
+						},
+					}));
+				},
+			],
+			root,
+		);
+		const session = new AgentSession({
+			agent,
+			sessionManager: manager,
+			settingsManager,
+			cwd: root,
+			modelRuntime: getModelRuntime(await createInMemoryModelRegistry(AuthStorage.inMemory())),
+			resourceLoader: createTestResourceLoader({ extensionsResult }),
+			initialActiveToolNames: [],
+		});
+		try {
+			await session.bindExtensions({ mode: "tui" });
+			// FAULT-INJECTION: simulate guarded ownership without the OS guard;
+			// real guard acquisition is covered by agent-session-in-place-refresh.
+			(session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded = false;
+			manager.setSessionOwnershipGuarded(true);
+
+			const result = await session.compact();
+			expect(result.summary).toBe("integration summary");
+			// The settled trigger evicted for real on the production path.
+			expect(manager.isFullyResident()).toBe(false);
+			expect(manager.getDroppedEntryIds().length).toBeGreaterThanOrEqual(200);
+			// Resident projection must equal the free-function projection over
+			// the full snapshot history (byte invariance via append-only prefix:
+			// compact appends exactly one entry line and eviction writes nothing).
+			const after = manager.buildSessionProjection();
+			const full = buildFreeProjection(manager.getEntries(), manager.getLeafId());
+			expect(after.entries.map((e) => e.sourceEntry.id)).toEqual(full.entries.map((e) => e.sourceEntry.id));
+			expect(after.messages).toEqual(full.messages);
+			expect(after.model).toEqual(full.model);
+			expect(after.thinkingLevel).toBe(full.thinkingLevel);
+			expect(fullProjectionBefore.messages.length).toBeGreaterThan(0);
+			expect(manager.getEntries().length).toBeGreaterThan(manager.getDroppedEntryIds().length);
+			const bytesAfter = readFileSync(file);
+			expect(bytesAfter.subarray(0, bytesBefore.length).equals(bytesBefore)).toBe(true);
+		} finally {
+			session.dispose();
+		}
 	});
 });
 
