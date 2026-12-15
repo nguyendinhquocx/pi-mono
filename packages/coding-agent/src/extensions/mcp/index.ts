@@ -1606,11 +1606,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					const hasDynamicBracket = accesses.some(
 						([, , bracket]) => bracket !== undefined && !isStaticLiteralBracket(bracket),
 					);
-					// An identifier escape (`tools.mcp__b\\u0061r__search`) resolves at runtime to a
-					// property the captured identifier text never spells out — the regex stops at the
-					// backslash, so the raw match alone cannot see it. Any backslash anywhere in a
-					// script that accesses tools at all is unresolved (conservative fallback).
-					const hasEscapedAccess = accesses.length > 0 && code.includes("\\");
+					// An identifier escape (`tools.mcp__b\\u0061r__search`, or an escaped root
+					// `to\\u006fls`) resolves at runtime to a name the source never spells out — the
+					// regex stops at the backslash, and an escaped root yields no access at all.
+					// Any backslash in a script with tool accesses, or an identifier escape in a
+					// script that mentions MCP at all, is unresolved (conservative fallback: an escape
+					// in an unrelated string/comment may over-connect, which is accepted).
+					const hasIdentifierEscape = /\\(?:u[0-9a-fA-F]{4}|x[0-9a-fA-F]{2})/.test(code);
+					const hasEscapedAccess =
+						accesses.length > 0
+							? code.includes("\\")
+							: hasIdentifierEscape && (code.includes("mcp__") || matched.length > 0);
 					const toolsWordCount = (code.match(/\btools\b/g) ?? []).length;
 					const dynamicUnresolved = hasDynamicBracket || hasEscapedAccess || toolsWordCount > accesses.length;
 					const onlyResourceAccess =

@@ -1206,6 +1206,7 @@ describe("AgentSession MCP tools after resume and reload", () => {
 			startupWaitMs?: number;
 			initializeGate?: () => Promise<void> | undefined;
 			onInitializeRequest?: () => void;
+			providerLog?: Array<{ tools: string[] }>;
 		},
 	) {
 		const connected: string[] = [];
@@ -1214,6 +1215,15 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		];
 		const factories = [
 			...extensionFactories,
+			...(options?.providerLog
+				? [
+						(pi: ExtensionAPI) => {
+							pi.on("turn_start", () => {
+								options.providerLog!.push({ tools: [...pi.getActiveTools()] });
+							});
+						},
+					]
+				: []),
 			createToolSearchExtension(),
 			createMcpExtension({
 				loadConfig: () => ({ servers, errors: [] }),
@@ -1398,12 +1408,14 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		let gate: Promise<void> | undefined;
 		let releaseInitialize!: () => void;
 		let initializeSeen = false;
+		const providerLog: Array<{ tools: string[] }> = [];
 		const { harness, connected } = await setup(undefined, [], 0, {
 			startupWaitMs: 20,
 			initializeGate: () => gate,
 			onInitializeRequest: () => {
 				initializeSeen = true;
 			},
+			providerLog,
 		});
 		await loadDocsSearch(harness);
 
@@ -1411,14 +1423,23 @@ describe("AgentSession MCP tools after resume and reload", () => {
 			releaseInitialize = resolve;
 		});
 		initializeSeen = false;
+		providerLog.length = 0;
 		await harness.session.reload();
-		// The reloaded session's initialize arrived and is gated: registration provably has not
-		// landed yet, regardless of how long reload() took.
+		// The reloaded session's initialize arrived and is gated: dispatch a prompt now so the
+		// provider request provably happens BEFORE registration (recorded at the provider boundary).
 		await vi.waitFor(() => expect(initializeSeen).toBe(true));
+		harness.setResponses([fauxAssistantMessage("done")]);
+		await harness.session.prompt("before registration");
+		expect(providerLog).toHaveLength(1);
+		expect(providerLog[0].tools).not.toContain("mcp__docs__search");
 		expect(harness.session.getActiveToolNames()).not.toContain("mcp__docs__search");
 		releaseInitialize();
 		await vi.waitFor(() => expect(connected).toEqual(["docs", "docs"]));
 		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
+		harness.setResponses([fauxAssistantMessage("again")]);
+		await harness.session.prompt("after registration");
+		expect(providerLog).toHaveLength(2);
+		expect(providerLog[1].tools).toContain("mcp__docs__search");
 	});
 
 	it("reactivates a restored tool explicitly named again after deactivation", async () => {
@@ -1540,6 +1561,19 @@ describe("AgentSession MCP lazy connect", () => {
 	const flushTurns = async (turns = 5): Promise<void> => {
 		for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve));
 	};
+
+	/**
+	 * Records the declared tool set at each turn_start — the last point before the provider call,
+	 * after before_agent_start barriers have passed. (The faux provider ignores onPayload, so
+	 * before_provider_request never fires under it; turn_start is the observable boundary here.)
+	 */
+	const providerRecorder =
+		(log: Array<{ tools: string[] }>): ExtensionFactory =>
+		(pi) => {
+			pi.on("turn_start", () => {
+				log.push({ tools: [...pi.getActiveTools()] });
+			});
+		};
 
 	it("spawns nothing when MCP is never used, then only the named server, then every candidate on discovery", async () => {
 		const { harness, spawned } = await setupEntries([
@@ -2060,9 +2094,26 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		let enteredClose: Promise<void> = Promise.resolve();
 		let activeNow = 0;
 		let maxActiveNow = 0;
+		let harnessRef: Harness | undefined;
+		let abortArmed = false;
+		let markEnteredToolCall: (() => void) | undefined;
+		let enteredToolCall: Promise<void> = Promise.resolve();
+		// Observer ahead of the MCP extension in the tool_call emit chain: when it runs, the MCP
+		// hook is next; arming it schedules the abort for the next macrotask, i.e. after the MCP
+		// hook has entered ensureConnected and parked on the gated closing — no sleep involved.
+		const toolCallObserver: ExtensionFactory = (pi) => {
+			pi.on("tool_call", () => {
+				markEnteredToolCall?.();
+				if (abortArmed) {
+					abortArmed = false;
+					setImmediate(() => harnessRef?.session.abort());
+				}
+			});
+		};
 		const harness = await createHarness({
 			initialActiveToolNames: [],
 			extensionFactories: [
+				toolCallObserver,
 				(pi) => {
 					api = pi;
 				},
@@ -2092,6 +2143,7 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 				}),
 			],
 		});
+		harnessRef = harness;
 		harnesses.push(harness);
 		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
 		if (!api) throw new Error("No extension API");
@@ -2099,6 +2151,19 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			harness,
 			api,
 			spawned,
+			armAbortOnToolCall: () => {
+				abortArmed = true;
+				enteredToolCall = new Promise<void>((resolve) => {
+					markEnteredToolCall = resolve;
+				});
+			},
+			resetToolCallSignal: () => {
+				enteredToolCall = new Promise<void>((resolve) => {
+					markEnteredToolCall = resolve;
+				});
+				return enteredToolCall;
+			},
+			waitEnteredToolCall: () => enteredToolCall,
 			armGate: () => {
 				enteredClose = new Promise<void>((resolve) => {
 					markEnteredClose = resolve;
@@ -2159,16 +2224,20 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			),
 			fauxAssistantMessage("done"),
 		];
+		gated.armAbortOnToolCall();
 		gated.harness.setResponses(callLate());
 		const first = gated.harness.session.prompt("use late");
-		await flushTurns();
+		// The observer runs ahead of the MCP hook in the same emit; its setImmediate abort lands
+		// after the hook has parked on the gated closing (microtasks drain first), deterministically.
+		await gated.waitEnteredToolCall();
 		expect(gated.spawned).toEqual(["late"]);
-		gated.harness.session.abort();
 		await first.catch(() => undefined);
 
+		const secondEntered = gated.resetToolCallSignal();
 		gated.harness.setResponses(callLate());
 		const second = gated.harness.session.prompt("use late again");
-		await flushTurns();
+		await secondEntered;
+		await flushTurns(3);
 		// The aborted waiter did not surrender cleanup ownership: still one live transport.
 		expect(gated.spawned).toEqual(["late"]);
 		expect(gated.maxActive()).toBe(1);
@@ -2188,8 +2257,10 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			'await tools.mcp__foo__search({ query: "a" }); return (await tools.mcp__b\\u0061r__search({ query: "dot" })).structuredContent.hits;',
 			'await tools.mcp__foo__search({ query: "a" }); return (await tools[`mcp__bar__search`]({ query: "tpl" })).structuredContent.hits;',
 			'await tools.mcp__foo__search({ query: "a" }); return (await tools["mcp__" + "bar__search"]({ query: "cat" })).structuredContent.hits;',
+			'const unused = "mcp__foo__search"; return (await to\\u006fls["mcp__" + "bar__search"]({ query: "root" })).structuredContent.hits;',
+			'const unused = "mcp__foo__search"; return (await \\x74ools["mcp__bar__search"]({ query: "rootx" })).structuredContent.hits;',
 		];
-		const queries = ["esc", "dot", "tpl", "cat"];
+		const queries = ["esc", "dot", "tpl", "cat", "root", "rootx"];
 		for (const [index, code] of codes.entries()) {
 			const { harness, spawned } = await setupEntries([
 				{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
@@ -2203,6 +2274,12 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			// The runtime name is bar's, but the source never spells it statically: every candidate
 			// connects before the snapshot, and the call resolves to bar.
 			expect(counts(spawned)).toEqual({ bar: 1, foo: 1 });
+			if (index === 5) {
+				// `\x74ools` is not a valid identifier escape in any JS engine (only \uXXXX is), so
+				// the script itself cannot run — but the reach fallback still connected every candidate.
+				expect(getMessageText(toolResult(harness, "codemode"))).toContain("SyntaxError");
+				continue;
+			}
 			expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
 				`${queries[index]} guide`,
 				`${queries[index]} faq`,
@@ -2216,6 +2293,7 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		let releaseClose: (() => void) | undefined;
 		let closeGate: Promise<void> | undefined;
 		let markEnteredClose: (() => void) | undefined;
+		const providerLog: Array<{ tools: string[] }> = [];
 		const registerDocs: ExtensionFactory = (pi) => {
 			api = pi;
 			pi.registerMcpServer("docs", { url: "http://docs.invalid", exposure: "deferred", connect: "eager" });
@@ -2225,6 +2303,7 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 				sessionManager,
 				extensionFactories: [
 					registerDocs,
+					providerRecorder(providerLog),
 					createToolSearchExtension(),
 					createMcpExtension({
 						loadConfig: () => ({ servers: [], errors: [] }),
@@ -2284,8 +2363,8 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		await second.session.navigateTree(firstUser.id);
 		await second.session.navigateTree(last.id);
 
+		providerLog.length = 0;
 		second.setResponses([fauxAssistantMessage("done")]);
-		const assistantsBefore = second.session.messages.filter((message) => message.role === "assistant").length;
 		let settled = false;
 		const prompting = second.session.prompt("after trees").then(() => {
 			settled = true;
@@ -2294,29 +2373,17 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		// The prompt barrier includes the tree connects, which are parked on the gated close:
 		// no provider request can dispatch yet.
 		expect(settled).toBe(false);
-		// No NEW assistant message: the faux provider responds synchronously once a request is
-		// dispatched, so no request for this prompt has reached it while the gate is held.
-		expect(second.session.messages.filter((message) => message.role === "assistant")).toHaveLength(assistantsBefore);
+		// Provider-boundary proof: the recorder sits on turn_start, which fires only
+		// when a request is actually dispatched — after draining event-loop turns with the gate
+		// held, it must still have seen nothing.
+		expect(providerLog).toHaveLength(0);
 		expect(spawned).toEqual(["docs", "docs"]);
 		releaseClose?.();
 		await prompting;
 		expect(spawned).toEqual(["docs", "docs", "docs"]);
-		const declared = second.session.messages
-			.filter((message): message is SystemMessage => message.role === "system")
-			.flatMap((message) => (message.toolsAdded ?? []).map((tool) => tool.name));
-		expect(declared).toContain("mcp__docs__search");
-		// The first provider request of this prompt carried the declaration: no assistant reply
-		// exists before it, and the active set at completion is the set the barrier dispatched
-		// (registration completed before dispatch; nothing registers between dispatch and reply).
-		const userIndex = second.session.messages.findIndex(
-			(message) => message.role === "user" && JSON.stringify(message.content).includes("after trees"),
-		);
-		expect(userIndex).toBeGreaterThanOrEqual(0);
-		const firstAssistantIndex = second.session.messages.findIndex(
-			(message, index) => index > userIndex && message.role === "assistant",
-		);
-		expect(firstAssistantIndex).toBeGreaterThan(userIndex);
-		expect(second.session.getActiveToolNames()).toContain("mcp__docs__search");
+		// The FIRST provider request dispatched after release already carried the declaration.
+		expect(providerLog).toHaveLength(1);
+		expect(providerLog[0].tools).toContain("mcp__docs__search");
 	});
 
 	it("never loads the builtin mcp extension when it is disabled (--no-mcp)", async () => {
