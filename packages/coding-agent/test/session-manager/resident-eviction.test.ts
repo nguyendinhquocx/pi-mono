@@ -11,7 +11,10 @@ import { AgentSession } from "../../src/core/agent-session.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
 import {
 	buildSessionProjection as buildFreeProjection,
+	buildStagedReload,
+	getEvictionIssuer,
 	loadEntriesFromFile,
+	mintEvictionCertificate,
 	SessionManager,
 	SessionResidentRefusalError,
 } from "../../src/core/session-manager.ts";
@@ -180,21 +183,13 @@ function markGuarded(manager: SessionManager): void {
 	manager.setSessionOwnershipGuarded(true);
 }
 
-const testIssuers = new WeakMap<SessionManager, object>();
-
-/** FAULT-INJECTION issuer registration: simulates AgentSession's constructor-held token. */
+/** Test-side access to the module-private issuer (same intake AgentSession uses). */
 function issuerFor(manager: SessionManager): object {
-	let token = testIssuers.get(manager);
-	if (!token) {
-		token = {};
-		manager.registerEvictionIssuer(token);
-		testIssuers.set(manager, token);
-	}
-	return token;
+	return getEvictionIssuer(manager);
 }
 
 function evict(manager: SessionManager): ReturnType<SessionManager["evictSummarizedPrefix"]> {
-	return manager.evictSummarizedPrefix(manager.createEvictionCertificate(issuerFor(manager)));
+	return manager.evictSummarizedPrefix(mintEvictionCertificate(manager, issuerFor(manager)));
 }
 
 /** Mandatory precondition proof for every "after evict" case. */
@@ -229,7 +224,7 @@ describe("resident eviction after compaction (production trigger path)", () => {
 		expect(manager.isFullyResident()).toBe(true);
 
 		// Stale certificate (generation moved on) must not evict.
-		const stale = manager.createEvictionCertificate(issuerFor(manager));
+		const stale = mintEvictionCertificate(manager, issuerFor(manager));
 		manager.appendMessage(userMsg("one more"));
 		const beforeStale = manager.getEntries().map((e) => e.id);
 		expect(manager.evictSummarizedPrefix(stale).evicted).toBe(false);
@@ -247,7 +242,10 @@ describe("resident eviction after compaction (production trigger path)", () => {
 		expect(manager.isFullyResident()).toBe(true);
 		// Unregistered issuer cannot mint at all (AgentSession registers its
 		// own token in its constructor; arbitrary manager holders cannot).
-		expect(() => manager.createEvictionCertificate({})).toThrow(/not registered/);
+		expect(() => mintEvictionCertificate(manager, {})).toThrow(/not registered/);
+		// The manager instance itself exposes no mint/register surface.
+		expect((manager as unknown as Record<string, unknown>).createEvictionCertificate).toBeUndefined();
+		expect((manager as unknown as Record<string, unknown>).registerEvictionIssuer).toBeUndefined();
 
 		const result = evict(manager);
 		expect(result.evicted).toBe(true);
@@ -360,9 +358,13 @@ describe("resident eviction after compaction (production trigger path)", () => {
 			`const sm = await import(process.argv[2]);\nconst m = sm.SessionManager.open(process.argv[3]);\nconsole.log(JSON.stringify({ ids: m.getEntries().map((e) => e.id), droppedTargetPresent: m.getEntries().some((e) => e.id === process.argv[4]) }));\n`,
 		);
 		const srcUrl = new URL("../../src/core/session-manager.ts", import.meta.url).href;
-		const stdout = execFileSync(process.execPath, [childScript, srcUrl, file, fixture.droppedTargetId], {
-			encoding: "utf8",
-		});
+		const stdout = execFileSync(
+			process.execPath,
+			["--experimental-strip-types", childScript, srcUrl, file, fixture.droppedTargetId],
+			{
+				encoding: "utf8",
+			},
+		);
 		const childResult = JSON.parse(stdout.trim().split("\n").pop()!) as {
 			ids: string[];
 			droppedTargetPresent: boolean;
@@ -522,7 +524,7 @@ describe("eviction gates", () => {
 		const fixture = buildFixture();
 		// No markGuarded: persisted manager starts unguarded until AgentSession acquires the guard.
 		expect(
-			fixture.manager.evictSummarizedPrefix(fixture.manager.createEvictionCertificate(issuerFor(fixture.manager)))
+			fixture.manager.evictSummarizedPrefix(mintEvictionCertificate(fixture.manager, issuerFor(fixture.manager)))
 				.evicted,
 		).toBe(false);
 		expect(fixture.manager.isFullyResident()).toBe(true);
@@ -588,7 +590,7 @@ describe("eviction gates", () => {
 		expect(manager.hasDeferredStartupRepairs()).toBe(true);
 		const candidate = expectedDroppedFor(manager.getBranch(), "m235");
 		expect(candidate.length).toBeGreaterThanOrEqual(200);
-		const result = manager.evictSummarizedPrefix(manager.createEvictionCertificate(issuerFor(manager)));
+		const result = manager.evictSummarizedPrefix(mintEvictionCertificate(manager, issuerFor(manager)));
 		expect(result).toMatchObject({ evicted: false, reason: "deferred-repairs-pending" });
 		expect(manager.isFullyResident()).toBe(true);
 	});
@@ -957,6 +959,35 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 		expect(manager.getLeafId()).toBe(leafBefore);
 		expect(manager.getDroppedEntryIds().sort()).toEqual([...fixture.expectedDropped].sort());
+	});
+
+	it("FAULT-INJECTION raw-empty rollback commit nulls the anchor; deferred rewrite then refuses until resync", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		// Baseline rollback stages carry raw=""; committing one nulls the anchor.
+		const stage = buildStagedReload(manager.getHeader()!, manager.getEntries(), "");
+		manager.commitStagedReload(stage);
+		expect(manager.getContentAnchor()).toBeNull();
+		const bytesBefore = readFileSync(file);
+		(
+			manager as unknown as { deferredStartupRepair: { migrationRewrite: boolean } }
+		).deferredStartupRepair.migrationRewrite = true;
+		let caught: unknown;
+		try {
+			manager.applyDeferredStartupRepairs();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
+		// Resync re-establishes the anchor; the same rewrite then proceeds.
+		manager.resyncAfterGuardReacquired();
+		expect(manager.getContentAnchor()).not.toBeNull();
+		manager.applyDeferredStartupRepairs();
+		expect(manager.hasDeferredStartupRepairs()).toBe(false);
 	});
 
 	it("FAULT-INJECTION append refusal (read-only transcript) invalidates the anchor; resync recovers", () => {
@@ -1354,7 +1385,7 @@ describe("reload previousStage pin and re-evict through real lock callers", () =
 			// Evict on the bound, guarded session (cert minted here simulates the
 			// settled-compaction trigger; production trigger is covered above).
 			expect(
-				sessionManager.evictSummarizedPrefix(sessionManager.createEvictionCertificate(issuerFor(sessionManager)))
+				sessionManager.evictSummarizedPrefix(mintEvictionCertificate(sessionManager, issuerFor(sessionManager)))
 					.evicted,
 			).toBe(true);
 			expect(sessionManager.getDroppedEntryIds().length).toBeGreaterThanOrEqual(200);
@@ -1405,7 +1436,7 @@ describe("reload previousStage pin and re-evict through real lock callers", () =
 			// guard (onLost registered by AgentSession at acquire), then recover
 			// through the production _ensureSessionAccessGuard reacquire path.
 			expect(
-				sessionManager.evictSummarizedPrefix(sessionManager.createEvictionCertificate(issuerFor(sessionManager)))
+				sessionManager.evictSummarizedPrefix(mintEvictionCertificate(sessionManager, issuerFor(sessionManager)))
 					.evicted,
 			).toBe(true);
 			const productionGuard = (session as unknown as { _sessionAccessGuard: TranscriptWriteGuard })

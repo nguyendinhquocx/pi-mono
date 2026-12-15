@@ -148,7 +148,9 @@ import {
 	buildStagedReload,
 	type CompactionEntry,
 	type ContextEditEntry,
+	getEvictionIssuer,
 	getLatestCompactionEntry,
+	mintEvictionCertificate,
 	type SessionEntry,
 	SessionManager,
 	type SessionProjection,
@@ -970,8 +972,8 @@ export class AgentSession {
 	private _leaseRegistry: SessionOpenLeaseRegistry | undefined;
 	private _sessionOpenLease: LeaseRecord | undefined;
 	private _sessionAccessGuard: TranscriptWriteGuard | undefined;
-	/** Sole registered eviction-certificate issuer token (manager capability gate). */
-	private readonly _evictionIssuer: object = {};
+	/** Sole eviction-certificate issuer token for this manager (module-private capability). */
+	private readonly _evictionIssuer: object;
 	private _sessionAccessUnguarded = true;
 	private _sessionAccessFailure: string | undefined;
 	private _ownerStrict = false;
@@ -1020,7 +1022,7 @@ export class AgentSession {
 		this.agent = config.agent;
 		this.sessionManager = config.sessionManager;
 		this.sessionManager.setWriteGate(() => this._sessionWriteGateRefusal());
-		this.sessionManager.registerEvictionIssuer(this._evictionIssuer);
+		this._evictionIssuer = getEvictionIssuer(this.sessionManager);
 		this._installAgentSessionDataAdmissionGuards();
 		this.settingsManager = config.settingsManager;
 		this._scopedModels = config.scopedModels ?? [];
@@ -6561,7 +6563,7 @@ export class AgentSession {
 	private _evictSummarizedPrefixIfSettled(): void {
 		try {
 			if (this._sessionAccessUnguarded || this.isStreaming) return;
-			this.sessionManager.evictSummarizedPrefix(this.sessionManager.createEvictionCertificate(this._evictionIssuer));
+			this.sessionManager.evictSummarizedPrefix(mintEvictionCertificate(this.sessionManager, this._evictionIssuer));
 		} catch {
 			// Eviction is fail-open by contract: compaction already persisted.
 		}
@@ -7387,7 +7389,7 @@ export class AgentSession {
 			// since) → re-evict synchronously before listeners run.
 			try {
 				this.sessionManager.evictSummarizedPrefix(
-					this.sessionManager.createEvictionCertificate(this._evictionIssuer),
+					mintEvictionCertificate(this.sessionManager, this._evictionIssuer),
 				);
 			} catch {
 				// Fail-open: reload already committed.

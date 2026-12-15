@@ -159,6 +159,42 @@ export interface EvictionCertificate {
 	generation: number;
 }
 
+/**
+ * Module-private eviction-certificate capability region shared only with
+ * AgentSession imports. The SessionManager instance deliberately exposes
+ * NO registration/minting method: a caller holding only the manager
+ * (e.g. an extension via ctx.sessionManager) cannot mint idle proof.
+ * Certificates are one-shot (consumed by a successful eviction).
+ * Residual trust note: code that imports this module directly could call
+ * these functions — same in-process trust level as importing internals;
+ * the gate enforces trigger discipline (settled AgentSession sites only),
+ * accidental/direct-append/replay paths, not a sandbox vs malicious code.
+ */
+const evictionIssuerTokens = new WeakSet<object>();
+const evictionIssuersByManager = new WeakMap<SessionManager, object>();
+const issuedEvictionCertificates = new WeakSet<EvictionCertificate>();
+
+/** Return (creating on first use) the sole issuer token for `manager`. AgentSession-only intake. */
+export function getEvictionIssuer(manager: SessionManager): object {
+	let token = evictionIssuersByManager.get(manager);
+	if (!token) {
+		token = {};
+		evictionIssuerTokens.add(token);
+		evictionIssuersByManager.set(manager, token);
+	}
+	return token;
+}
+
+/** Mint a one-shot certificate bound to the manager's current generation. Requires that manager's issuer token. */
+export function mintEvictionCertificate(manager: SessionManager, issuer: object): EvictionCertificate {
+	if (!evictionIssuerTokens.has(issuer) || evictionIssuersByManager.get(manager) !== issuer) {
+		throw new Error("eviction certificate issuer is not registered for this session manager");
+	}
+	const certificate: EvictionCertificate = { sessionId: manager.getSessionId(), generation: manager.getGeneration() };
+	issuedEvictionCertificates.add(certificate);
+	return certificate;
+}
+
 /** Minimum active-path entries that must actually drop before eviction fires (owner decision 2026-12-15). */
 export const EVICTION_MINIMUM_DROPPED_ENTRIES = 200;
 
@@ -2232,22 +2268,28 @@ export class SessionManager {
 		// here instead of being silently truncated over. (Exclusive fencing
 		// during the write itself is provided by AgentSession's guard flows;
 		// direct-manager writes get this gate as the sync-caller fence.)
-		if (existsSync(this.sessionFile) && statSync(this.sessionFile).size > 0) {
+		if (existsSync(this.sessionFile)) {
 			if (this.contentAnchor === null) {
 				// Unknown anchor (e.g. invalidated by an earlier partial write):
-				// a retry must not truncate whatever revision is on disk now.
-				// Resync under guard first to re-establish the anchor.
-				throw new SessionResidentRefusalError(
-					"rewriteRequiresOwnership",
-					"content anchor unknown; refusing full rewrite until resync re-establishes the anchored revision",
-				);
-			}
-			const currentHash = createHash("sha256").update(readFileSync(this.sessionFile)).digest("hex");
-			if (currentHash !== this.contentAnchor) {
-				throw new SessionResidentRefusalError(
-					"rewriteRequiresOwnership",
-					"transcript changed since the manager content anchor; refusing full rewrite over a newer revision",
-				);
+				// a retry must not truncate whatever non-empty revision is on
+				// disk now. Resync under guard first to re-establish the anchor.
+				// An empty file has no revision to protect, so it may proceed.
+				if (statSync(this.sessionFile).size > 0) {
+					throw new SessionResidentRefusalError(
+						"rewriteRequiresOwnership",
+						"content anchor unknown; refusing full rewrite until resync re-establishes the anchored revision",
+					);
+				}
+			} else {
+				// Known anchor: fingerprint must match at ANY size — a competitor
+				// truncating the transcript to empty is still a revision change.
+				const currentHash = createHash("sha256").update(readFileSync(this.sessionFile)).digest("hex");
+				if (currentHash !== this.contentAnchor) {
+					throw new SessionResidentRefusalError(
+						"rewriteRequiresOwnership",
+						"transcript changed since the manager content anchor; refusing full rewrite over a newer revision",
+					);
+				}
 			}
 		}
 		const lines: string[] = [];
@@ -2995,39 +3037,6 @@ export class SessionManager {
 		this.#refuseIfGuardLost();
 	}
 
-	/** Issued-certificate registry: only objects minted here are capabilities. */
-	#issuedEvictionCertificates = new WeakSet<EvictionCertificate>();
-	/** Registered issuer tokens: only AgentSession's token may mint certificates. */
-	#evictionIssuerTokens = new WeakSet<object>();
-
-	/**
-	 * Register the sole eviction-certificate issuer (AgentSession, once at
-	 * construction). Minting additionally requires that issuer token, so a
-	 * caller holding only the manager cannot mint idle proof on demand;
-	 * certificates are also one-shot (consumed by a successful eviction).
-	 * Residual trust note: in-process code that can call this registration
-	 * API can register its own issuer — same trust level as any holder of
-	 * the manager object; the gate blocks accidental, direct-append, and
-	 * replay paths, which is the spec's trigger discipline.
-	 */
-	registerEvictionIssuer(token: object): void {
-		this.#evictionIssuerTokens.add(token);
-	}
-
-	/**
-	 * Mint a one-shot eviction certificate bound to the current
-	 * (sessionId, generation). Requires the registered AgentSession issuer
-	 * token; hand-built literals and unregistered issuers are rejected.
-	 */
-	createEvictionCertificate(issuer: object): EvictionCertificate {
-		if (!this.#evictionIssuerTokens.has(issuer)) {
-			throw new Error("eviction certificate issuer is not registered for this session manager");
-		}
-		const certificate: EvictionCertificate = { sessionId: this.sessionId, generation: this.generation };
-		this.#issuedEvictionCertificates.add(certificate);
-		return certificate;
-	}
-
 	/** Full-history usage aggregates (copy; safe to read on hot paths). */
 	getUsageAggregates(): SessionUsageAggregates {
 		return {
@@ -3371,7 +3380,7 @@ export class SessionManager {
 		if (this.hasDeferredStartupRepairs()) return fail("deferred-repairs-pending");
 		if (this.ownership !== "guarded") return fail("unguarded");
 		if (!certificate) return fail("no-certificate");
-		if (!this.#issuedEvictionCertificates.has(certificate)) return fail("invalid-certificate");
+		if (!issuedEvictionCertificates.has(certificate)) return fail("invalid-certificate");
 		if (certificate.sessionId !== this.sessionId || certificate.generation !== this.generation) {
 			return fail("stale-certificate");
 		}
@@ -3479,7 +3488,7 @@ export class SessionManager {
 			}
 			this.codemodeSnapshot = { generation: this.generation, leafId: this.leafId, store };
 		}
-		this.#issuedEvictionCertificates.delete(certificate);
+		issuedEvictionCertificates.delete(certificate);
 		return { evicted: true, droppedCount: this.droppedIds.size };
 	}
 
