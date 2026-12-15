@@ -2,18 +2,22 @@ import type { AgentMessage } from "@earendil-works/pi-agent-core";
 import {
 	type AssistantMessage,
 	getCurrentSystemMessage,
+	getCurrentTools,
 	getLatestToolSelectionSnapshot,
+	getTranscriptKnownToolNames,
+	hasToolStateDeltas,
 	type ImageContent,
 	type Message,
 	type SystemMessage,
 	type TextContent,
 	type ToolReference,
 	type ToolResultMessage,
+	type ToolSelectionSnapshot,
 	type Usage,
 	type UserMessage,
 	uuidv7,
 } from "@earendil-works/pi-ai";
-import { randomUUID } from "crypto";
+import { createHash, type Hash, randomUUID } from "crypto";
 import {
 	appendFileSync,
 	closeSync,
@@ -22,6 +26,7 @@ import {
 	mkdirSync,
 	openSync,
 	readdirSync,
+	readFileSync,
 	readSync,
 	type Stats,
 	statSync,
@@ -43,6 +48,7 @@ import {
 	snapshotCustomMessage,
 } from "./messages.ts";
 import { parseJsonStrict } from "./session-open-lease.ts";
+import { addUsageToTotals, createUsageTotals, type UsageTotals } from "./usage-totals.ts";
 export const CURRENT_SESSION_VERSION = 3;
 const VALID_THINKING_LEVELS: ReadonlySet<string> = new Set(["off", "minimal", "low", "medium", "high", "xhigh", "max"]);
 
@@ -112,6 +118,85 @@ export class UnsupportedSessionVersionError extends Error {
 		);
 		this.name = "UnsupportedSessionVersionError";
 	}
+}
+
+/**
+ * Typed refusals for the resident-eviction gates (SPEC-2026-12-15 P1).
+ * `rewriteRequiresOwnership`: a full-file rewrite was requested without the
+ * exclusive ownership+fingerprint pre-acquire the rewrite protocol requires.
+ * `forkRequiresGuard`: a direct sync fork of an evicted manager cannot
+ * pre-acquire destination ownership, so it refuses before any mutation.
+ * `anchorMismatch`: bytes read for rehydration do not match the manager's
+ * independent content-hash anchor. `guardLost`: the OS guard was lost after
+ * eviction; the manager is read-only until resync. `staleSnapshot`: a
+ * scoped snapshot's generation/leaf no longer matches the manager.
+ */
+export type SessionResidentRefusalCode =
+	| "rewriteRequiresOwnership"
+	| "forkRequiresGuard"
+	| "anchorMismatch"
+	| "guardLost"
+	| "staleSnapshot";
+
+export class SessionResidentRefusalError extends Error {
+	readonly code: SessionResidentRefusalCode;
+
+	constructor(code: SessionResidentRefusalCode, message?: string) {
+		super(message ?? code);
+		this.name = "SessionResidentRefusalError";
+		this.code = code;
+	}
+}
+
+/**
+ * Idle certificate for the single post-compaction eviction trigger. Issued
+ * synchronously by AgentSession at the settled point (after refresh and
+ * compaction-controller cleanup) and validated by the manager against its
+ * current `(sessionId, generation)`; any intervening mutation invalidates it.
+ */
+export interface EvictionCertificate {
+	sessionId: string;
+	generation: number;
+}
+
+/** Minimum active-path entries that must actually drop before eviction fires (owner decision 2026-12-15). */
+export const EVICTION_MINIMUM_DROPPED_ENTRIES = 200;
+
+/** Payload-free descriptor kept for every entry, including dropped ones. */
+export interface SessionEntryMetadata {
+	id: string;
+	parentId: string | null;
+	type: string;
+	timestamp: string;
+	/** Message role for `message` entries (cheap discriminator for resident traversal). */
+	role?: string;
+}
+
+/**
+ * Tool loadout state replayed from the full active branch before eviction.
+ * Keyed by `(sessionId, leafId, generation)`; a mismatch means the summary
+ * must be rebuilt from the full branch or eviction must be skipped.
+ */
+export interface ToolStateSummary {
+	sessionId: string;
+	leafId: string | null;
+	generation: number;
+	latestSnapshot: ToolSelectionSnapshot | undefined;
+	knownNames: string[];
+	previouslySelectedNames: string[];
+	hasDeltas: boolean;
+	currentToolNames: string[];
+}
+
+/** Full-history usage aggregates maintained incrementally so hot paths never scan entries. */
+export interface SessionUsageAggregates {
+	userMessages: number;
+	assistantMessages: number;
+	toolResults: number;
+	totalMessages: number;
+	toolCalls: number;
+	usageTotals: UsageTotals;
+	latestCacheHitRate: number | undefined;
 }
 
 /** Session contains an entry type this build does not know. Fail closed, keep bytes. */
@@ -378,6 +463,8 @@ export type ReadonlySessionManager = Pick<
 	| "getEntries"
 	| "getTree"
 	| "getSessionName"
+	| "getCodemodeStoreSnapshot"
+	| "getUsageAggregates"
 >;
 
 function createSessionId(): string {
@@ -1048,6 +1135,50 @@ function buildSessionPath(
 	return path;
 }
 
+/** Payload-free metadata descriptor for one entry. */
+function metadataOf(entry: SessionEntry): SessionEntryMetadata {
+	return {
+		id: entry.id,
+		parentId: entry.parentId,
+		type: entry.type,
+		timestamp: entry.timestamp,
+		...(entry.type === "message" ? { role: entry.message.role } : {}),
+	};
+}
+
+/**
+ * Fold one entry into the full-history usage aggregates. Mirrors the baseline
+ * scans in `AgentSession.getSessionStats` and the footer exactly (including
+ * the footer-only latest cache-hit rate) so incremental totals stay equal.
+ */
+function addEntryToUsageAggregates(aggregates: SessionUsageAggregates, entry: SessionEntry): void {
+	if (entry.type === "usage") {
+		addUsageToTotals(aggregates.usageTotals, entry.usage);
+	} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+		addUsageToTotals(aggregates.usageTotals, entry.usage);
+	}
+	if (entry.type !== "message") return;
+	aggregates.totalMessages++;
+	const message = entry.message;
+	if (message.role === "user") {
+		aggregates.userMessages++;
+	} else if (message.role === "toolResult") {
+		aggregates.toolResults++;
+		if (message.usage) addUsageToTotals(aggregates.usageTotals, message.usage);
+	} else if (message.role === "assistant") {
+		aggregates.assistantMessages++;
+		if (Array.isArray(message.content)) {
+			aggregates.toolCalls += message.content.filter((c) => c.type === "toolCall").length;
+		}
+		if (message.usage) {
+			addUsageToTotals(aggregates.usageTotals, message.usage);
+			const latestPromptTokens = message.usage.input + message.usage.cacheRead + message.usage.cacheWrite;
+			aggregates.latestCacheHitRate =
+				latestPromptTokens > 0 ? (message.usage.cacheRead / latestPromptTokens) * 100 : undefined;
+		}
+	}
+}
+
 function getSessionContextSettings(path: SessionEntry[]): Pick<SessionContext, "thinkingLevel" | "model"> {
 	let thinkingLevel = "off";
 	let model: { provider: string; modelId: string } | null = null;
@@ -1318,11 +1449,15 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 	return { entries, needsTrailingNewlineRepair: pending.length > 0 };
 }
 
-/** Exported for testing */
+/**
+ * Exported for testing. Pure reader: never writes to the source file
+ * (SPEC-2026-12-15 P1 removes the trailing-newline repair side effect;
+ * newline repair belongs to the manager that owns the source and runs
+ * through its admission-gated mutation path).
+ */
 export function loadEntriesFromFile(filePath: string): FileEntry[] {
 	const resolvedFilePath = normalizePath(filePath);
-	const { entries, needsTrailingNewlineRepair } = readSessionEntries(resolvedFilePath);
-	if (needsTrailingNewlineRepair) appendFileSync(resolvedFilePath, "\n");
+	const { entries } = readSessionEntries(resolvedFilePath);
 	return entries;
 }
 
@@ -1660,6 +1795,38 @@ export class SessionManager {
 	private labelsById: Map<string, string> = new Map();
 	private labelTimestampsById: Map<string, string> = new Map();
 	private leafId: string | null = null;
+	// ---------------------------------------------------------------------
+	// Resident-eviction state (SPEC-2026-12-15 P1). `fileEntries`/`byId` hold
+	// only resident payloads after eviction; `metadataById` keeps a payload-
+	// free descriptor for every entry so id collision checks, counts, and
+	// path traversal stay exact. `droppedIds` is the evicted payload set.
+	// ---------------------------------------------------------------------
+	private metadataById: Map<string, SessionEntryMetadata> = new Map();
+	private droppedIds: Set<string> = new Set();
+	/** Monotonic manager-state generation; +1 per successful public mutation (central mutation point). */
+	private generation = 0;
+	/** Independent content-hash anchor (sha256 hex) of the transcript bytes this manager believes are on disk. */
+	private contentAnchor: string | null = null;
+	/** Incremental hasher mirroring `contentAnchor` for append-only updates; null when the anchor is unknown/invalidated. */
+	private anchorHashState: Hash | null = null;
+	/** Ownership state reported by AgentSession's OS guard: eviction requires `guarded`. */
+	private ownership: "guarded" | "unguarded" | "guardLost" = "unguarded";
+	/** Settings resolved from the full active path, kept valid across eviction. */
+	private residentSettings: { thinkingLevel: string; model: { provider: string; modelId: string } | null } | undefined;
+	/** Tool-state summary keyed by (sessionId, leafId, generation); rebuilt when the key stops matching. */
+	private toolStateSummary: ToolStateSummary | undefined;
+	/** Codemode store snapshot for the current leaf branch; invalidated by branch/load mutations. */
+	private codemodeSnapshot: { generation: number; leafId: string | null; store: Map<string, unknown> } | undefined;
+	/** Full-history usage aggregates, recomputed on loads and updated per append. */
+	private usageAggregates: SessionUsageAggregates = {
+		userMessages: 0,
+		assistantMessages: 0,
+		toolResults: 0,
+		totalMessages: 0,
+		toolCalls: 0,
+		usageTotals: createUsageTotals(),
+		latestCacheHitRate: undefined,
+	};
 	/** In-process admission gate installed synchronously by AgentSession locks. */
 	private writeGate: (() => string | SessionWriteGateRefusal | undefined) | undefined;
 	/**
@@ -1736,13 +1903,33 @@ export class SessionManager {
 		}
 		if (this.deferredStartupRepair.initializeEmptyFile) {
 			this.#refuseIfGated();
+			this.#refuseIfGuardLost();
+			// Empty-file bootstrap gate: the file must still be exactly the empty
+			// bytes the anchor was taken from; a competitor change refuses typed
+			// before any truncate/write.
+			if (this.contentAnchor !== null && existsSync(this.sessionFile)) {
+				const currentHash = createHash("sha256").update(readFileSync(this.sessionFile)).digest("hex");
+				if (currentHash !== this.contentAnchor) {
+					throw new SessionResidentRefusalError(
+						"anchorMismatch",
+						"empty session file changed before initialization rewrite; refusing to overwrite",
+					);
+				}
+			}
 			this._rewriteFile();
 			this.deferredStartupRepair.initializeEmptyFile = false;
 			this.flushed = true;
 		}
 		if (this.deferredStartupRepair.trailingNewline) {
 			this.#refuseIfGated();
-			appendFileSync(this.sessionFile, "\n");
+			this.#refuseIfGuardLost();
+			try {
+				appendFileSync(this.sessionFile, "\n");
+			} catch (error) {
+				this.#invalidateAnchor();
+				throw error;
+			}
+			this.#appendToAnchor("\n");
 			this.deferredStartupRepair.trailingNewline = false;
 		}
 		if (this.deferredStartupRepair.migrationRewrite) {
@@ -1785,6 +1972,11 @@ export class SessionManager {
 				this.sessionFile = explicitPath;
 				this.deferredStartupRepair.initializeEmptyFile = true;
 				this.flushed = false;
+				// Bootstrap anchor: hash of the raw empty bytes verified under
+				// ownership-to-be; the deferred initialize rewrite must fingerprint
+				// against this before writing (competitor-changed empty file refuses).
+				this.anchorHashState = createHash("sha256");
+				this.contentAnchor = this.anchorHashState.copy().digest("hex");
 				return;
 			}
 
@@ -1818,12 +2010,41 @@ export class SessionManager {
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		this.flushed = false;
+		this.#resetResidentState();
+		this.#bumpGeneration();
 
 		if (this.persist) {
 			const fileTimestamp = timestamp.replace(/[:.]/g, "-");
 			this.sessionFile = join(this.getSessionDir(), `${fileTimestamp}_${this.sessionId}.jsonl`);
 		}
 		return this.sessionFile;
+	}
+
+	/** Clear every resident-eviction structure (used by newSession before a fresh header is installed). */
+	#resetResidentState(): void {
+		this.metadataById.clear();
+		this.droppedIds.clear();
+		this.contentAnchor = null;
+		this.anchorHashState = null;
+		this.residentSettings = undefined;
+		this.toolStateSummary = undefined;
+		this.codemodeSnapshot = undefined;
+		this.usageAggregates = {
+			userMessages: 0,
+			assistantMessages: 0,
+			toolResults: 0,
+			totalMessages: 0,
+			toolCalls: 0,
+			usageTotals: createUsageTotals(),
+			latestCacheHitRate: undefined,
+		};
+	}
+
+	/** Central generation bump; suppressed inside composite mutations (branchWithSummary). */
+	#generationSuppressDepth = 0;
+
+	#bumpGeneration(): void {
+		if (this.#generationSuppressDepth === 0) this.generation++;
 	}
 
 	private _loadEntries(entries: FileEntry[], options?: NewSessionOptions): void {
@@ -1839,21 +2060,84 @@ export class SessionManager {
 				this.deferredStartupRepair.migrationRewrite = true;
 			}
 		} else {
-			this.newSession(options);
+			this.#generationSuppressDepth++;
+			try {
+				this.newSession(options);
+			} finally {
+				this.#generationSuppressDepth--;
+			}
 			this.fileEntries = this.fileEntries.concat(entries);
 		}
 
 		this._buildIndex();
+		this.#establishAnchorFromDisk();
+		this.residentSettings = this.#computeSettingsFromResidentPath();
+		this.#bumpGeneration();
+	}
+
+	/**
+	 * Establish the content-hash anchor from the exact disk bytes backing the
+	 * just-loaded resident state. This is the resync-grade load point: the
+	 * anchor is never re-derived from an unguarded later read.
+	 */
+	#establishAnchorFromDisk(): void {
+		if (!this.persist || !this.sessionFile || !existsSync(this.sessionFile)) {
+			this.contentAnchor = null;
+			this.anchorHashState = null;
+			return;
+		}
+		try {
+			const bytes = readFileSync(this.sessionFile);
+			this.anchorHashState = createHash("sha256").update(bytes);
+			this.contentAnchor = this.anchorHashState.copy().digest("hex");
+		} catch {
+			this.contentAnchor = null;
+			this.anchorHashState = null;
+		}
+	}
+
+	/** Reset the anchor from bytes this manager just wrote in full. */
+	#resetAnchorFromBytes(bytesJs: string): void {
+		this.anchorHashState = createHash("sha256").update(bytesJs, "utf8");
+		this.contentAnchor = this.anchorHashState.copy().digest("hex");
+	}
+
+	/** Fold appended bytes into the anchor; invalidate (fail-closed) when the anchor base is unknown. */
+	#appendToAnchor(bytesJs: string): void {
+		if (!this.anchorHashState) return;
+		this.anchorHashState.update(bytesJs, "utf8");
+		this.contentAnchor = this.anchorHashState.copy().digest("hex");
+	}
+
+	/** Invalidate the anchor after a partial/failed write so later gates fail closed until resync. */
+	#invalidateAnchor(): void {
+		this.contentAnchor = null;
+		this.anchorHashState = null;
 	}
 
 	private _buildIndex(): void {
 		this.byId.clear();
 		this.labelsById.clear();
 		this.labelTimestampsById.clear();
+		this.metadataById.clear();
+		this.droppedIds.clear();
+		this.toolStateSummary = undefined;
+		this.codemodeSnapshot = undefined;
+		this.usageAggregates = {
+			userMessages: 0,
+			assistantMessages: 0,
+			toolResults: 0,
+			totalMessages: 0,
+			toolCalls: 0,
+			usageTotals: createUsageTotals(),
+			latestCacheHitRate: undefined,
+		};
 		this.leafId = null;
 		for (const entry of this.fileEntries) {
 			if (entry.type === "session") continue;
 			this.byId.set(entry.id, entry);
+			this.metadataById.set(entry.id, metadataOf(entry));
+			addEntryToUsageAggregates(this.usageAggregates, entry);
 			this.leafId = entry.id;
 			if (entry.type === "label") {
 				if (entry.label) {
@@ -1869,15 +2153,32 @@ export class SessionManager {
 
 	private _rewriteFile(): void {
 		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
+		// Hard lock (R1): a full-file rewrite serializes resident entries only.
+		// When payloads are dropped that would silently truncate history on
+		// disk, so refuse typed before any open/truncate. Callers that truly
+		// need a rewrite must pre-acquire ownership and resync full first.
+		if (!this.isFullyResident()) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"full transcript rewrite refused while history payloads are evicted; resync full residency under exclusive ownership first",
+			);
+		}
 		if (!this.persist || !this.sessionFile) return;
+		const lines: string[] = [];
+		for (const entry of this.fileEntries) lines.push(`${JSON.stringify(entry)}\n`);
 		const fd = openSync(this.sessionFile, "w");
 		try {
-			for (const entry of this.fileEntries) {
-				writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+			for (const line of lines) {
+				writeFileSync(fd, line);
 			}
+		} catch (error) {
+			this.#invalidateAnchor();
+			throw error;
 		} finally {
 			closeSync(fd);
 		}
+		this.#resetAnchorFromBytes(lines.join(""));
 		// A full rewrite always ends with a trailing newline, which subsumes any
 		// pending newline repair. Keeping the flag pending here would fold a
 		// leading "\n" into the next append and produce a blank line that the
@@ -1923,6 +2224,7 @@ export class SessionManager {
 
 	_persist(entry: SessionEntry): void {
 		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
 		if (!this.persist || !this.sessionFile) return;
 
 		if (!this.flushed) {
@@ -1933,14 +2235,19 @@ export class SessionManager {
 				this.flushed = true;
 				return;
 			}
+			const firstFlushLines = this.fileEntries.map((e) => `${JSON.stringify(e)}\n`);
 			const fd = openSync(this.sessionFile, "wx");
 			try {
-				for (const e of this.fileEntries) {
-					writeFileSync(fd, `${JSON.stringify(e)}\n`);
+				for (const line of firstFlushLines) {
+					writeFileSync(fd, line);
 				}
+			} catch (error) {
+				this.#invalidateAnchor();
+				throw error;
 			} finally {
 				closeSync(fd);
 			}
+			this.#resetAnchorFromBytes(firstFlushLines.join(""));
 			this.deferredStartupRepair.trailingNewline = false;
 			this.deferredStartupRepair.migrationRewrite = false;
 			this.flushed = true;
@@ -1960,12 +2267,28 @@ export class SessionManager {
 			// the first append chunk so the transcript never ends mid-line.
 			const newlinePrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
 			this.deferredStartupRepair.trailingNewline = false;
-			appendFileSync(this.sessionFile, `${newlinePrefix}${JSON.stringify(entry)}\n`);
+			const chunk = `${newlinePrefix}${JSON.stringify(entry)}\n`;
+			try {
+				appendFileSync(this.sessionFile, chunk);
+			} catch (error) {
+				this.#invalidateAnchor();
+				throw error;
+			}
+			this.#appendToAnchor(chunk);
 		}
 	}
 
-	private _appendEntry(entry: SessionEntry): void {
+	/**
+	 * Central mutation point for appends. RAM structures (metadata index,
+	 * aggregates, resident settings, codemode snapshot) and the generation
+	 * counter advance exactly once, only after persist succeeds; a failed
+	 * persist rolls the entry back out and leaves generation untouched.
+	 * Composite mutations pass `{ bumpGeneration: false }` and bump once at
+	 * their own commit point (branchWithSummary).
+	 */
+	private _appendEntry(entry: SessionEntry, options?: { bumpGeneration?: boolean }): void {
 		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
 		const previousLeafId = this.leafId;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
@@ -1980,6 +2303,51 @@ export class SessionManager {
 			this.leafId = previousLeafId;
 			throw error;
 		}
+		this.metadataById.set(entry.id, metadataOf(entry));
+		addEntryToUsageAggregates(this.usageAggregates, entry);
+		this.#applyEntryToResidentSettings(entry);
+		if (options?.bumpGeneration !== false) this.#bumpGeneration();
+		if (entry.type === "message" && entry.message.role === "system") {
+			// System messages feed the tool-state summary; invalidate rather than
+			// guess an incremental update. Rebuilt lazily on next read.
+			this.toolStateSummary = undefined;
+		}
+		this.#applyCodemodeEntry(entry);
+	}
+
+	/** Collision-checked id generation against resident payloads AND dropped metadata. */
+	#generateId(): string {
+		return generateId({
+			has: (id: string) => this.byId.has(id) || this.metadataById.has(id),
+		});
+	}
+
+	#applyEntryToResidentSettings(entry: SessionEntry): void {
+		if (!this.residentSettings) return;
+		if (entry.type === "thinking_level_change") {
+			this.residentSettings.thinkingLevel = entry.thinkingLevel;
+		} else if (entry.type === "model_change") {
+			this.residentSettings.model = { provider: entry.provider, modelId: entry.modelId };
+		} else if (entry.type === "message" && entry.message.role === "assistant") {
+			this.residentSettings.model = { provider: entry.message.provider, modelId: entry.message.model };
+		}
+	}
+
+	/** Fold a codemode-store custom entry into the resident snapshot when one is valid for this branch. */
+	#applyCodemodeEntry(entry: SessionEntry): void {
+		if (!this.codemodeSnapshot) return;
+		if (entry.type !== "custom" || entry.customType !== "codemode-store") return;
+		const data = entry.data as { set?: unknown; delete?: unknown } | undefined;
+		if (!data || typeof data !== "object") return;
+		const deleted = Array.isArray(data.delete) ? data.delete.filter((k): k is string => typeof k === "string") : [];
+		for (const key of deleted) this.codemodeSnapshot.store.delete(key);
+		if (data.set && typeof data.set === "object" && !Array.isArray(data.set)) {
+			for (const [key, value] of Object.entries(data.set as Record<string, unknown>)) {
+				this.codemodeSnapshot.store.set(key, value);
+			}
+		}
+		this.codemodeSnapshot.generation = this.generation;
+		this.codemodeSnapshot.leafId = this.leafId;
 	}
 
 	/** Append a message as child of current leaf, then advance leaf. Returns entry id.
@@ -2002,7 +2370,7 @@ export class SessionManager {
 		}
 		const entry: SessionMessageEntry = {
 			type: "message",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			message: persistedMessage,
@@ -2015,7 +2383,7 @@ export class SessionManager {
 	appendThinkingLevelChange(thinkingLevel: string): string {
 		const entry: ThinkingLevelChangeEntry = {
 			type: "thinking_level_change",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			thinkingLevel,
@@ -2028,7 +2396,7 @@ export class SessionManager {
 	appendModelChange(provider: string, modelId: string): string {
 		const entry: ModelChangeEntry = {
 			type: "model_change",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			provider,
@@ -2042,7 +2410,7 @@ export class SessionManager {
 	appendUsage(kind: string, provider: string, model: string, usage: Usage, note?: string): UsageEntry {
 		const entry: UsageEntry = {
 			type: "usage",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			kind,
@@ -2096,7 +2464,7 @@ export class SessionManager {
 						timestamp: new Date(timestamp).getTime(),
 					}
 				: undefined;
-		const id = generateId(this.byId);
+		const id = this.#generateId();
 		const entry: CompactionEntry<T> = {
 			type: "compaction",
 			id,
@@ -2122,7 +2490,7 @@ export class SessionManager {
 			type: "custom",
 			customType,
 			data,
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 		};
@@ -2135,7 +2503,7 @@ export class SessionManager {
 		const sanitizedName = name.replace(/[\r\n]+/g, " ").trim();
 		const entry: SessionInfoEntry = {
 			type: "session_info",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			name: sanitizedName,
@@ -2176,7 +2544,7 @@ export class SessionManager {
 		const entry: CustomMessageEntry<T> = {
 			type: "custom_message",
 			...snapshot,
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 		};
@@ -2186,10 +2554,28 @@ export class SessionManager {
 
 	/** Append a branch-local edit to an earlier model-visible entry. */
 	appendContextEdit(targetId: string, replacement: ContextEditEntry["replacement"]): string {
-		const target = this.byId.get(targetId);
-		if (!target) throw new Error(`Entry ${targetId} not found`);
-		if (!this.getBranch().some((entry) => entry.id === targetId)) {
-			throw new Error(`Entry ${targetId} is not on the active branch`);
+		let target = this.byId.get(targetId);
+		if (!target && this.droppedIds.has(targetId)) {
+			// Evicted target: validate branch membership + payload shape on the
+			// anchor-checked full snapshot, then append against the resident leaf.
+			this.#assertFullAccessAllowed();
+			const stage = this.#readFullSnapshot();
+			target = stage.byId.get(targetId);
+			if (!target) throw new Error(`Entry ${targetId} not found`);
+			const snapshotPathIds = new Set<string>();
+			let cursor: string | null = this.leafId;
+			while (cursor) {
+				snapshotPathIds.add(cursor);
+				cursor = stage.byId.get(cursor)?.parentId ?? null;
+			}
+			if (!snapshotPathIds.has(targetId)) {
+				throw new Error(`Entry ${targetId} is not on the active branch`);
+			}
+		} else {
+			if (!target) throw new Error(`Entry ${targetId} not found`);
+			if (!this.getBranch().some((entry) => entry.id === targetId)) {
+				throw new Error(`Entry ${targetId} is not on the active branch`);
+			}
 		}
 		const editable =
 			target.type === "custom_message" ||
@@ -2241,7 +2627,7 @@ export class SessionManager {
 
 		const entry: ContextEditEntry = {
 			type: "context_edit",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			targetId,
@@ -2260,24 +2646,51 @@ export class SessionManager {
 	}
 
 	getLeafEntry(): SessionEntry | undefined {
-		return this.leafId ? this.byId.get(this.leafId) : undefined;
+		const resident = this.leafId ? this.byId.get(this.leafId) : undefined;
+		if (resident || this.isFullyResident() || !this.leafId) return resident;
+		this.#assertFullAccessAllowed();
+		return this.#readFullSnapshot().byId.get(this.leafId);
 	}
 
 	getEntry(id: string): SessionEntry | undefined {
-		return this.byId.get(id);
+		const resident = this.byId.get(id);
+		if (resident) return resident;
+		if (this.isFullyResident()) return undefined;
+		this.#assertFullAccessAllowed();
+		return this.#readFullSnapshot().byId.get(id);
 	}
 
 	/**
 	 * Get all direct children of an entry.
 	 */
 	getChildren(parentId: string): SessionEntry[] {
-		const children: SessionEntry[] = [];
-		for (const entry of this.byId.values()) {
-			if (entry.parentId === parentId) {
-				children.push(entry);
+		if (this.isFullyResident()) {
+			const children: SessionEntry[] = [];
+			for (const entry of this.byId.values()) {
+				if (entry.parentId === parentId) children.push(entry);
+			}
+			return children;
+		}
+		const childIds: string[] = [];
+		let anyDropped = false;
+		for (const descriptor of this.metadataById.values()) {
+			if (descriptor.parentId === parentId) {
+				childIds.push(descriptor.id);
+				if (this.droppedIds.has(descriptor.id)) anyDropped = true;
 			}
 		}
-		return children;
+		if (!anyDropped) {
+			return childIds.flatMap((id) => {
+				const entry = this.byId.get(id);
+				return entry ? [entry] : [];
+			});
+		}
+		this.#assertFullAccessAllowed();
+		const stage = this.#readFullSnapshot();
+		return childIds.flatMap((id) => {
+			const entry = stage.byId.get(id);
+			return entry ? [entry] : [];
+		});
 	}
 
 	/**
@@ -2330,6 +2743,15 @@ export class SessionManager {
 		const snapshotLeafId = this.leafId;
 		const snapshotSessionId = this.sessionId;
 		const snapshotFlushed = this.flushed;
+		const snapshotMetadata = this.metadataById;
+		const snapshotDropped = this.droppedIds;
+		const snapshotGeneration = this.generation;
+		const snapshotAnchor = this.contentAnchor;
+		const snapshotAnchorState = this.anchorHashState?.copy();
+		const snapshotSettings = this.residentSettings;
+		const snapshotToolSummary = this.toolStateSummary;
+		const snapshotCodemode = this.codemodeSnapshot;
+		const snapshotAggregates = this.usageAggregates;
 		try {
 			this.fileEntries = stage.entries;
 			this.byId = stage.byId;
@@ -2338,6 +2760,33 @@ export class SessionManager {
 			this.leafId = stage.leafId;
 			this.sessionId = stage.sessionId;
 			this.flushed = true;
+			// Derived resident indexes rebuild from the full committed stage;
+			// the caller may re-evict afterwards (second trigger).
+			this.metadataById = new Map();
+			this.droppedIds = new Set();
+			this.toolStateSummary = undefined;
+			this.codemodeSnapshot = undefined;
+			this.usageAggregates = {
+				userMessages: 0,
+				assistantMessages: 0,
+				toolResults: 0,
+				totalMessages: 0,
+				toolCalls: 0,
+				usageTotals: createUsageTotals(),
+				latestCacheHitRate: undefined,
+			};
+			for (const entry of stage.entries) {
+				if (entry.type === "session") continue;
+				this.metadataById.set(entry.id, metadataOf(entry));
+				addEntryToUsageAggregates(this.usageAggregates, entry);
+			}
+			this.residentSettings = this.#computeSettingsFromResidentPath();
+			if (stage.raw) {
+				this.#resetAnchorFromBytes(stage.raw);
+			} else {
+				this.#invalidateAnchor();
+			}
+			this.#bumpGeneration();
 			// The committed bytes come from an external verified transcript at the
 			// current version; any pending startup repairs are already superseded.
 			this.deferredStartupRepair.trailingNewline = false;
@@ -2351,8 +2800,533 @@ export class SessionManager {
 			this.leafId = snapshotLeafId;
 			this.sessionId = snapshotSessionId;
 			this.flushed = snapshotFlushed;
+			this.metadataById = snapshotMetadata;
+			this.droppedIds = snapshotDropped;
+			this.generation = snapshotGeneration;
+			this.contentAnchor = snapshotAnchor;
+			this.anchorHashState = snapshotAnchorState ?? null;
+			this.residentSettings = snapshotSettings;
+			this.toolStateSummary = snapshotToolSummary;
+			this.codemodeSnapshot = snapshotCodemode;
+			this.usageAggregates = snapshotAggregates;
 			throw error;
 		}
+	}
+
+	// =========================================================================
+	// Resident eviction (SPEC-2026-12-15 P1)
+	// =========================================================================
+
+	/** Current manager-state generation; +1 per successful public mutation. */
+	getGeneration(): number {
+		return this.generation;
+	}
+
+	/** True when no entry payload has been dropped (full history resident). */
+	isFullyResident(): boolean {
+		return this.droppedIds.size === 0;
+	}
+
+	/** Ids of entries whose payload was evicted (their metadata stays in the index). */
+	getDroppedEntryIds(): string[] {
+		return [...this.droppedIds];
+	}
+
+	/** Resident-only entry lookup: never rehydrates; undefined for dropped or unknown ids. */
+	getResidentEntry(id: string): SessionEntry | undefined {
+		return this.byId.get(id);
+	}
+
+	/** Independent content-hash anchor of the transcript bytes (sha256 hex), or null when unknown/invalidated. */
+	getContentAnchor(): string | null {
+		return this.contentAnchor;
+	}
+
+	/** Whether the manager is in the post-eviction guard-lost fail-closed state. */
+	isGuardLost(): boolean {
+		return this.ownership === "guardLost";
+	}
+
+	/**
+	 * Report guard ownership outcome from AgentSession. `guarded=true` never
+	 * clears a guard-lost state by itself; resync is the only way back.
+	 */
+	setSessionOwnershipGuarded(guarded: boolean): void {
+		if (this.ownership === "guardLost") return;
+		this.ownership = guarded ? "guarded" : "unguarded";
+	}
+
+	/**
+	 * Note OS guard loss. After eviction this is the fail-closed `guardLost`
+	 * state; before any eviction it degrades to plain unguarded (baseline
+	 * append-pure semantics), matching the degraded-startup classification.
+	 */
+	noteGuardLost(): void {
+		this.ownership = this.isFullyResident() ? "unguarded" : "guardLost";
+	}
+
+	#refuseIfGuardLost(): void {
+		if (this.ownership === "guardLost") {
+			throw new SessionResidentRefusalError(
+				"guardLost",
+				"session OS guard was lost after eviction; writes are refused until guard reacquire + resync",
+			);
+		}
+	}
+
+	#assertFullAccessAllowed(): void {
+		this.#refuseIfGuardLost();
+	}
+
+	/** Mint an eviction certificate bound to the current (sessionId, generation). */
+	createEvictionCertificate(): EvictionCertificate {
+		return { sessionId: this.sessionId, generation: this.generation };
+	}
+
+	/** Full-history usage aggregates (copy; safe to read on hot paths). */
+	getUsageAggregates(): SessionUsageAggregates {
+		return {
+			userMessages: this.usageAggregates.userMessages,
+			assistantMessages: this.usageAggregates.assistantMessages,
+			toolResults: this.usageAggregates.toolResults,
+			totalMessages: this.usageAggregates.totalMessages,
+			toolCalls: this.usageAggregates.toolCalls,
+			usageTotals: { ...this.usageAggregates.usageTotals },
+			latestCacheHitRate: this.usageAggregates.latestCacheHitRate,
+		};
+	}
+
+	/** Settings resolved from the full active path; valid across eviction. */
+	getResidentSettings(): { thinkingLevel: string; model: { provider: string; modelId: string } | null } | undefined {
+		if (!this.residentSettings) {
+			if (!this.isFullyResident()) return undefined;
+			this.residentSettings = this.#computeSettingsFromResidentPath();
+		}
+		return this.residentSettings.model
+			? { thinkingLevel: this.residentSettings.thinkingLevel, model: { ...this.residentSettings.model } }
+			: { thinkingLevel: this.residentSettings.thinkingLevel, model: null };
+	}
+
+	#computeSettingsFromResidentPath(): { thinkingLevel: string; model: { provider: string; modelId: string } | null } {
+		const payloads: SessionEntry[] = [];
+		for (const id of this.#activePathIds() ?? []) {
+			const entry = this.byId.get(id);
+			if (entry) payloads.push(entry);
+		}
+		return getSessionContextSettings(payloads);
+	}
+
+	/**
+	 * Ordered active-path ids from metadata (root→leaf), or undefined when the
+	 * chain cannot be verified (missing metadata or a cycle). Never uses the
+	 * sparse resident array in free functions.
+	 */
+	#activePathIds(fromId?: string): string[] | undefined {
+		const startId = fromId ?? this.leafId;
+		if (!startId) return [];
+		const path: string[] = [];
+		const seen = new Set<string>();
+		let currentId: string | null = startId;
+		while (currentId) {
+			if (seen.has(currentId)) return undefined;
+			seen.add(currentId);
+			const descriptor = this.metadataById.get(currentId);
+			if (!descriptor) return undefined;
+			path.push(currentId);
+			currentId = descriptor.parentId;
+		}
+		path.reverse();
+		return path;
+	}
+
+	/** Resident payloads on the active path, in path order (dropped payloads skipped). Internal hot-path API. */
+	getResidentBranch(fromId?: string): SessionEntry[] {
+		const ids = this.#activePathIds(fromId);
+		if (!ids) return [];
+		const branch: SessionEntry[] = [];
+		for (const id of ids) {
+			const entry = this.byId.get(id);
+			if (entry) branch.push(entry);
+		}
+		return branch;
+	}
+
+	/**
+	 * Read + strict-parse the full transcript and verify its bytes hash against
+	 * the independent anchor. A same-handle read alone is never treated as a
+	 * revision proof. Throws typed refusals; never repairs or writes the file.
+	 */
+	#readFullSnapshot(): StagedSessionReload {
+		if (!this.persist || !this.sessionFile) {
+			throw new SessionResidentRefusalError("anchorMismatch", "no persisted transcript to rehydrate from");
+		}
+		const generationAtRead = this.generation;
+		const bytes = readFileSync(this.sessionFile);
+		const hash = createHash("sha256").update(bytes).digest("hex");
+		if (this.contentAnchor === null || hash !== this.contentAnchor) {
+			throw new SessionResidentRefusalError(
+				"anchorMismatch",
+				"transcript bytes do not match the manager content anchor; refusing to publish snapshot",
+			);
+		}
+		const raw = bytes.toString("utf8");
+		const { header, entries } = parseSessionTranscriptStrict(raw);
+		if (header.id !== this.sessionId) {
+			throw new SessionResidentRefusalError(
+				"anchorMismatch",
+				"transcript identity does not match the manager session id; refusing to publish snapshot",
+			);
+		}
+		if (generationAtRead !== this.generation) {
+			throw new SessionResidentRefusalError("staleSnapshot", "manager changed while reading the full snapshot");
+		}
+		return buildStagedReload(header, entries, raw);
+	}
+
+	/** Full entries for public full-history semantics (resident when full, anchor-checked snapshot when evicted). */
+	#fullEntries(): SessionEntry[] {
+		if (this.isFullyResident()) {
+			return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
+		}
+		this.#assertFullAccessAllowed();
+		return this.#readFullSnapshot().entries.filter((e): e is SessionEntry => e.type !== "session");
+	}
+
+	/** Full active branch from the anchor-checked snapshot (public `getBranch` semantics when evicted). */
+	#fullBranch(fromId?: string): SessionEntry[] {
+		const stage = this.#readFullSnapshot();
+		const path: SessionEntry[] = [];
+		let current = (fromId ?? this.leafId) ? stage.byId.get(fromId ?? this.leafId!) : undefined;
+		while (current) {
+			path.push(current);
+			current = current.parentId ? stage.byId.get(current.parentId) : undefined;
+		}
+		path.reverse();
+		return path;
+	}
+
+	/**
+	 * Restore full residency from the anchor-checked snapshot, preserving the
+	 * current leaf. Cold operations (navigate/branch) use this instead of
+	 * juggling a detached snapshot across awaits.
+	 */
+	restoreFullResidency(): boolean {
+		if (this.isFullyResident()) return false;
+		this.#assertFullAccessAllowed();
+		const stage = this.#readFullSnapshot();
+		const preservedLeafId = this.leafId;
+		this.fileEntries = [...stage.entries];
+		this.byId = stage.byId;
+		this.labelsById = stage.labelsById;
+		this.labelTimestampsById = stage.labelTimestampsById;
+		this.leafId = preservedLeafId;
+		this.metadataById = new Map();
+		for (const entry of stage.entries) {
+			if (entry.type !== "session") this.metadataById.set(entry.id, metadataOf(entry));
+		}
+		this.droppedIds.clear();
+		this.toolStateSummary = undefined;
+		this.codemodeSnapshot = undefined;
+		this.residentSettings = this.#computeSettingsFromResidentPath();
+		return true;
+	}
+
+	/**
+	 * Resync after the caller reacquired the OS guard: adopt the on-disk
+	 * transcript as truth (strict parse), reset the anchor from those exact
+	 * bytes, and return to full residency. The only anchor-reset point.
+	 */
+	resyncAfterGuardReacquired(): void {
+		if (!this.persist || !this.sessionFile) {
+			throw new SessionResidentRefusalError("anchorMismatch", "no persisted transcript to resync from");
+		}
+		const bytes = readFileSync(this.sessionFile);
+		const raw = bytes.toString("utf8");
+		const { header, entries } = parseSessionTranscriptStrict(raw);
+		if (header.id !== this.sessionId) {
+			throw new SessionResidentRefusalError("anchorMismatch", "transcript identity changed during resync");
+		}
+		const stage = buildStagedReload(header, entries, raw);
+		const preservedLeafId = this.leafId;
+		this.fileEntries = [...stage.entries];
+		this.byId = stage.byId;
+		this.labelsById = stage.labelsById;
+		this.labelTimestampsById = stage.labelTimestampsById;
+		this.leafId = preservedLeafId;
+		this.metadataById = new Map();
+		this.usageAggregates = {
+			userMessages: 0,
+			assistantMessages: 0,
+			toolResults: 0,
+			totalMessages: 0,
+			toolCalls: 0,
+			usageTotals: createUsageTotals(),
+			latestCacheHitRate: undefined,
+		};
+		for (const entry of stage.entries) {
+			if (entry.type === "session") continue;
+			this.metadataById.set(entry.id, metadataOf(entry));
+			addEntryToUsageAggregates(this.usageAggregates, entry);
+		}
+		this.droppedIds.clear();
+		this.toolStateSummary = undefined;
+		this.codemodeSnapshot = undefined;
+		this.anchorHashState = createHash("sha256").update(bytes);
+		this.contentAnchor = this.anchorHashState.copy().digest("hex");
+		this.ownership = "guarded";
+		this.residentSettings = this.#computeSettingsFromResidentPath();
+		this.#bumpGeneration();
+	}
+
+	/**
+	 * Resident projection from ordered metadata descriptors + resident payloads
+	 * + resident settings. Returns undefined when any required payload is
+	 * missing or settings cannot be proven; callers then fall back to a full
+	 * snapshot instead of feeding a sparse array to free functions.
+	 */
+	#buildResidentProjectionWith(
+		payloads: ReadonlyMap<string, SessionEntry>,
+		settings: { thinkingLevel: string; model: { provider: string; modelId: string } | null },
+	): SessionProjection | undefined {
+		const pathIds = this.#activePathIds();
+		if (!pathIds) return undefined;
+		let compactionIdx = -1;
+		for (let i = pathIds.length - 1; i >= 0; i--) {
+			if (this.metadataById.get(pathIds[i]!)?.type === "compaction") {
+				compactionIdx = i;
+				break;
+			}
+		}
+		if (compactionIdx < 0) return undefined;
+		const compactionId = pathIds[compactionIdx]!;
+		const compactionEntry = payloads.get(compactionId);
+		if (!compactionEntry || compactionEntry.type !== "compaction") return undefined;
+		const contextIds: string[] = [compactionId];
+		if (compactionEntry.firstKeptEntryId !== compactionId) {
+			const firstKeptIdx = pathIds.indexOf(compactionEntry.firstKeptEntryId);
+			if (firstKeptIdx < 0 || firstKeptIdx > compactionIdx) return undefined;
+			for (let i = firstKeptIdx; i < compactionIdx; i++) {
+				const id = pathIds[i]!;
+				const descriptor = this.metadataById.get(id)!;
+				if (descriptor.type === "message" && descriptor.role === "system") continue;
+				contextIds.push(id);
+			}
+		}
+		contextIds.push(...pathIds.slice(compactionIdx + 1));
+		const edits = new Map<string, ContextEditEntry>();
+		for (const id of contextIds) {
+			const entry = payloads.get(id);
+			if (!entry) return undefined;
+			if (entry.type === "context_edit") edits.set(entry.targetId, entry);
+		}
+		const projectedEntries: ProjectedSessionEntry[] = contextIds.map((id, index): ProjectedSessionEntry => {
+			const entry = payloads.get(id)!;
+			return {
+				sourceEntry: entry,
+				messages: entry.type === "compaction" && index > 0 ? [] : projectContextEntry(entry, edits.get(id)),
+			};
+		});
+		return {
+			entries: projectedEntries,
+			messages: projectedEntries.flatMap((entry) => entry.messages),
+			thinkingLevel: settings.thinkingLevel,
+			model: settings.model ? { ...settings.model } : null,
+		};
+	}
+
+	#computeToolStateSummary(branch: SessionEntry[]): ToolStateSummary {
+		const systemMessages = branch.flatMap((entry) =>
+			entry.type === "message" && entry.message.role === "system" ? [entry.message] : [],
+		);
+		return {
+			sessionId: this.sessionId,
+			leafId: this.leafId,
+			generation: this.generation,
+			latestSnapshot: getLatestToolSelectionSnapshot(systemMessages),
+			knownNames: [...getTranscriptKnownToolNames(systemMessages)],
+			previouslySelectedNames: [
+				...new Set(systemMessages.flatMap((message) => message.toolSelectionSnapshot?.selectedNames ?? [])),
+			],
+			hasDeltas: hasToolStateDeltas(systemMessages),
+			currentToolNames: getCurrentTools(systemMessages).map((tool) => tool.name),
+		};
+	}
+
+	/**
+	 * Tool-state summary for the current branch, keyed by (sessionId, leafId,
+	 * generation). Rebuilt from the full branch when the key no longer matches
+	 * (never served stale after a mutation).
+	 */
+	getToolStateSummary(): ToolStateSummary {
+		const cached = this.toolStateSummary;
+		if (
+			cached &&
+			cached.sessionId === this.sessionId &&
+			cached.leafId === this.leafId &&
+			cached.generation === this.generation
+		) {
+			return cached;
+		}
+		const branch = this.isFullyResident() ? this.getBranch() : this.#fullBranch();
+		this.toolStateSummary = this.#computeToolStateSummary(branch);
+		return this.toolStateSummary;
+	}
+
+	/**
+	 * Codemode store snapshot for the current branch: replayed root→leaf with
+	 * delete-before-set per entry, cached at the current generation and
+	 * updated incrementally by codemode-store appends. Never re-reads the
+	 * full branch on the hot path once valid.
+	 */
+	getCodemodeStoreSnapshot(): Record<string, unknown> {
+		const cached = this.codemodeSnapshot;
+		if (cached && cached.generation === this.generation && cached.leafId === this.leafId) {
+			return Object.fromEntries(cached.store);
+		}
+		const branch = this.isFullyResident() ? this.getBranch() : this.#fullBranch();
+		const store = new Map<string, unknown>();
+		for (const entry of branch) {
+			if (entry.type !== "custom" || entry.customType !== "codemode-store") continue;
+			const data = entry.data as { set?: unknown; delete?: unknown } | undefined;
+			if (!data || typeof data !== "object") continue;
+			if (Array.isArray(data.delete)) {
+				for (const key of data.delete) if (typeof key === "string") store.delete(key);
+			}
+			if (data.set && typeof data.set === "object" && !Array.isArray(data.set)) {
+				for (const [key, value] of Object.entries(data.set as Record<string, unknown>)) store.set(key, value);
+			}
+		}
+		this.codemodeSnapshot = { generation: this.generation, leafId: this.leafId, store };
+		return Object.fromEntries(store);
+	}
+
+	/**
+	 * Evict summarized active-path payloads after a settled compaction.
+	 * Preconditions (fail-open, compact already persisted): persisted +
+	 * flushed, no deferred repairs pending, guarded ownership, valid idle
+	 * certificate for the current generation, verifiable active path, and at
+	 * least {@link EVICTION_MINIMUM_DROPPED_ENTRIES} entries actually dropping.
+	 * Parity (source ids, messages, settings) is proven on a candidate before
+	 * the synchronous swap; any mismatch keeps the current resident state.
+	 * This method performs no file I/O and never writes the transcript.
+	 */
+	evictSummarizedPrefix(certificate?: EvictionCertificate): {
+		evicted: boolean;
+		droppedCount: number;
+		reason?: string;
+	} {
+		const fail = (reason: string) => ({ evicted: false, droppedCount: this.droppedIds.size, reason });
+		if (this.ownership === "guardLost") return fail("guard-lost");
+		if (!this.persist) return fail("not-persisted");
+		if (!this.flushed) return fail("not-flushed");
+		if (this.hasDeferredStartupRepairs()) return fail("deferred-repairs-pending");
+		if (this.ownership !== "guarded") return fail("unguarded");
+		if (!certificate) return fail("no-certificate");
+		if (certificate.sessionId !== this.sessionId || certificate.generation !== this.generation) {
+			return fail("stale-certificate");
+		}
+		const pathIds = this.#activePathIds();
+		if (!pathIds || pathIds.length === 0) return fail("path-unverifiable");
+		let compactionIdx = -1;
+		for (let i = pathIds.length - 1; i >= 0; i--) {
+			if (this.metadataById.get(pathIds[i]!)?.type === "compaction") {
+				compactionIdx = i;
+				break;
+			}
+		}
+		if (compactionIdx < 0) return fail("no-compaction-on-path");
+		const compactionId = pathIds[compactionIdx]!;
+		const compactionEntry = this.byId.get(compactionId);
+		if (!compactionEntry || compactionEntry.type !== "compaction") return fail("compaction-not-resident");
+		let firstKeptIdx = compactionIdx;
+		if (compactionEntry.firstKeptEntryId !== compactionId) {
+			firstKeptIdx = pathIds.indexOf(compactionEntry.firstKeptEntryId);
+			if (firstKeptIdx < 0 || firstKeptIdx > compactionIdx) return fail("first-kept-unverifiable");
+		}
+		const keep = new Set<string>();
+		for (let i = firstKeptIdx; i < pathIds.length; i++) keep.add(pathIds[i]!);
+		const stateTypes = new Set(["custom", "label", "context_edit", "session_info"]);
+		for (const id of pathIds) {
+			if (stateTypes.has(this.metadataById.get(id)!.type)) keep.add(id);
+		}
+		for (const type of ["model_change", "thinking_level_change"]) {
+			for (let i = pathIds.length - 1; i >= 0; i--) {
+				if (this.metadataById.get(pathIds[i]!)!.type === type) {
+					if (i < firstKeptIdx) keep.add(pathIds[i]!);
+					break;
+				}
+			}
+		}
+		const candidateDropped = pathIds.filter((id) => !keep.has(id));
+		const totalDropped = new Set(this.droppedIds);
+		for (const id of candidateDropped) totalDropped.add(id);
+		if (totalDropped.size < EVICTION_MINIMUM_DROPPED_ENTRIES) return fail("below-threshold");
+
+		// Settings + summaries proven from the full path before any swap.
+		const settingsCandidate = this.isFullyResident()
+			? getSessionContextSettings(
+					pathIds.flatMap((id) => {
+						const entry = this.byId.get(id);
+						return entry ? [entry] : [];
+					}),
+				)
+			: this.residentSettings;
+		if (!settingsCandidate) return fail("settings-unverifiable");
+		const projectionBefore = this.#buildResidentProjectionWith(new Map(this.byId), settingsCandidate);
+		if (!projectionBefore) return fail("parity-unverifiable");
+		const candidatePayloads = new Map(this.byId);
+		for (const id of candidateDropped) candidatePayloads.delete(id);
+		const projectionAfter = this.#buildResidentProjectionWith(candidatePayloads, settingsCandidate);
+		if (!projectionAfter) return fail("parity-mismatch");
+		if (
+			JSON.stringify(projectionAfter.entries.map((e) => e.sourceEntry.id)) !==
+				JSON.stringify(projectionBefore.entries.map((e) => e.sourceEntry.id)) ||
+			JSON.stringify(projectionAfter.messages) !== JSON.stringify(projectionBefore.messages) ||
+			JSON.stringify(projectionAfter.model) !== JSON.stringify(projectionBefore.model) ||
+			projectionAfter.thinkingLevel !== projectionBefore.thinkingLevel
+		) {
+			return fail("parity-mismatch");
+		}
+		const fullBranchForSummaries = this.isFullyResident()
+			? pathIds.flatMap((id) => {
+					const entry = this.byId.get(id);
+					return entry ? [entry] : [];
+				})
+			: undefined;
+		const toolSummaryCandidate = fullBranchForSummaries
+			? this.#computeToolStateSummary(fullBranchForSummaries)
+			: this.toolStateSummary;
+		if (this.isFullyResident() && !toolSummaryCandidate) return fail("summary-unverifiable");
+
+		// Synchronous swap: no await between parity proof and mutation.
+		const dropSet = new Set(candidateDropped);
+		for (const id of dropSet) {
+			this.byId.delete(id);
+			this.droppedIds.add(id);
+		}
+		this.fileEntries = this.fileEntries.filter((e) => e.type === "session" || !dropSet.has(e.id));
+		this.residentSettings = settingsCandidate.model
+			? { thinkingLevel: settingsCandidate.thinkingLevel, model: { ...settingsCandidate.model } }
+			: { thinkingLevel: settingsCandidate.thinkingLevel, model: null };
+		if (toolSummaryCandidate) {
+			this.toolStateSummary = { ...toolSummaryCandidate, generation: this.generation, leafId: this.leafId };
+		}
+		if (fullBranchForSummaries) {
+			const store = new Map<string, unknown>();
+			for (const entry of fullBranchForSummaries) {
+				if (entry.type !== "custom" || entry.customType !== "codemode-store") continue;
+				const data = entry.data as { set?: unknown; delete?: unknown } | undefined;
+				if (!data || typeof data !== "object") continue;
+				if (Array.isArray(data.delete)) {
+					for (const key of data.delete) if (typeof key === "string") store.delete(key);
+				}
+				if (data.set && typeof data.set === "object" && !Array.isArray(data.set)) {
+					for (const [key, value] of Object.entries(data.set as Record<string, unknown>)) store.set(key, value);
+				}
+			}
+			this.codemodeSnapshot = { generation: this.generation, leafId: this.leafId, store };
+		}
+		return { evicted: true, droppedCount: this.droppedIds.size };
 	}
 
 	/**
@@ -2361,12 +3335,12 @@ export class SessionManager {
 	 * Pass undefined or empty string to clear the label.
 	 */
 	appendLabelChange(targetId: string, label: string | undefined): string {
-		if (!this.byId.has(targetId)) {
+		if (!this.byId.has(targetId) && !this.metadataById.has(targetId)) {
 			throw new Error(`Entry ${targetId} not found`);
 		}
 		const entry: LabelEntry = {
 			type: "label",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: this.leafId,
 			timestamp: new Date().toISOString(),
 			targetId,
@@ -2389,6 +3363,10 @@ export class SessionManager {
 	 * Use buildSessionContext() to get the resolved messages for the LLM.
 	 */
 	getBranch(fromId?: string): SessionEntry[] {
+		if (!this.isFullyResident()) {
+			this.#assertFullAccessAllowed();
+			return this.#fullBranch(fromId);
+		}
 		const path: SessionEntry[] = [];
 		const startId = fromId ?? this.leafId;
 		let current = startId ? this.byId.get(startId) : undefined;
@@ -2405,14 +3383,40 @@ export class SessionManager {
 	 * Uses tree traversal from current leaf.
 	 */
 	buildContextEntries(): SessionEntry[] {
+		if (!this.isFullyResident()) {
+			const resident = this.residentSettings
+				? this.#buildResidentProjectionWith(new Map(this.byId), this.residentSettings)
+				: undefined;
+			if (resident) return resident.entries.map((entry) => entry.sourceEntry);
+			const stage = this.#readFullSnapshot();
+			return buildContextEntries(
+				stage.entries.filter((e): e is SessionEntry => e.type !== "session"),
+				this.leafId,
+				stage.byId,
+			);
+		}
 		return buildContextEntries(this.getEntries(), this.leafId, this.byId);
 	}
 
 	/**
 	 * Build the session context (what gets sent to the LLM).
-	 * Uses tree traversal from current leaf.
+	 * Uses tree traversal from current leaf. When evicted, the resident
+	 * projection (metadata path + resident payloads + resident settings) is
+	 * used and the full snapshot is only a fallback when it cannot be proven.
 	 */
 	buildSessionProjection(): SessionProjection {
+		if (!this.isFullyResident()) {
+			const resident = this.residentSettings
+				? this.#buildResidentProjectionWith(new Map(this.byId), this.residentSettings)
+				: undefined;
+			if (resident) return resident;
+			const stage = this.#readFullSnapshot();
+			return buildSessionProjection(
+				stage.entries.filter((e): e is SessionEntry => e.type !== "session"),
+				this.leafId,
+				stage.byId,
+			);
+		}
 		return buildSessionProjection(this.getEntries(), this.leafId, this.byId);
 	}
 
@@ -2429,9 +3433,9 @@ export class SessionManager {
 		return h ? (h as SessionHeader) : null;
 	}
 
-	/** Number of session entries (excludes header), without copying them like `getEntries()`. */
+	/** Number of session entries (excludes header) across the whole file, including evicted payloads. */
 	getEntryCount(): number {
-		return this.byId.size;
+		return this.metadataById.size;
 	}
 
 	/**
@@ -2440,7 +3444,7 @@ export class SessionManager {
 	 * change the leaf pointer. Entries cannot be modified or deleted.
 	 */
 	getEntries(): SessionEntry[] {
-		return this.fileEntries.filter((e): e is SessionEntry => e.type !== "session");
+		return this.#fullEntries();
 	}
 
 	/**
@@ -2500,10 +3504,17 @@ export class SessionManager {
 	 */
 	branch(branchFromId: string): void {
 		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
+		// Branching to a dropped payload (or anywhere while evicted) is a cold
+		// full-restore operation: summaries/settings for the new branch cannot
+		// be proven from the resident subset, so restore full residency first.
+		if (!this.isFullyResident()) this.restoreFullResidency();
 		if (!this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		this.leafId = branchFromId;
+		this.codemodeSnapshot = undefined;
+		this.#bumpGeneration();
 	}
 
 	/**
@@ -2513,7 +3524,11 @@ export class SessionManager {
 	 */
 	resetLeaf(): void {
 		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
+		if (!this.isFullyResident()) this.restoreFullResidency();
 		this.leafId = null;
+		this.codemodeSnapshot = undefined;
+		this.#bumpGeneration();
 	}
 
 	/**
@@ -2529,14 +3544,21 @@ export class SessionManager {
 		usage?: Usage,
 	): string {
 		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
+		if (!this.isFullyResident()) this.restoreFullResidency();
 		if (branchFromId !== null && !this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
 		}
 		const fromId = this.leafId ?? "root";
 		this.leafId = branchFromId;
+		this.codemodeSnapshot = undefined;
+		// The leaf change is a real, surviving mutation even if the summary
+		// append below fails: generation advances here, exactly once, and the
+		// append itself does not bump again.
+		this.#bumpGeneration();
 		const entry: BranchSummaryEntry = {
 			type: "branch_summary",
-			id: generateId(this.byId),
+			id: this.#generateId(),
 			parentId: branchFromId,
 			timestamp: new Date().toISOString(),
 			fromId,
@@ -2545,7 +3567,7 @@ export class SessionManager {
 			usage,
 			fromHook,
 		};
-		this._appendEntry(entry);
+		this._appendEntry(entry, { bumpGeneration: false });
 		return entry.id;
 	}
 
@@ -2556,6 +3578,18 @@ export class SessionManager {
 	 */
 	createBranchedSession(leafId: string): string | undefined {
 		this.#refuseIfGated();
+		this.#refuseIfGuardLost();
+		// Direct sync fork of an evicted manager cannot pre-acquire exclusive
+		// ownership of the destination (declared narrow breaking change,
+		// SPEC-2026-12-15 R1): refuse typed before any manager mutation. The
+		// runtime persisted path opens a fresh full manager from disk and is
+		// unaffected. Resync full residency first to fork an evicted session.
+		if (!this.isFullyResident()) {
+			throw new SessionResidentRefusalError(
+				"forkRequiresGuard",
+				"direct fork of an evicted session requires guard pre-acquire; resync full residency first",
+			);
+		}
 		const previousSessionFile = this.sessionFile;
 		const path = this.getBranch(leafId);
 		if (path.length === 0) {
@@ -2648,6 +3682,8 @@ export class SessionManager {
 			} else {
 				this.flushed = false;
 			}
+			this.residentSettings = this.#computeSettingsFromResidentPath();
+			this.#bumpGeneration();
 
 			return newSessionFile;
 		}
@@ -2670,6 +3706,8 @@ export class SessionManager {
 		this.fileEntries = [header, ...pathWithoutLabels, ...labelEntries];
 		this.sessionId = newSessionId;
 		this._buildIndex();
+		this.residentSettings = this.#computeSettingsFromResidentPath();
+		this.#bumpGeneration();
 		return undefined;
 	}
 
