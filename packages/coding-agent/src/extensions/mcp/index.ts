@@ -1620,9 +1620,34 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					// conservative trade; a fully dynamic script with neither an `mcp__` literal nor a
 					// recognizable tools access remains a documented limitation.
 					const mentionsMcpWithoutAccess = accesses.length === 0 && (code.includes("mcp__") || matched.length > 0);
+					// Signals that some access path cannot be proven static, even if another access
+					// matched statically: a computed global root, a computed bracket on an object
+					// other than the literal `tools` identifier, a name assembled by concatenation
+					// around an `mcp__` literal, or eval/Function. Any of these forces the
+					// conservative fallback (connect every candidate before the snapshot). A script
+					// with neither an `mcp__` literal nor any recognizable access shape remains the
+					// documented fully-dynamic limitation — these signals make no claim about it.
+					const hasGlobalThisAccess = /\bglobalThis\s*(?:\.|\[)/.test(code);
+					const hasComputedNonToolsBracket =
+						code.includes("mcp__") &&
+						[...code.matchAll(/([A-Za-z_$][\w$]*)\s*\[\s*([^\]]*)\]/g)].some(
+							([, object, expr]) => object !== "tools" && !isStaticLiteralBracket(expr),
+						);
+					const hasMcpConcatenation =
+						/"[^"]*mcp__[^"]*"\s*\+/.test(code) ||
+						/'[^']*mcp__[^']*'\s*\+/.test(code) ||
+						/\+\s*"[^"]*mcp__/.test(code) ||
+						/\+\s*'[^']*mcp__/.test(code);
+					const hasEvalOrFunction = /\b(?:eval|Function)\s*\(/.test(code);
+					const hasUnprovenSignal =
+						hasGlobalThisAccess || hasComputedNonToolsBracket || hasMcpConcatenation || hasEvalOrFunction;
 					const toolsWordCount = (code.match(/\btools\b/g) ?? []).length;
 					const dynamicUnresolved =
-						hasDynamicBracket || hasEscapedAccess || mentionsMcpWithoutAccess || toolsWordCount > accesses.length;
+						hasDynamicBracket ||
+						hasEscapedAccess ||
+						mentionsMcpWithoutAccess ||
+						hasUnprovenSignal ||
+						toolsWordCount > accesses.length;
 					const onlyResourceAccess =
 						accesses.length > 0 &&
 						accesses.every(([, prop, bracket]) =>

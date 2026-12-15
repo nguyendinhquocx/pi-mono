@@ -1747,6 +1747,34 @@ describe("AgentSession MCP lazy connect", () => {
 		]);
 	});
 
+	it("keeps codemode resource routing correct when tools are reached via globalThis", async () => {
+		const { harness, spawned } = await setupEntries(
+			[
+				{ name: "a", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+				{ name: "b", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+			],
+			{ resources: true },
+		);
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `const listed = await globalThis["to" + "ols"].list_mcp_resources({ server: "a" }); return listed.resources.map((r) => r.uri);`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("list a via globalThis");
+		// The globalThis signal preconnects every candidate (accepted conservative cost), but the
+		// resource execute still routes by the real `server` argument and returns only a's listing.
+		expect(counts(spawned)).toEqual({ a: 1, b: 1 });
+		expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+			"docs://intro",
+		]);
+	});
+
 	it("reports a friendly error when a lazily connected server has no resources", async () => {
 		const { harness, spawned } = await setupEntries([
 			{
@@ -2262,8 +2290,10 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			'const unused = "mcp__foo__search"; return (await \\x74ools["mcp__bar__search"]({ query: "rootx" })).structuredContent.hits;',
 			'const unused = "mcp__foo__search"; return (await to\\u{6f}ls["mcp__" + "bar__search"]({ query: "cp" })).structuredContent.hits;',
 			'const unused = "mcp__foo__search"; return (await globalThis["to" + "ols"]["mcp__" + "bar__search"]({ query: "glob" })).structuredContent.hits;',
+			'await tools.mcp__foo__search({ query: "a" }); return (await globalThis["to" + "ols"]["mcp__" + "bar__search"]({ query: "mixglob" })).structuredContent.hits;',
+			'await tools.mcp__foo__search({ query: "a" }); const g = globalThis; return (await g["to" + "ols"]["mcp__" + "bar__search"]({ query: "aliasg" })).structuredContent.hits;',
 		];
-		const queries = ["esc", "dot", "tpl", "cat", "root", "rootx", "cp", "glob"];
+		const queries = ["esc", "dot", "tpl", "cat", "root", "rootx", "cp", "glob", "mixglob", "aliasg"];
 		for (const [index, code] of codes.entries()) {
 			const { harness, spawned } = await setupEntries([
 				{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
