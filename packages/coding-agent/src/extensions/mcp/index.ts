@@ -128,6 +128,13 @@ interface McpServer {
 	connecting?: boolean;
 	/** In-flight reconnect attempt shared by concurrent callers, so a retry happens once. */
 	retry?: Promise<string | undefined>;
+	/**
+	 * Monotonic generation bumped whenever a new connection attempt begins on this server object
+	 * (start or reconnect). Sign-in cancellation compares it so discarding an owned attempt can
+	 * never close a later retry's connection; `attempt` alone cannot serve, since reconnects on
+	 * the same connection must keep that connection's registration callbacks current.
+	 */
+	generation?: number;
 	/** Whether the startup warning for a lazy server with direct tools was shown. */
 	lazyDirectWarned?: boolean;
 }
@@ -697,6 +704,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const signedIn = [...tokensAtSignIn].filter(([connection, tokens]) => storedTokens(connection) !== tokens);
 			if (signedIn.length === 0) return;
 			for (const [connection] of signedIn) tokensAtSignIn.delete(connection);
+			// Bump generations before reconnecting so a cancelling sign-in that owned the failed
+			// attempt cannot discard these new connections.
+			for (const [connection] of signedIn) {
+				const server = findServer(connection.name);
+				if (server) server.generation = (server.generation ?? 0) + 1;
+			}
 			await Promise.allSettled(signedIn.map(([connection]) => connection.reconnect()));
 			// Tools registering now are past the first-request cutoff, so core leaves them inactive;
 			// a direct tool of a server that just signed in again is declared by naming it here.
@@ -753,6 +766,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const { signal } = session;
 			const attempt = Symbol();
 			server.attempt = attempt;
+			server.generation = (server.generation ?? 0) + 1;
 			server.discovered = true;
 			server.connecting = true;
 			const isCurrent = () =>
@@ -913,6 +927,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			let connection = server.connection;
 			const ownedAttempt = !connection && !server.ready && !server.connecting;
 			let loginAttempt: symbol | undefined;
+			let loginGeneration: number | undefined;
 			if (
 				!connection ||
 				connection.state === "connecting" ||
@@ -925,6 +940,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				// installs a different attempt that this cancellation must not touch.
 				const ensuring = ensureConnected(server, cancel);
 				loginAttempt = server.attempt;
+				loginGeneration = server.generation ?? 0;
 				await ensuring;
 				connection = server.connection;
 			}
@@ -933,6 +949,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					ownedAttempt &&
 					loginAttempt !== undefined &&
 					server.attempt === loginAttempt &&
+					(server.generation ?? 0) === loginGeneration &&
 					server.connection === connection
 				) {
 					// This sign-in started the attempt and it is still the current one, so cancelling
@@ -1012,6 +1029,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				return server.connection?.error ?? `MCP server "${server.entry.name}" did not connect.`;
 			}
 			if (server.retry) return server.retry;
+			// Bump the generation for the new attempt: an earlier owner's cancellation guard
+			// compares it, so it must not discard this retry's connection. (`attempt` stays put:
+			// this connection's registration callbacks captured it at creation.)
+			server.generation = (server.generation ?? 0) + 1;
 			const previous = server.ready;
 			server.connecting = true;
 			const ready = (async () => {
@@ -1574,7 +1595,10 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					const rawCode = (event.input as Record<string, unknown>).code;
 					const code = typeof rawCode === "string" ? rawCode : "";
 					const accesses = [...code.matchAll(/\btools\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*([^\]]*)\])/g)];
-					const isStaticLiteralBracket = (expr: string) => /^["'][^"']*["']\s*$/.test(expr.trim());
+					// Only a plain quoted literal with no escapes is statically resolvable; an escaped
+					// (`"mcp__b\\u0061r__search"`) or concatenated/template bracket resolves at runtime
+					// to a name the source words never spell out, so it stays unresolved.
+					const isStaticLiteralBracket = (expr: string) => /^["'][^"'\\]*["']\s*$/.test(expr.trim());
 					const isResourceBracket = (expr: string) =>
 						/^["'](?:list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)["']\s*$/.test(expr.trim());
 					const hasDynamicBracket = accesses.some(

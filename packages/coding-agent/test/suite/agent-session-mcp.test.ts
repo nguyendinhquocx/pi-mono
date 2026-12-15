@@ -1,4 +1,6 @@
-import { readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { SystemMessage, ToolResultMessage } from "@earendil-works/pi-ai/compat";
 import { createMcpToolName, type JsonRpcRequest, LATEST_PROTOCOL_VERSION } from "@earendil-works/pi-mcp";
@@ -6,6 +8,7 @@ import { createInMemoryTransportPair } from "@earendil-works/pi-mcp/testing";
 import { Type } from "typebox";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import type { ExtensionAPI, ExtensionFactory } from "../../src/core/extensions/types.ts";
+import { DefaultResourceLoader } from "../../src/core/resource-loader.ts";
 import type { SessionManager } from "../../src/core/session-manager.ts";
 import { createCodemodeExtension } from "../../src/extensions/codemode/index.ts";
 import type { McpConnect, McpExposure, McpServerEntry } from "../../src/extensions/mcp/config.ts";
@@ -56,9 +59,19 @@ function createFakeServer(
 		resources?: boolean;
 		instructions?: string;
 		initializeDelayMs?: number;
+		/** Held until it resolves; the initialize answer (and thus registration) cannot land before it. */
+		initializeGate?: Promise<void>;
+		onInitializeRequest?: () => void;
 	} = {},
 ) {
-	const { listTools = () => SERVER_TOOLS, resources = false, instructions, initializeDelayMs = 0 } = options;
+	const {
+		listTools = () => SERVER_TOOLS,
+		resources = false,
+		instructions,
+		initializeDelayMs = 0,
+		initializeGate,
+		onInitializeRequest,
+	} = options;
 	const pair = createInMemoryTransportPair();
 	const respond = (request: JsonRpcRequest): unknown => {
 		switch (request.method) {
@@ -110,8 +123,13 @@ function createFakeServer(
 		if (!("id" in message) || !("method" in message)) return;
 		const request = message as JsonRpcRequest;
 		const send = () => void pair.server.send({ jsonrpc: "2.0", id: request.id, result: respond(request) });
-		if (request.method !== "initialize" || initializeDelayMs === 0) queueMicrotask(send);
-		else if (Number.isFinite(initializeDelayMs)) setTimeout(send, initializeDelayMs);
+		if (request.method === "initialize") {
+			onInitializeRequest?.();
+			if (initializeGate) void initializeGate.then(() => send());
+			else if (initializeDelayMs === 0) queueMicrotask(send);
+			else if (Number.isFinite(initializeDelayMs)) setTimeout(send, initializeDelayMs);
+			// Infinity: never answers.
+		} else queueMicrotask(send);
 	});
 	return pair;
 }
@@ -1184,7 +1202,11 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		sessionManager?: SessionManager,
 		extensionFactories: ExtensionFactory[] = [],
 		initializeDelayMs = 0,
-		options?: { startupWaitMs?: number },
+		options?: {
+			startupWaitMs?: number;
+			initializeGate?: () => Promise<void> | undefined;
+			onInitializeRequest?: () => void;
+		},
 	) {
 		const connected: string[] = [];
 		const servers: McpServerEntry[] = [
@@ -1197,7 +1219,11 @@ describe("AgentSession MCP tools after resume and reload", () => {
 				loadConfig: () => ({ servers, errors: [] }),
 				createTransport: (entry) => {
 					connected.push(entry.name);
-					const pair = createFakeServer([], { initializeDelayMs });
+					const pair = createFakeServer([], {
+						initializeDelayMs,
+						initializeGate: options?.initializeGate?.(),
+						onInitializeRequest: options?.onInitializeRequest,
+					});
 					void pair.server.start();
 					return pair.client;
 				},
@@ -1329,13 +1355,29 @@ describe("AgentSession MCP tools after resume and reload", () => {
 		const first = await setup();
 		await loadDocsSearch(first.harness);
 
-		// The restored owner connects eagerly, but the first prompt only waits startupWaitMs;
-		// registration landing after that wait (and after the provider request) still activates
+		// The restored owner's initialize is gated by the test: the first prompt's provider request
+		// provably completes before registration can land, then releasing the gate activates
 		// exactly the restored name via core's restore anchor.
-		const second = await setup(first.harness.sessionManager, [], 200, { startupWaitMs: 20 });
+		let releaseInitialize!: () => void;
+		const gate = new Promise<void>((resolve) => {
+			releaseInitialize = resolve;
+		});
+		let initializeSeen = false;
+		const second = await setup(first.harness.sessionManager, [], 0, {
+			startupWaitMs: 20,
+			initializeGate: () => gate,
+			onInitializeRequest: () => {
+				initializeSeen = true;
+			},
+		});
 		second.harness.setResponses([fauxAssistantMessage("done")]);
 		await second.harness.session.prompt("go");
+		expect(initializeSeen).toBe(true);
+		expect(second.harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(false);
+		expect(second.harness.session.getActiveToolNames()).not.toContain("mcp__docs__search");
+		releaseInitialize();
 		await vi.waitFor(() => expect(second.harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
+		expect(second.connected).toEqual(["docs"]);
 	});
 
 	it("activates restored tools after a branch switch while registration is still pending", async () => {
@@ -1353,12 +1395,77 @@ describe("AgentSession MCP tools after resume and reload", () => {
 	});
 
 	it("activates restored tools after /reload when registration lands past the wait", async () => {
-		const { harness, connected } = await setup(undefined, [], 200, { startupWaitMs: 20 });
+		let gate: Promise<void> | undefined;
+		let releaseInitialize!: () => void;
+		let initializeSeen = false;
+		const { harness, connected } = await setup(undefined, [], 0, {
+			startupWaitMs: 20,
+			initializeGate: () => gate,
+			onInitializeRequest: () => {
+				initializeSeen = true;
+			},
+		});
 		await loadDocsSearch(harness);
 
+		gate = new Promise<void>((resolve) => {
+			releaseInitialize = resolve;
+		});
+		initializeSeen = false;
 		await harness.session.reload();
+		// The reloaded session's initialize arrived and is gated: registration provably has not
+		// landed yet, regardless of how long reload() took.
+		await vi.waitFor(() => expect(initializeSeen).toBe(true));
+		expect(harness.session.getActiveToolNames()).not.toContain("mcp__docs__search");
+		releaseInitialize();
 		await vi.waitFor(() => expect(connected).toEqual(["docs", "docs"]));
 		await vi.waitFor(() => expect(harness.session.getActiveToolNames()).toContain("mcp__docs__search"));
+	});
+
+	it("reactivates a restored tool explicitly named again after deactivation", async () => {
+		const first = await setup(undefined, [dropLoader]);
+		await loadDocsSearch(first.harness);
+
+		let capturedApi: ExtensionAPI | undefined;
+		const replaceLoadout: ExtensionFactory = (pi) => {
+			capturedApi = pi;
+			pi.on("session_start", () => pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "tool_search")));
+		};
+		const second = await setup(first.harness.sessionManager, [replaceLoadout, dropLoader], 200);
+		// Registration without activation: the explicit reconnect connects the owner, but the
+		// deactivated name stays inactive through first discovery.
+		await second.harness.session.prompt("/mcp reconnect docs");
+		await vi.waitFor(() =>
+			expect(second.harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(true),
+		);
+		expect(second.harness.session.getActiveToolNames()).not.toContain("mcp__docs__search");
+		if (!capturedApi) throw new Error("No extension API");
+		capturedApi.setActiveTools([...capturedApi.getActiveTools(), "mcp__docs__search"]);
+		expect(second.harness.session.getActiveToolNames()).toContain("mcp__docs__search");
+	});
+
+	it("restores a deactivated tool again after switching back to its branch", async () => {
+		const first = await setup(undefined, [dropLoader]);
+		await loadDocsSearch(first.harness);
+
+		const replaceLoadout: ExtensionFactory = (pi) => {
+			pi.on("session_start", () => pi.setActiveTools(pi.getActiveTools().filter((name) => name !== "tool_search")));
+		};
+		const second = await setup(first.harness.sessionManager, [replaceLoadout, dropLoader], 200);
+		await second.harness.session.prompt("/mcp reconnect docs");
+		await vi.waitFor(() =>
+			expect(second.harness.session.getAllTools().some((tool) => tool.name === "mcp__docs__search")).toBe(true),
+		);
+		expect(second.harness.session.getActiveToolNames()).not.toContain("mcp__docs__search");
+
+		const branch = second.harness.sessionManager.getBranch();
+		const firstUser = branch.find((entry) => entry.type === "message" && entry.message.role === "user");
+		const last = branch.at(-1);
+		if (!firstUser || !last) throw new Error("Missing entries");
+		await second.harness.session.navigateTree(firstUser.id);
+		await second.harness.session.navigateTree(last.id);
+		// The branch selection is authoritative again: the deactivation from this session's
+		// loadout replacement does not carry across the restore.
+		expect(second.harness.session.getActiveToolNames()).toContain("mcp__docs__search");
 	});
 
 	it("declares tools tool_search loaded again after /reload", async () => {
@@ -1428,6 +1535,11 @@ describe("AgentSession MCP lazy connect", () => {
 
 	const counts = (spawned: string[]): Record<string, number> =>
 		Object.fromEntries([...new Set(spawned)].map((name) => [name, spawned.filter((s) => s === name).length]));
+
+	/** Flush event-loop turns (microtasks + immediates) without wall-clock sleeps. */
+	const flushTurns = async (turns = 5): Promise<void> => {
+		for (let i = 0; i < turns; i++) await new Promise((resolve) => setImmediate(resolve));
+	};
 
 	it("spawns nothing when MCP is never used, then only the named server, then every candidate on discovery", async () => {
 		const { harness, spawned } = await setupEntries([
@@ -1800,6 +1912,10 @@ describe("AgentSession MCP lazy connect", () => {
 		const spawned: string[] = [];
 		let releaseClose: (() => void) | undefined;
 		let closeGate: Promise<void> | undefined;
+		let markEnteredClose: (() => void) | undefined;
+		const enteredClose = new Promise<void>((resolve) => {
+			markEnteredClose = resolve;
+		});
 		const harness = await createHarness({
 			initialActiveToolNames: [],
 			extensionFactories: [
@@ -1815,7 +1931,10 @@ describe("AgentSession MCP lazy connect", () => {
 						void pair.server.start();
 						const originalClose = pair.client.close.bind(pair.client);
 						pair.client.close = async () => {
-							if (closeGate) await closeGate;
+							if (closeGate) {
+								markEnteredClose?.();
+								await closeGate;
+							}
 							return originalClose();
 						};
 						return pair.client;
@@ -1835,7 +1954,7 @@ describe("AgentSession MCP lazy connect", () => {
 			releaseClose = resolve;
 		});
 		api.registerMcpServer("late", { url: "http://v2.invalid", connect: "eager" });
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await enteredClose;
 		// The change handler is parked in the gated close; the replacement transport must not exist yet.
 		expect(spawned).toEqual(["late"]);
 		releaseClose?.();
@@ -1937,6 +2056,8 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		const spawned: string[] = [];
 		let releaseClose: (() => void) | undefined;
 		let closeGate: Promise<void> | undefined;
+		let markEnteredClose: (() => void) | undefined;
+		let enteredClose: Promise<void> = Promise.resolve();
 		let activeNow = 0;
 		let maxActiveNow = 0;
 		const harness = await createHarness({
@@ -1957,7 +2078,10 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 						const originalClose = pair.client.close.bind(pair.client);
 						pair.client.close = async () => {
 							try {
-								if (closeGate) await closeGate;
+								if (closeGate) {
+									markEnteredClose?.();
+									await closeGate;
+								}
 								await originalClose();
 							} finally {
 								activeNow--;
@@ -1976,10 +2100,14 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			api,
 			spawned,
 			armGate: () => {
+				enteredClose = new Promise<void>((resolve) => {
+					markEnteredClose = resolve;
+				});
 				closeGate = new Promise<void>((resolve) => {
 					releaseClose = resolve;
 				});
 			},
+			waitEnteredClose: () => enteredClose,
 			release: () => {
 				const release = releaseClose;
 				closeGate = undefined;
@@ -1997,9 +2125,13 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 
 		gated.armGate();
 		gated.api.unregisterMcpServer("late");
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		await gated.waitEnteredClose();
 		gated.api.registerMcpServer("late", { url: "http://v2.invalid", connect: "eager" });
-		await new Promise((resolve) => setTimeout(resolve, 50));
+		// The register handler publishes the new generation (resource tools reappear) before it
+		// connects; reaching that point proves the handler ran while cleanup is still gated.
+		await vi.waitFor(() =>
+			expect(gated.harness.session.getAllTools().some((tool) => tool.name === "list_mcp_resources")).toBe(true),
+		);
 		// The new generation is published but its transport must wait for the gated cleanup owned
 		// by the per-name registry, even though the unregister event already finished.
 		expect(gated.spawned).toEqual(["late"]);
@@ -2015,6 +2147,7 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 
 		gated.armGate();
 		gated.api.registerMcpServer("late", { url: "http://v2.invalid", connect: "eager" });
+		await gated.waitEnteredClose();
 		const callLate = () => [
 			fauxAssistantMessage(
 				[
@@ -2028,14 +2161,14 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 		];
 		gated.harness.setResponses(callLate());
 		const first = gated.harness.session.prompt("use late");
-		await new Promise((resolve) => setTimeout(resolve, 80));
+		await flushTurns();
 		expect(gated.spawned).toEqual(["late"]);
 		gated.harness.session.abort();
 		await first.catch(() => undefined);
 
 		gated.harness.setResponses(callLate());
 		const second = gated.harness.session.prompt("use late again");
-		await new Promise((resolve) => setTimeout(resolve, 80));
+		await flushTurns();
 		// The aborted waiter did not surrender cleanup ownership: still one live transport.
 		expect(gated.spawned).toEqual(["late"]);
 		expect(gated.maxActive()).toBe(1);
@@ -2047,5 +2180,192 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			"z guide",
 			"z faq",
 		]);
+	});
+
+	it("treats escaped, template, and concatenated bracket names as unresolved dynamic reach", async () => {
+		const codes = [
+			'await tools.mcp__foo__search({ query: "a" }); return (await tools["mcp__b\\u0061r__search"]({ query: "esc" })).structuredContent.hits;',
+			'return (await tools[`mcp__bar__search`]({ query: "tpl" })).structuredContent.hits;',
+			'return (await tools["mcp__" + "bar__search"]({ query: "cat" })).structuredContent.hits;',
+		];
+		const queries = ["esc", "tpl", "cat"];
+		for (const [index, code] of codes.entries()) {
+			const { harness, spawned } = await setupEntries([
+				{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+				{ name: "bar", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+			]);
+			harness.setResponses([
+				fauxAssistantMessage([fauxToolCall("codemode", { code })], { stopReason: "toolUse" }),
+				fauxAssistantMessage("done"),
+			]);
+			await harness.session.prompt(`case ${index}`);
+			// The runtime name is bar's, but the source never spells it statically: every candidate
+			// connects before the snapshot, and the call resolves to bar.
+			expect(counts(spawned)).toEqual({ bar: 1, foo: 1 });
+			expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+				`${queries[index]} guide`,
+				`${queries[index]} faq`,
+			]);
+		}
+	});
+
+	it("dispatches no provider request across gated branch switches until the owner registers", async () => {
+		let api: ExtensionAPI | undefined;
+		const spawned: string[] = [];
+		let releaseClose: (() => void) | undefined;
+		let closeGate: Promise<void> | undefined;
+		let markEnteredClose: (() => void) | undefined;
+		const registerDocs: ExtensionFactory = (pi) => {
+			api = pi;
+			pi.registerMcpServer("docs", { url: "http://docs.invalid", exposure: "deferred", connect: "eager" });
+		};
+		const makeHarness = async (sessionManager?: SessionManager) => {
+			const harness = await createHarness({
+				sessionManager,
+				extensionFactories: [
+					registerDocs,
+					createToolSearchExtension(),
+					createMcpExtension({
+						loadConfig: () => ({ servers: [], errors: [] }),
+						createTransport: (entry) => {
+							spawned.push(entry.name);
+							const pair = createFakeServer([]);
+							void pair.server.start();
+							const originalClose = pair.client.close.bind(pair.client);
+							pair.client.close = async () => {
+								if (closeGate) {
+									markEnteredClose?.();
+									await closeGate;
+								}
+								return originalClose();
+							};
+							return pair.client;
+						},
+					}),
+				],
+			});
+			harnesses.push(harness);
+			await harness.session.bindExtensions({ uiContext: createTestUiContext() });
+			return harness;
+		};
+
+		const first = await makeHarness();
+		first.setResponses([
+			fauxAssistantMessage([fauxToolCall("tool_search", { query: "search the docs", limit: 1 })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("loaded"),
+		]);
+		await first.session.prompt("load");
+		first.setResponses([fauxAssistantMessage("again")]);
+		await first.session.prompt("record");
+
+		const second = await makeHarness(first.sessionManager);
+		await vi.waitFor(() => expect(second.session.getActiveToolNames()).toContain("mcp__docs__search"));
+		if (!api) throw new Error("No extension API");
+
+		const enteredClose = new Promise<void>((resolve) => {
+			markEnteredClose = resolve;
+		});
+		closeGate = new Promise<void>((resolve) => {
+			releaseClose = resolve;
+		});
+		api.registerMcpServer("docs", { url: "http://docs2.invalid", exposure: "deferred", connect: "eager" });
+		await enteredClose;
+
+		const branch = second.sessionManager.getBranch();
+		const firstUser = branch.find((entry) => entry.type === "message" && entry.message.role === "user");
+		const last = branch.at(-1);
+		if (!firstUser || !last) throw new Error("Missing entries");
+		// Two round trips while the replaced generation's close is still gated.
+		await second.session.navigateTree(firstUser.id);
+		await second.session.navigateTree(last.id);
+		await second.session.navigateTree(firstUser.id);
+		await second.session.navigateTree(last.id);
+
+		second.setResponses([fauxAssistantMessage("done")]);
+		let settled = false;
+		const prompting = second.session.prompt("after trees").then(() => {
+			settled = true;
+		});
+		await flushTurns(8);
+		// The prompt barrier includes the tree connects, which are parked on the gated close:
+		// no provider request can dispatch yet.
+		expect(settled).toBe(false);
+		expect(spawned).toEqual(["docs", "docs"]);
+		releaseClose?.();
+		await prompting;
+		expect(spawned).toEqual(["docs", "docs", "docs"]);
+		const declared = second.session.messages
+			.filter((message): message is SystemMessage => message.role === "system")
+			.flatMap((message) => (message.toolsAdded ?? []).map((tool) => tool.name));
+		expect(declared).toContain("mcp__docs__search");
+	});
+
+	it("never loads the builtin mcp extension when it is disabled (--no-mcp)", async () => {
+		const first = await setupEntries([
+			{ name: "docs", config: { url: "http://unused.invalid", exposure: "deferred" }, source: "test" },
+		]);
+		first.harness.setResponses([
+			fauxAssistantMessage([fauxToolCall("tool_search", { query: "search the docs", limit: 1 })], {
+				stopReason: "toolUse",
+			}),
+			fauxAssistantMessage("loaded"),
+		]);
+		await first.harness.session.prompt("load");
+		first.harness.setResponses([fauxAssistantMessage("again")]);
+		await first.harness.session.prompt("record");
+
+		const agentDir = mkdtempSync(join(tmpdir(), "pi-mcp-disabled-"));
+		const cwd = mkdtempSync(join(tmpdir(), "pi-mcp-disabled-cwd-"));
+		try {
+			const spawned: string[] = [];
+			const loader = new DefaultResourceLoader({
+				cwd,
+				agentDir,
+				disabledBuiltinExtensions: ["mcp"],
+				extensionFactories: [
+					{
+						name: "mcp",
+						builtin: true,
+						factory: createMcpExtension({
+							loadConfig: () => ({
+								servers: [
+									{
+										name: "docs",
+										config: { url: "http://unused.invalid", exposure: "deferred" },
+										source: "test",
+									},
+								],
+								errors: [],
+							}),
+							createTransport: (entry) => {
+								spawned.push(entry.name);
+								const pair = createFakeServer([]);
+								void pair.server.start();
+								return pair.client;
+							},
+						}),
+					},
+					{ name: "codemode", builtin: true, factory: createCodemodeExtension() },
+					{ name: "tool_search", builtin: true, factory: createToolSearchExtension() },
+				],
+			});
+			await loader.reload({ resolveProjectTrust: async () => true });
+			expect(loader.getExtensions().extensions.map((extension) => extension.path)).not.toContain("builtin:mcp");
+
+			const harness = await createHarness({ resourceLoader: loader, sessionManager: first.harness.sessionManager });
+			harnesses.push(harness);
+			await harness.session.bindExtensions({ uiContext: createTestUiContext() });
+			harness.setResponses([fauxAssistantMessage("plain")]);
+			await harness.session.prompt("hello");
+			// The transcript restores an MCP tool name, but with the extension disabled nothing
+			// registers or connects.
+			expect(spawned).toEqual([]);
+			expect(harness.session.getAllTools().map((tool) => tool.name)).not.toContain("mcp__docs__search");
+		} finally {
+			rmSync(agentDir, { recursive: true, force: true });
+			rmSync(cwd, { recursive: true, force: true });
+		}
 	});
 });
