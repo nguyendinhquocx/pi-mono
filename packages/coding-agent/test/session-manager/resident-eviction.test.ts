@@ -46,6 +46,34 @@ import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, use
  * test itself. Cases prefixed FAULT-INJECTION set up states that normal runtime
  * flow cannot reach (guarded ownership without AgentSession, gate-counted
  * refusals, external file edits) and assert the fail-closed contract for them.
+ *
+ * Fallback matrix (B4 — absence of a test means the item is a recorded gap,
+ * never a claim):
+ * - Trigger + one-shot module-private certificate: IMPLEMENTED (cert tests).
+ * - _rewriteFile fingerprint gate (sync direct path): IMPLEMENTED
+ *   (truncate/torn tests). Exclusive publish for AgentSession startup
+ *   repairs (A1): IMPLEMENTED (two-timing tests + reload/in-place suites).
+ * - Degraded unguarded classification (A2): IMPLEMENTED (unguarded tests).
+ * - Navigate staleSnapshot pin (A3): IMPLEMENTED (stale conflict test).
+ *   Detached snapshot with typed lookup error: NOT implemented — full
+ *   restore before navigate instead.
+ * - Fork conversed branch guarded protocol (A4): IMPLEMENTED (guarded fork
+ *   tests + runtime fork suite). Direct sync fork residual: NOT fenced
+ *   (refuses only when evicted).
+ * - Fork pending-initialization transaction (no-conversation branch):
+ *   NOT IMPLEMENTED (gap). Empty-branch test locks only undefined/no-file.
+ * - Journal-before-rewrite primitive in helper: NOT IMPLEMENTED (OS-level
+ *   spike receipt only; no replay path).
+ * - Token propagation: FALLBACK branch chosen (suite locks baseline
+ *   surface). Internal pending transaction/backoff/pendingFailed/lazy
+ *   trigger: NOT IMPLEMENTED (gap, see fallback suite header).
+ * - Startup metadata hoist buffer: NOT IMPLEMENTED (repairs refuse
+ *   unguarded per A2; no hoist).
+ * - RPC dist-spawn e2e: NOT run (needs dist + API key; rpc.test.ts skips).
+ *   Session-layer RPC contract test below mirrors rpc-mode handlers.
+ * - Retained/Latency ABBA measurement: NOT MEASURED (INCONCLUSIVE).
+ * - Pre-existing baseline failures (verified at 617512824e/49dc3f6c2e):
+ *   cache-warmer (2), session-context-edit toBe (1), runtime settle (1).
  */
 
 const roots: string[] = [];
@@ -849,6 +877,12 @@ describe("AgentSession settled-compaction trigger (integration)", () => {
 			const expectedDropped = expectedDroppedFor(fullPath, integrationFirstKept);
 			expect(manager.getDroppedEntryIds().sort()).toEqual([...expectedDropped].sort());
 			expect(manager.getResidentEntry(expectedDropped[0]!)).toBeUndefined();
+			// B3 sweep: every active-path entry is resident iff not dropped.
+			const droppedNow = new Set(manager.getDroppedEntryIds());
+			for (const entry of fullPath) {
+				if (droppedNow.has(entry.id)) expect(manager.getResidentEntry(entry.id)).toBeUndefined();
+				else expect(manager.getResidentEntry(entry.id)).toBeDefined();
+			}
 			// Stats parity against an independent baseline scan of full history.
 			let expUser = 0;
 			let expAssistant = 0;
@@ -1450,6 +1484,40 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		}
 	});
 
+	it("B2 RPC contract after evict: get_entries (incl. since into dropped range), get_tree, get_fork_messages match baseline", async () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager } = fixture;
+		markGuarded(manager);
+		const session = await createLiteSession(manager, fixture.root);
+		try {
+			// Baselines captured on the fully resident manager (pre-evict).
+			const baselineEntries = manager.getEntries();
+			const baselineIds = baselineEntries.map((e) => e.id);
+			const baselineTree = flattenTreeIds(manager.getTree());
+			const baselineFork = session.getUserMessagesForForking();
+			const sinceId = fixture.expectedDropped[Math.floor(fixture.expectedDropped.length / 2)]!;
+			const baselineSinceIds = baselineIds.slice(baselineIds.indexOf(sinceId) + 1);
+			expect(evict(manager).evicted).toBe(true);
+			assertReallyEvicted(fixture);
+			// rpc-mode get_entries mirror (handler is a passthrough over
+			// getEntries + since slice; see B4 matrix for the dist-e2e gap):
+			const entries = manager.getEntries();
+			expect(entries.map((e) => e.id)).toEqual(baselineIds);
+			const sinceIndex = entries.findIndex((e) => e.id === sinceId);
+			expect(sinceIndex).toBeGreaterThanOrEqual(0);
+			expect(entries.slice(sinceIndex + 1).map((e) => e.id)).toEqual(baselineSinceIds);
+			// rpc-mode get_tree mirror:
+			expect(flattenTreeIds(manager.getTree())).toEqual(baselineTree);
+			// rpc-mode get_fork_messages mirror:
+			const forkMessages = session.getUserMessagesForForking();
+			expect(forkMessages).toEqual(baselineFork);
+			expect(forkMessages.some((m) => fixture.expectedDropped.includes(m.entryId))).toBe(true);
+		} finally {
+			session.dispose();
+		}
+	});
+
 	it("_recordSelection falls back to resident settings when the only model evidence is a dropped physical assistant", async () => {
 		const root = join(tmpdir(), `pi-resident-record-${Date.now()}`);
 		mkdirSync(join(root, "sessions"), { recursive: true });
@@ -1462,7 +1530,15 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		const firstKept = path[path.length - 15]!.id;
 		manager.appendCompaction("variant", firstKept, 100, undefined, false, undefined);
 		markGuarded(manager);
+		// Precondition proof (B3): exact dropped set, >=200, and the physical
+		// assistant (sole model evidence) is a pre-boundary dropped target.
+		const expectedDropped = expectedDroppedFor(path, firstKept);
+		const physicalAssistantId = path.find((e) => e.type === "message" && e.message.role === "assistant")!.id;
+		expect(expectedDropped).toContain(physicalAssistantId);
+		expect(expectedDropped.length).toBeGreaterThanOrEqual(200);
 		expect(evict(manager).evicted).toBe(true);
+		expect(manager.getDroppedEntryIds().sort()).toEqual([...expectedDropped].sort());
+		expect(manager.getResidentEntry(physicalAssistantId)).toBeUndefined();
 		// Dropped assistant was the sole model evidence; resident branch scan
 		// finds no model_change/assistant, so the fallback must supply it.
 		expect(manager.getResidentSettings()?.model).toEqual({ provider: "anthropic", modelId: "test" });
@@ -1616,6 +1692,12 @@ describe("reload previousStage pin and re-evict through real lock callers", () =
 					.evicted,
 			).toBe(true);
 			expect(sessionManager.getDroppedEntryIds().length).toBeGreaterThanOrEqual(200);
+			// Precondition proof (B3): exact dropped set for firstKept=m230
+			// (m000..m229, no state entries in this transcript) + boundary sweep.
+			const expectedReloadDropped = allIds.filter((id) => /^m\d+$/.test(id) && id < "m230");
+			expect(sessionManager.getDroppedEntryIds().sort()).toEqual([...expectedReloadDropped].sort());
+			expect(sessionManager.getResidentEntry("m000")).toBeUndefined();
+			expect(sessionManager.getResidentEntry("m230")).toBeDefined();
 
 			const lock = await session.acquireSessionDataLock();
 			expect(lock.status).toBe("acquired");

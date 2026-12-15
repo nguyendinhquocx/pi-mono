@@ -7,21 +7,30 @@ import { SessionManager } from "../../src/core/session-manager.ts";
 import { createHarness } from "./harness.ts";
 
 /**
- * P1 step-5 spike (c) + fallback-branch contract (SPEC-2026-12-15).
+ * P1 step-5 spike (c) + chosen fallback branch (SPEC-2026-12-15).
  *
- * The "propagate token through Agent run" spike gate cannot pass in this
- * implementation because the pending-initialization transaction it would
- * carry a token for was not built (the Windows guard-transition primitive
- * itself was proven feasible at OS level, see EP receipt). Per spec, the
- * fallback acceptance branch is selected wholesale: no caller-visible
- * transaction token, no dedupe-by-token claim, no retryPendingInitialization
- * caller API. This test locks the observable fallback surface: a persist
- * refusal during a real prompt run surfaces through the baseline error
- * channels with no token-bearing field, and the refused entry is not
- * persisted (no silent duplicate on the next prompt either).
+ * What this test locks (current behavior, honestly scoped): the
+ * "propagate token through Agent run" spike gate failed on the real run
+ * path, so the fallback branch was selected: no caller-visible transaction
+ * token, no dedupe-by-token claim, no retryPendingInitialization caller
+ * API. A persist refusal during a real prompt run surfaces through the
+ * baseline error channels, the refused entry is not persisted, and the
+ * next prompt succeeds exactly once (RAM + on-disk JSONL + reopen proof).
+ *
+ * What this test does NOT lock, because it is not implemented (open gap
+ * for the owner via the EP report, not silently dropped): the spec's
+ * internal pending-initialization transaction for the fork
+ * not-yet-conversed branch — no AgentSession-internal pending state with
+ * bounded backoff retries, no terminal `pendingFailed` observable through
+ * status, no lazy trigger on the next write operation, no cancel-by-phase.
+ * The guarded fork protocol (forkBranchedSessionGuarded) returns
+ * `undefined` for that branch and the runtime keeps the sync no-file
+ * fallback. If/when the transaction is built, it needs its own tests for
+ * retry/backoff/pendingFailed/lazy recovery/cancel per phase; this file
+ * must not be read as covering them.
  */
-describe("P1 fallback branch: persist refusal during a run carries no transaction token", () => {
-	it("prompt with message_end persistence refused surfaces a baseline-shaped error without token fields", async () => {
+describe("P1 fallback branch: baseline persist-refusal surface (pending transaction not implemented)", () => {
+	it("prompt with message_end persistence refused surfaces a baseline error; refused entry never reaches disk", async () => {
 		const root = mkdtempSync(join(tmpdir(), "pi-p1-fallback-"));
 		const persistedManager = SessionManager.create(root, join(root, "sessions"));
 		const harness = await createHarness({ sessionManager: persistedManager });
