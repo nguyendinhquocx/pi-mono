@@ -3306,22 +3306,49 @@ export class SessionManager {
 		if (header.id !== this.sessionId) {
 			throw new SessionResidentRefusalError("anchorMismatch", "transcript identity changed during resync");
 		}
+		// Migrate BEFORE staging/indexing: v1 migration renames every entry
+		// id, so indexes or leaf references built from pre-migration ids
+		// would dangle. The strict parser already converted
+		// firstKeptEntryIndex to a pre-migration id, so remap compaction and
+		// preserved-leaf references through the old->new id map (position-
+		// based: migration preserves entry order).
+		const preMigrationIds = entries.map((e) => e.id);
+		// Strict-parsed `entries` exclude the header; migration decides the
+		// version from it, so pass [header, ...entries] (same element objects).
+		const migrated = migrateToCurrentVersion([header, ...entries]);
+		let preservedLeafId = this.leafId;
+		if (migrated) {
+			const newIdByOldId = new Map<string, string>();
+			entries.forEach((entry, index) => {
+				const oldId = preMigrationIds[index]!;
+				if (oldId && oldId !== entry.id) newIdByOldId.set(oldId, entry.id);
+			});
+			for (const entry of entries) {
+				if (entry.type === "compaction") {
+					const remapped = newIdByOldId.get(entry.firstKeptEntryId);
+					if (remapped) entry.firstKeptEntryId = remapped;
+				}
+			}
+			if (preservedLeafId) preservedLeafId = newIdByOldId.get(preservedLeafId) ?? preservedLeafId;
+		}
 		const stage = buildStagedReload(header, entries, raw);
-		const preservedLeafId = this.leafId;
 		this.fileEntries = [...stage.entries];
 		// Recompute deferred-repair flags from the ADOPTED revision: flags
 		// describing the superseded preload must not survive adoption (a
 		// stale trailing-newline flag would append a blank line later).
 		this.deferredStartupRepair.trailingNewline = raw.length > 0 && !raw.endsWith("\n");
 		this.deferredStartupRepair.initializeEmptyFile = false;
-		this.deferredStartupRepair.migrationRewrite = migrateToCurrentVersion(this.fileEntries);
+		this.deferredStartupRepair.migrationRewrite = migrated;
 		if (!this.deferredStartupRepair.migrationRewrite) {
 			this.truncateRepairPublishRefused = false;
 		}
 		this.byId = stage.byId;
 		this.labelsById = stage.labelsById;
 		this.labelTimestampsById = stage.labelTimestampsById;
-		this.leafId = preservedLeafId;
+		// Preserved leaf only survives adoption when it exists in the adopted
+		// index; a v1 re-migration renames ids into a fresh namespace, where
+		// the stage leaf (end of the adopted chain) is the consistent choice.
+		this.leafId = preservedLeafId && stage.byId.has(preservedLeafId) ? preservedLeafId : stage.leafId;
 		this.metadataById = new Map();
 		this.usageAggregates = {
 			userMessages: 0,
@@ -4107,16 +4134,29 @@ export class SessionManager {
 			// While still holding exclusive ownership, reduce the destination
 			// to empty reservation bytes so post-release rollback can verify
 			// identity+fingerprint before deleting (plain unlink is fenced
-			// out under the lock on Windows).
+			// out under the lock on Windows). Only touch bytes that are still
+			// ours (empty reservation or published candidate): a competitor
+			// who wrote between wx reservation and acquire owns the current
+			// bytes and they must survive this refusal untouched.
 			if (guard) {
 				const rollbackPath = join(dir, `.${basename(destPath)}.fork-rollback-${randomUUID()}.tmp`);
+				const rollbackFpPath = join(dir, `.${basename(destPath)}.fork-rollback-fp-${randomUUID()}.tmp`);
 				try {
-					writeFileSync(rollbackPath, "");
-					await guard.rewrite(rollbackPath);
+					const observed = await fingerprintThroughGuard(guard, rollbackFpPath, {
+						timeoutMs: guardSnapshotTimeoutMs(0),
+					});
+					const ours =
+						observed.ok &&
+						(observed.fingerprint === emptyFingerprint || observed.fingerprint === candidateFingerprint);
+					if (ours) {
+						writeFileSync(rollbackPath, "");
+						await guard.rewrite(rollbackPath);
+					}
 				} catch {
 					// Best effort: fingerprint+identity check below still gates deletion.
 				} finally {
 					rmSync(rollbackPath, { force: true });
+					rmSync(rollbackFpPath, { force: true });
 				}
 			}
 		} finally {
@@ -4126,7 +4166,12 @@ export class SessionManager {
 			// Roll back only our own reservation: same file identity (ino +
 			// birthtime from the wx creation) and exactly the empty or
 			// candidate bytes this call left behind. A successor file (new
-			// identity or written content) is never deleted.
+			// identity or written content) is never deleted. Residual: the
+			// final unlink is pathname-based, so a writer racing between the
+			// fingerprint read and rmSync could lose in-place writes; the
+			// identity+fingerprint gates bound this to a file that is still
+			// observably our reservation at check time (Node/Win32 expose no
+			// unlink-if-identity primitive).
 			try {
 				if (existsSync(destPath)) {
 					const currentStat = statSync(destPath);

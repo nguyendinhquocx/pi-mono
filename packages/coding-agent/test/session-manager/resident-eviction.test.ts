@@ -1146,6 +1146,59 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 	});
 
+	it("A1 resync on a v1 transcript migrates before indexing: ids, compaction firstKept, and leaf stay consistent", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a12v1-"));
+		roots.push(dir);
+		const file = join(dir, "v1.jsonl");
+		const lines = [
+			JSON.stringify({ type: "session", id: "v1session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "one", timestamp: 1 },
+			}),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:02.000Z",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "two" }],
+					timestamp: 2,
+					api: "anthropic-messages",
+					provider: "anthropic",
+					model: "test-model",
+					stopReason: "stop",
+				},
+			}),
+			JSON.stringify({
+				type: "compaction",
+				timestamp: "2026-01-01T00:00:03.000Z",
+				summary: "s",
+				firstKeptEntryIndex: 1,
+				tokensBefore: 10,
+			}),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:04.000Z",
+				message: { role: "user", content: "three", timestamp: 3 },
+			}),
+		];
+		writeFileSync(file, `${lines.join("\n")}\n`);
+		const manager = SessionManager.open(file, dir);
+		manager.resyncAfterGuardReacquired();
+		const entries = manager.getEntries();
+		expect(entries.length).toBe(4);
+		for (const entry of entries) expect(manager.getEntry(entry.id)).toBeDefined();
+		const compaction = entries.find((e) => e.type === "compaction")!;
+		expect(compaction.type).toBe("compaction");
+		if (compaction.type === "compaction") {
+			expect(manager.getEntry(compaction.firstKeptEntryId)).toBeDefined();
+		}
+		expect(manager.getLeafId()).toBe(entries[entries.length - 1]!.id);
+		expect(manager.getBranch().map((e) => e.id)).toEqual(entries.map((e) => e.id));
+		expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
+	});
+
 	it("A2 unguarded: newline-repair fold and repairs refuse typed rewriteRequiresOwnership; pure appends still allowed", () => {
 		// File without trailing newline -> pending newline repair at open.
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a2-"));
