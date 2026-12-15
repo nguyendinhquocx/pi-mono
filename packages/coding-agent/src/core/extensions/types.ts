@@ -1925,6 +1925,13 @@ export interface ExtensionAPI {
 	/** Get all configured tools with parameter schema, prompt guidelines, exposure, and source metadata. */
 	getAllTools(): ToolInfo[];
 
+	/**
+	 * Restored tool names on the current branch still in the selection, with each name's durable
+	 * namespace owner when recorded. Extensions that register tools late (for example MCP servers'
+	 * tools) reconnect exactly those owners instead of reversing ownership from tool names.
+	 */
+	getRestoredToolOwners(): RestoredToolOwners;
+
 	/** Get a copy of the effective settings (global and project settings merged, with overrides). */
 	getSettings(): Settings;
 
@@ -2275,6 +2282,20 @@ export type GetSessionNameHandler = () => string | undefined;
 
 export type GetActiveToolsHandler = () => string[];
 
+/**
+ * Restored tool names on the current branch (resume, reload, or branch switch) that are still in
+ * the selection, with each name's durable namespace owner when one was recorded. Names without an
+ * owner need resolving from the registry after the owning servers connect.
+ */
+export interface RestoredToolOwners {
+	/** Restored selection names, in restored order. */
+	names: string[];
+	/** Tool name to owning namespace name, for names whose owner was recorded. */
+	owners: Record<string, string>;
+}
+
+export type GetRestoredToolOwnersHandler = () => RestoredToolOwners;
+
 /** Tool info with name, description, parameter schema, prompt guidelines, and source metadata. */
 export type ToolInfo = Pick<
 	ToolDefinition,
@@ -2292,7 +2313,11 @@ export type GetSettingsHandler = () => Settings;
 
 export type GetCommandsHandler = () => SlashCommandInfo[];
 
-export type SetActiveToolsHandler = (toolNames: string[]) => void;
+/**
+ * Set active tools by name. `callerExtensionPath` is supplied by the extension API machinery so
+ * the session can tell an extension removing its own tools from a whole-loadout replacement.
+ */
+export type SetActiveToolsHandler = (toolNames: string[], callerExtensionPath?: string) => void;
 
 export type RefreshToolsHandler = () => void;
 
@@ -2357,6 +2382,7 @@ export interface ExtensionActions {
 	setLabel: SetLabelHandler;
 	getActiveTools: GetActiveToolsHandler;
 	getAllTools: GetAllToolsHandler;
+	getRestoredToolOwners: GetRestoredToolOwnersHandler;
 	getSettings: GetSettingsHandler;
 	setActiveTools: SetActiveToolsHandler;
 	refreshTools: RefreshToolsHandler;

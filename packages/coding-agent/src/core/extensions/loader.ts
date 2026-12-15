@@ -182,6 +182,7 @@ export function createExtensionRuntime(): ExtensionRuntime {
 		setLabel: notInitialized,
 		getActiveTools: notInitialized,
 		getAllTools: notInitialized,
+		getRestoredToolOwners: notInitialized,
 		getSettings: notInitialized,
 		setActiveTools: notInitialized,
 		// registerTool() is valid during extension load; refresh is only needed post-bind.
@@ -437,6 +438,11 @@ function createExtensionAPI(
 			return runtime.getAllTools();
 		},
 
+		getRestoredToolOwners() {
+			assertActive();
+			return runtime.getRestoredToolOwners();
+		},
+
 		getSettings() {
 			assertActive();
 			return runtime.getSettings();
@@ -444,7 +450,7 @@ function createExtensionAPI(
 
 		setActiveTools(toolNames: string[]): void {
 			assertActive();
-			runtime.setActiveTools(toolNames);
+			runtime.setActiveTools(toolNames, extension.path);
 		},
 
 		getCommands() {

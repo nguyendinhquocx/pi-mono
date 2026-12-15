@@ -2,10 +2,13 @@
  * Built-in MCP integration.
  *
  * Connects the servers from `mcp.json` and the servers extensions register with
- * `pi.registerMcpServer()` when a session starts, and servers registered later right away. A server
- * in `mcp.json` takes precedence over a registered server of the same name. Connections run in the
- * background: the first prompt waits only for servers with `direct` tools, and codemode scripts,
- * `tool_search`, and the resource tools wait for the servers they need when they run. Tools are
+ * `pi.registerMcpServer()` according to each server's connect policy (policy.ts): `auto` connects
+ * eagerly when the server has `direct` tools and lazily otherwise, `eager`/`lazy` override that,
+ * and the owner of a restored tool connects eagerly so its declaration survives resume. A server
+ * in `mcp.json` takes precedence over a registered server of the same name. Eager connections run
+ * in the background: the first prompt waits only for eager servers (and restored owners), while
+ * codemode scripts, `tool_search`, and the resource tools connect the servers they need when they
+ * run (`ensureConnected`, single-flight). Tools are
  * registered as `mcp__<server>__<tool>`. By default (`"exposure": "codemode"`) the tools are only
  * callable from codemode scripts, which keeps MCP tools out of the model's tool declarations and
  * the codemode description: scripts find the tools with `searchTools()` and the server instructions
@@ -38,6 +41,7 @@ import type {
 	ExtensionFactory,
 	ToolDefinition,
 } from "../../core/extensions/types.ts";
+import { isMcpToolName } from "../../core/mcp-servers.ts";
 import type { ModelRegistry } from "../../core/model-registry.ts";
 import { sliceHead } from "../../core/tools/truncate.ts";
 import { openBrowser } from "../../utils/open-browser.ts";
@@ -53,6 +57,7 @@ import {
 	updateMcpServerConfig,
 } from "./config.ts";
 import type { McpOAuthCredentialStore, McpSignInPrompt } from "./oauth.ts";
+import { effectiveConnect, hasDirectExposure, usesOAuthConfig } from "./policy.ts";
 import {
 	createMcpResourceToolDefinitions,
 	LIST_MCP_RESOURCE_TEMPLATES_TOOL,
@@ -113,6 +118,18 @@ interface McpServer {
 	ready?: Promise<void>;
 	/** Cleanup of a detached connection; a replacement waits for it before opening a transport. */
 	closing?: Promise<void>;
+	/**
+	 * Whether a connect attempt has been started this session. Lazy servers stay false until first
+	 * use; global discovery only connects servers that are not discovered yet (or are connecting),
+	 * so an idle server with cached metadata is not revived by a search.
+	 */
+	discovered?: boolean;
+	/** Whether the latest connect attempt is still in flight. */
+	connecting?: boolean;
+	/** In-flight reconnect attempt shared by concurrent callers, so a retry happens once. */
+	retry?: Promise<string | undefined>;
+	/** Whether the startup warning for a lazy server with direct tools was shown. */
+	lazyDirectWarned?: boolean;
 }
 
 const EXPOSURE_DESCRIPTIONS: Record<Exclude<McpExposure, "hidden">, string> = {
@@ -140,11 +157,6 @@ function exposureOf(entry: McpServerEntry): McpExposure {
 /** Exposures the server's tools can have, known from its config before it connects. */
 function configuredExposures(entry: McpServerEntry): Set<McpExposure> {
 	return new Set([exposureOf(entry), ...Object.values(entry.config.toolExposure ?? {})]);
-}
-
-/** Whether some of the server's tools are declared to the model, so the first prompt waits for them. */
-function hasDirectTools(entry: McpServerEntry): boolean {
-	return configuredExposures(entry).has("direct");
 }
 
 /** Whether some of the server's tools are reached through codemode or tool_search. */
@@ -220,19 +232,28 @@ export function renderServersSection(servers: readonly McpServerListing[]): stri
 
 /**
  * Whether a call that reaches `reach` (see `ToolDefinition.reachesTools`) needs the server: it
- * reaches every tool, or one of its words contains the server's namespace.
+ * reaches every tool, or one of its words names the server's namespace at a word boundary. A
+ * plain substring match would conflate prefix-sharing servers (`foo` and `foo_bar` both match
+ * `mcp__foo_bar__search`); the boundary keeps `mcp__foo` out while still matching the namespace
+ * inside a longer identifier.
  */
 function reachesServer(reach: "all" | readonly string[], server: string): boolean {
 	if (reach === "all") return true;
 	const namespace = mcpNamespace(server);
-	return reach.some((word) => word.includes(namespace));
+	return reach.some(
+		(word) =>
+			word === namespace ||
+			word.startsWith(`${namespace}__`) ||
+			word.includes(`__${namespace}__`) ||
+			word.endsWith(`__${namespace}`),
+	);
 }
 
 /** Short state for lists and the startup report. `withError` appends the first line of a failure. */
 function describeState(server: McpServer, withError = true): string {
 	if (!isEnabled(server)) return "disabled";
 	const connection = server.connection;
-	if (!connection) return "starting";
+	if (!connection) return server.connecting ? "starting" : "not started";
 	switch (connection.state) {
 		case "needs-auth":
 			return "needs sign-in";
@@ -252,6 +273,8 @@ function describeState(server: McpServer, withError = true): string {
 /** Servers that need the user first. */
 function attentionRank(server: McpServer): number {
 	if (!isEnabled(server)) return 5;
+	// A lazy server that simply has not been needed yet is healthy, like a connected one.
+	if (!server.connection && !server.discovered) return 4;
 	switch (server.connection?.state) {
 		case "needs-auth":
 			return 0;
@@ -373,8 +396,49 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const toolOwners = new Map<string, string>();
 		/** Tool names currently offered by each server. */
 		const serverTools = new Map<string, Set<string>>();
+		/**
+		 * Direct tool names a server withdrew while they were active. When the server offers them
+		 * again they register past the first-request cutoff, where core leaves new tools inactive;
+		 * naming them again here restores exactly the declaration that was withdrawn.
+		 */
+		const withdrawnDirectTools = new Map<string, Set<string>>();
 		/** Last definition registered under each tool name, to re-register withdrawn tools as hidden. */
 		const definitions = new Map<string, ToolDefinition<TSchema, McpToolDetails>>();
+
+		/**
+		 * Restored tool names and their durable namespace owners, read from core at session start,
+		 * reload, and branch switch. Owners of restored names connect eagerly (and are waited for)
+		 * so a deferred tool loaded before resume/reload keeps its declaration; ownership is never
+		 * reversed from sanitized tool names.
+		 */
+		let restoredNames = new Set<string>();
+		let restoredOwners = new Map<string, string>();
+		const refreshRestoredOwners = () => {
+			restoredNames = new Set();
+			restoredOwners = new Map();
+			try {
+				const restored = pi.getRestoredToolOwners();
+				restoredNames = new Set(restored.names);
+				for (const [name, owner] of Object.entries(restored.owners)) restoredOwners.set(name, owner);
+			} catch {
+				// No restored loadout to honor (or no accessor); discovery resolves owners later.
+			}
+		};
+		/** Enabled servers owning a restored tool; with no recorded owner, every enabled candidate. */
+		const restoredOwnerServers = (): McpServer[] => {
+			const namespaces = new Set(restoredOwners.values());
+			const owners = servers.filter(
+				(server) => isEnabled(server) && namespaces.has(mcpNamespace(server.entry.name)),
+			);
+			const unresolved = [...restoredNames].some(
+				(name) => isMcpToolName(name) && !RESOURCE_TOOL_NAMES.has(name) && !restoredOwners.has(name),
+			);
+			return unresolved ? servers.filter(isEnabled) : owners;
+		};
+		const isRestoredOwner = (server: McpServer): boolean => restoredOwnerServers().includes(server);
+		/** Whether policy connects this server at session start (or on enable/exposure change). */
+		const shouldConnectEagerly = (server: McpServer): boolean =>
+			isEnabled(server) && (effectiveConnect(server.entry.config) === "eager" || isRestoredOwner(server));
 
 		// A resumed session renders calls to MCP tools before their server connected, if it ever does.
 		pi.registerToolRenderer((toolName, next) => {
@@ -383,6 +447,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		});
 
 		const registerTools = (connection: McpServerConnection) => {
+			const activeBefore = new Set(pi.getActiveTools());
+			const firstDiscovery = !serverTools.has(connection.entry.name);
 			const server = connection.entry.name;
 			const entry = findServer(server)?.entry ?? connection.entry;
 			const description = entry.config.description?.trim();
@@ -448,6 +514,27 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const definition = definitions.get(name);
 				if (!current.has(name) && definition) pi.registerTool({ ...definition, exposure: "hidden" });
 			}
+			const withdrawn = withdrawnDirectTools.get(server) ?? new Set<string>();
+			const active = new Set(pi.getActiveTools());
+			let restoredActive = false;
+			for (const name of current) {
+				// First discovery of this server may land past core's first-request cutoff (a lazy
+				// direct server connected by discovery): its direct tools are declared by naming
+				// them, still subject to core's allowlist/exposure filters in the loadout.
+				if (
+					definitions.get(name)?.exposure === "direct" &&
+					(firstDiscovery || withdrawn.delete(name)) &&
+					!active.has(name)
+				) {
+					active.add(name);
+					restoredActive = true;
+				}
+			}
+			for (const name of previous) {
+				if (!current.has(name) && activeBefore.has(name)) withdrawn.add(name);
+			}
+			withdrawnDirectTools.set(server, withdrawn);
+			if (restoredActive) pi.setActiveTools([...active]);
 			syncResourceTools();
 		};
 
@@ -469,20 +556,48 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const resourceServers = (): McpServerConnection[] =>
 			serversWithResources().flatMap((server) => (server.connection ? [server.connection] : []));
 
+		/** Connect one named server for a resource call; it must then actually offer resources. */
+		const ensureResourceServer = async (name: string, signal?: AbortSignal) => {
+			const server = findServer(name);
+			if (!server || !isEnabled(server) || exposureOf(server.entry) === "hidden") return undefined;
+			await ensureConnected(server, signal);
+			const connection = server.connection;
+			return connection?.hasResources ? connection : undefined;
+		};
+		/** Connect every enabled non-hidden candidate for an unscoped resource listing. */
+		const ensureAllResourceServers = async (signal?: AbortSignal) => {
+			const candidates = servers.filter((server) => isEnabled(server) && exposureOf(server.entry) !== "hidden");
+			await Promise.all(candidates.map((server) => ensureConnected(server, signal)));
+		};
+
 		/** Exposure the resource tools were last registered with; undefined until a server has resources. */
 		let resourceToolsExposure: McpExposure | undefined;
 		/**
 		 * Register the resource tools with the widest exposure of the servers they reach: `direct` when
-		 * one of them is direct, and so on. They are hidden when no server has resources.
+		 * one of them is direct, and so on. Exposure is the widest among servers already known to have
+		 * resources and candidates not yet successfully connected (pending, failed, or undiscovered),
+		 * so a first resource call can route and connect at execute time; the tools hide only once
+		 * every candidate connected without resources.
 		 */
 		const syncResourceTools = () => {
-			const exposures = new Set(serversWithResources().map((server) => exposureOf(server.entry)));
-			const exposure = (["direct", "codemode", "deferred"] as const).find((candidate) => exposures.has(candidate));
+			const candidates = servers.filter((server) => {
+				if (!isEnabled(server) || exposureOf(server.entry) === "hidden") return false;
+				const connection = server.connection;
+				return !connection || connection.state !== "connected" || connection.hasResources;
+			});
+			const exposure = (["direct", "codemode", "deferred"] as const).find((candidate) =>
+				candidates.some((server) => exposureOf(server.entry) === candidate),
+			);
 			const next = exposure ?? "hidden";
 			if (next === resourceToolsExposure || (resourceToolsExposure === undefined && next === "hidden")) return;
 			const wasDirect = resourceToolsExposure === "direct";
 			resourceToolsExposure = next;
-			const resourceDefinitions = createMcpResourceToolDefinitions({ exposure: next, servers: resourceServers });
+			const resourceDefinitions = createMcpResourceToolDefinitions({
+				exposure: next,
+				servers: resourceServers,
+				ensureServer: ensureResourceServer,
+				ensureServers: ensureAllResourceServers,
+			});
 			for (const definition of resourceDefinitions) pi.registerTool(definition);
 			if (wasDirect) {
 				const names = new Set(resourceDefinitions.map((definition) => definition.name));
@@ -556,6 +671,22 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			if (signedIn.length === 0) return;
 			for (const [connection] of signedIn) tokensAtSignIn.delete(connection);
 			await Promise.allSettled(signedIn.map(([connection]) => connection.reconnect()));
+			// Tools registering now are past the first-request cutoff, so core leaves them inactive;
+			// a direct tool of a server that just signed in again is declared by naming it here.
+			const active = new Set(pi.getActiveTools());
+			let changed = false;
+			for (const [connection] of signedIn) {
+				for (const toolName of serverTools.get(connection.name) ?? []) {
+					if (
+						pi.getAllTools().find((tool) => tool.name === toolName)?.exposure === "direct" &&
+						!active.has(toolName)
+					) {
+						active.add(toolName);
+						changed = true;
+					}
+				}
+			}
+			if (changed) pi.setActiveTools([...active]);
 			ensureDiscoveryActive(ctx);
 		};
 
@@ -595,6 +726,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const { signal } = session;
 			const attempt = Symbol();
 			server.attempt = attempt;
+			server.discovered = true;
+			server.connecting = true;
 			const isCurrent = () =>
 				!signal.aborted && server.attempt === attempt && isEnabled(server) && servers.includes(server);
 			const ready = (async () => {
@@ -604,37 +737,97 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				if (!connection || !isCurrent()) return;
 				await connection.getClient().catch(() => undefined);
 			})();
-			server.ready = ready.catch(() => undefined);
+			const settled = ready.catch(() => undefined);
+			server.ready = settled;
+			void settled.then(() => {
+				if (server.ready === settled) server.connecting = false;
+			});
 			return ready;
 		};
 
-		/** Wait for the latest connection attempts, including ones queued while waiting, or an abort. */
-		const waitForServers = async (waiting: readonly McpServer[], signal: AbortSignal | undefined) => {
-			for (;;) {
-				const ready = waiting.flatMap((server) =>
-					isEnabled(server) && servers.includes(server) && server.ready ? [{ server, ready: server.ready }] : [],
-				);
-				if (ready.length === 0 || signal?.aborted) return;
-				let onAbort: (() => void) | undefined;
-				await Promise.race([
-					Promise.all(ready.map((attempt) => attempt.ready)),
-					new Promise<void>((resolve) => {
-						onAbort = () => resolve();
-						signal?.addEventListener("abort", onAbort, { once: true });
-					}),
-				]);
-				if (onAbort) signal?.removeEventListener("abort", onAbort);
-				if (
-					signal?.aborted ||
-					ready.every(
-						(attempt) =>
-							!isEnabled(attempt.server) ||
-							!servers.includes(attempt.server) ||
-							attempt.ready === attempt.server.ready,
-					)
-				)
-					return;
+		/** Await a promise unless the caller's signal aborts first; failures settle as undefined. */
+		const settleWithin = async (promise: Promise<unknown>, signal?: AbortSignal): Promise<void> => {
+			if (!signal) {
+				await promise.catch(() => undefined);
+				return;
 			}
+			if (signal.aborted) return;
+			let onAbort: (() => void) | undefined;
+			await Promise.race([
+				promise.catch(() => undefined),
+				new Promise<void>((resolve) => {
+					onAbort = () => resolve();
+					signal.addEventListener("abort", onAbort, { once: true });
+				}),
+			]);
+			if (onAbort) signal.removeEventListener("abort", onAbort);
+		};
+
+		/**
+		 * Connect the server on demand, single-flight: concurrent callers join the in-flight attempt
+		 * (`server.ready`) instead of opening a second transport, and a closing connection is awaited
+		 * before any new transport opens. A settled failed/disconnected connection gets one reconnect
+		 * attempt. Returns whether the server ended up connected; failures stay visible in its state.
+		 */
+		const ensureConnected = async (server: McpServer, signal?: AbortSignal): Promise<boolean> => {
+			// Read state through a helper: the connection object is replaced across awaits, so
+			// narrowing `server.connection?.state` at one check would go stale at the next.
+			const stateNow = () => server.connection?.state;
+			for (let iteration = 0; iteration < 3; iteration++) {
+				if (!isEnabled(server) || !servers.includes(server) || session.signal.aborted || signal?.aborted)
+					return false;
+				if (server.closing) {
+					const closing = server.closing;
+					await settleWithin(closing, signal);
+					if (server.closing === closing) server.closing = undefined;
+					continue;
+				}
+				if (stateNow() === "connected") {
+					server.discovered = true;
+					return true;
+				}
+				if (server.ready) {
+					const readyAtWait = server.ready;
+					await settleWithin(readyAtWait, signal);
+					if (signal?.aborted || session.signal.aborted) return false;
+					// Another caller started the next attempt while this one settled; join that
+					// attempt instead of starting a second retry behind it.
+					if (server.ready !== readyAtWait) continue;
+					if (stateNow() === "connected") {
+						server.discovered = true;
+						return true;
+					}
+					if (stateNow() === "needs-auth") return false;
+					if (!isEnabled(server) || !servers.includes(server)) return false;
+					// Settled without connecting: fall through to one reconnect/start below.
+				} else if (!server.connection) {
+					try {
+						await settleWithin(
+							startConnection(server).catch(() => undefined),
+							signal,
+						);
+					} catch {
+						return false;
+					}
+					return stateNow() === "connected";
+				}
+				server.discovered = true;
+				if (server.connection) {
+					const failure = await reconnect(server);
+					if (signal?.aborted || session.signal.aborted) return false;
+					return failure === undefined && stateNow() === "connected";
+				}
+				try {
+					await settleWithin(
+						startConnection(server).catch(() => undefined),
+						signal,
+					);
+				} catch {
+					return false;
+				}
+				return stateNow() === "connected";
+			}
+			return stateNow() === "connected";
 		};
 
 		/**
@@ -679,9 +872,46 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			prompt: McpSignInPrompt,
 			cancel?: AbortSignal,
 		): Promise<string | undefined> => {
-			const connection = server.connection;
-			const url = connection?.oauthUrl;
-			if (!connection || !url) return `MCP server "${server.entry.name}" does not use OAuth.`;
+			if (!usesOAuthConfig(server.entry.config)) return `MCP server "${server.entry.name}" does not use OAuth.`;
+			const url = "url" in server.entry.config ? server.entry.config.url : undefined;
+			if (!url) return `MCP server "${server.entry.name}" does not use OAuth.`;
+			let connection = server.connection;
+			const ownedAttempt = !connection && !server.ready && !server.connecting;
+			if (
+				!connection ||
+				connection.state === "connecting" ||
+				connection.state === "disconnected" ||
+				connection.state === "failed"
+			) {
+				// Sign-in is an explicit action, so it may connect first: an unauthenticated server
+				// answers here with the needs-auth challenge the flow below consumes.
+				await ensureConnected(server, cancel);
+				connection = server.connection;
+			}
+			if (cancel?.aborted || session.signal.aborted) {
+				if (ownedAttempt) {
+					// This sign-in started the attempt, so cancelling it discards the half-open
+					// connection instead of leaving it running behind the cancelled flow. An
+					// attempt another caller started is shared and keeps running for them.
+					server.attempt = undefined;
+					const owned = server.connection;
+					server.connection = undefined;
+					server.ready = undefined;
+					server.retry = undefined;
+					server.connecting = false;
+					server.discovered = false;
+					if (owned) await owned.close().catch(() => undefined);
+				}
+				return "Sign-in cancelled.";
+			}
+			const state = connection?.state;
+			if (!connection || !connection.oauthUrl || (state !== "connected" && state !== "needs-auth")) {
+				// Only a live connection or an auth challenge may continue the flow; a transport or
+				// config failure stops here, with no half-written credential stored.
+				return connection?.error
+					? `Sign-in failed: ${connection.error}`
+					: `MCP server "${server.entry.name}" could not connect for sign-in.`;
+			}
 			const runtime = await loadMcpRuntime();
 			const signal = cancel ? AbortSignal.any([session.signal, cancel]) : session.signal;
 			try {
@@ -710,28 +940,47 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		};
 
 		const signOut = async (server: McpServer): Promise<boolean> => {
-			const connection = server.connection;
-			const url = connection?.oauthUrl;
-			if (!connection || !url) return false;
+			if (!usesOAuthConfig(server.entry.config)) return false;
+			const url = "url" in server.entry.config ? server.entry.config.url : undefined;
+			if (!url) return false;
 			const removed = getCredentials(await loadMcpRuntime()).remove(server.entry.name, url);
-			await connection.signOut();
+			// A server that never connected has nothing to disconnect: deleting the stored
+			// credential is the whole sign-out, and must not connect it.
+			const connection = server.connection;
+			if (connection) await connection.signOut();
 			return removed;
 		};
 
 		const reconnect = async (server: McpServer): Promise<string | undefined> => {
+			if (!isEnabled(server)) return `MCP server "${server.entry.name}" is disabled.`;
 			const connection = server.connection;
-			if (!connection) return `MCP server "${server.entry.name}" is disabled.`;
+			if (!connection) {
+				// Never connected (lazy not-started/idle): reconnecting is connecting.
+				const connected = await ensureConnected(server);
+				if (connected) return undefined;
+				return server.connection?.error ?? `MCP server "${server.entry.name}" did not connect.`;
+			}
+			if (server.retry) return server.retry;
 			const previous = server.ready;
+			server.connecting = true;
 			const ready = (async () => {
 				await previous;
 				await connection.reconnect();
 			})();
-			server.ready = ready.catch(() => undefined);
+			const settled = ready.catch(() => undefined);
+			server.ready = settled;
+			void settled.then(() => {
+				if (server.ready === settled) server.connecting = false;
+			});
+			const task = ready.then(
+				() => undefined,
+				(error: unknown) => errorMessage(error),
+			);
+			server.retry = task;
 			try {
-				await ready;
-				return undefined;
-			} catch (error) {
-				return errorMessage(error);
+				return await task;
+			} finally {
+				if (server.retry === task) server.retry = undefined;
 			}
 		};
 
@@ -747,6 +996,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				const connection = server.connection;
 				server.attempt = undefined;
 				server.connection = undefined;
+				server.discovered = false;
+				server.connecting = false;
 				if (connection) {
 					// A reconnect may already have detached its old client while awaiting transport
 					// shutdown. Closing the connection alone does not wait for that reconnect.
@@ -762,14 +1013,20 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				}
 				return undefined;
 			}
-			await startConnection(server, server.closing);
+			// Enabling connects right away only when policy is eager (or the server owns a restored
+			// tool); a lazy server waits for first use, discovery, or the Connect action.
+			if (shouldConnectEagerly(server)) await ensureConnected(server);
+			else syncResourceTools();
 			return undefined;
 		};
 
-		const setExposure = (server: McpServer, exposure: McpExposure): string | undefined => {
+		const setExposure = async (server: McpServer, exposure: McpExposure): Promise<string | undefined> => {
 			const failed = saveConfig(server, { exposure });
 			if (failed) return failed;
 			if (server.connection?.state === "connected") registerTools(server.connection);
+			// Switching to direct (under `auto`) makes the server eager: connect and register now.
+			// An explicit lazy `connect` still wins and waits for demand.
+			if (shouldConnectEagerly(server)) await ensureConnected(server);
 			syncResourceTools();
 			// Tools no longer exposed directly leave the declared set; direct tools are activated on registration.
 			const indirect = new Set(
@@ -839,15 +1096,19 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				}
 			} else {
 				const state = connection?.state;
-				if (state === "needs-auth")
+				const oauth = usesOAuthConfig(entry.config);
+				if (oauth && (state === "needs-auth" || state === "disconnected" || state === "failed" || !connection))
 					items.push({ value: "signin", label: "Sign in", description: "opens the browser" });
+				if (!connection) items.push({ value: "connect", label: "Connect", description: "connects this server" });
 				if (state === "connected" && connection) {
 					items.push({ value: "tools", label: "Tools", description: `${connection.tools.length} offered` });
+				} else if (!connection) {
+					items.push({ value: "tools", label: "Tools", description: "connects, then lists tools" });
 				}
 				if (state === "failed" || state === "disconnected" || state === "connected" || state === "needs-auth") {
 					items.push({ value: "reconnect", label: "Reconnect" });
 				}
-				if (state === "connected" && connection?.oauthUrl) {
+				if (oauth && (connection?.oauthUrl !== undefined || !connection)) {
 					items.push({ value: "signout", label: "Sign out", description: "deletes the stored credentials" });
 				}
 				items.push({ value: "exposure", label: "Exposure", description: exposureOf(entry) });
@@ -967,6 +1228,13 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				case "signin":
 					message = await signInWithUi(ui, server);
 					break;
+				case "connect":
+					// Explicit connect for a not-started (or idle) server; failures show in its state.
+					runInBackground(ctx, server, async () => {
+						await ensureConnected(server, ctx.signal);
+						return undefined;
+					});
+					break;
 				case "reconnect":
 					// Connection state and error already report failures, including required sign-ins.
 					runInBackground(ctx, server, async () => {
@@ -978,6 +1246,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					await signOut(server);
 					break;
 				case "tools":
+					await ensureConnected(server, ctx.signal);
 					await showTools(ui, server);
 					break;
 				case "exposure":
@@ -1030,7 +1299,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					? "disabled"
 					: connection?.state === "disconnected"
 						? "disconnected, reconnects on next call"
-						: (connection?.state ?? "starting");
+						: (connection?.state ?? (server.connecting ? "starting" : "not started"));
 				const error =
 					connection?.error && connection.state !== "connected"
 						? `\n    ${connection.error.split("\n").join("\n    ")}`
@@ -1069,11 +1338,17 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			return candidates.find((server) => server.entry.name === choice);
 		};
 
-		const usesOAuth = (server: McpServer) => server.connection?.oauthUrl !== undefined;
+		const usesOAuth = (server: McpServer) => usesOAuthConfig(server.entry.config);
 		const oauthPick = {
-			eligible: usesOAuth,
+			eligible: (server: McpServer) => isEnabled(server) && usesOAuth(server),
 			preferred: (server: McpServer) => server.connection?.state === "needs-auth",
 			none: "No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
+		};
+		// Logout only deletes stored credentials, so a disabled server may still be picked for it.
+		const logoutPick = {
+			eligible: usesOAuth,
+			preferred: oauthPick.preferred,
+			none: "No MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
 		};
 
 		const loginCommand = async (server: McpServer, ctx: ExtensionCommandContext) => {
@@ -1128,18 +1403,42 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			overridden = registered.overridden;
 			servers = [...loaded.servers.map((entry) => ({ entry })), ...registered.servers];
 			emitChange();
+			refreshRestoredOwners();
 			// Codemode or tool_search is activated from the config: the first prompt does not wait for
 			// servers whose tools are not declared to the model, and scripts or searches wait for them.
 			ensureDiscoveryActive(ctx);
+			syncResourceTools();
+			for (const server of servers) {
+				if (
+					isEnabled(server) &&
+					effectiveConnect(server.entry.config) === "lazy" &&
+					hasDirectExposure(server.entry.config) &&
+					!server.lazyDirectWarned
+				) {
+					server.lazyDirectWarned = true;
+					ctx.ui.notify(
+						`MCP server "${server.entry.name}" has direct tools but connect: "lazy": its tools register only after discovery or Connect, not before the first prompt.`,
+						"warning",
+					);
+				}
+			}
 			const enabled = servers.filter(isEnabled);
 			if (enabled.length === 0) {
 				reportProblems(ctx);
 				return;
 			}
-			// The MCP client loads only now, so sessions without servers never pay for it. Waiting one
-			// event loop turn lets the first render happen before loading and connecting.
+			// Only eager servers (policy, plus owners of restored tools) connect at startup. Lazy
+			// servers spawn no process and load no runtime until first use; config errors above are
+			// still reported even when nothing connects eagerly.
+			const eagerServers = enabled.filter(shouldConnectEagerly);
+			if (eagerServers.length === 0) {
+				reportProblems(ctx);
+				return;
+			}
+			// The MCP client loads only now, so sessions without eager servers never pay for it.
+			// Waiting one event loop turn lets the first render happen before loading and connecting.
 			const runtime = new Promise((resolve) => setImmediate(resolve)).then(() => loadMcpRuntime());
-			pending = Promise.all(enabled.map((server) => startConnection(server, runtime)))
+			pending = Promise.all(eagerServers.map((server) => startConnection(server, runtime)))
 				.then(() => {
 					if (!signal.aborted) reportProblems(ctx);
 				})
@@ -1157,8 +1456,15 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const waitForDirectServers = async (ctx: ExtensionContext) => {
 			if (waitedForStartup) return;
 			waitedForStartup = true;
+			// The existing direct wait, plus restored owners: eager indirection alone does not hold
+			// the first prompt (its tools are not declared), but a restored tool must be.
 			const ready = servers.flatMap((server) =>
-				isEnabled(server) && hasDirectTools(server.entry) && server.ready ? [server.ready] : [],
+				isEnabled(server) &&
+				server.ready &&
+				((effectiveConnect(server.entry.config) === "eager" && hasDirectExposure(server.entry.config)) ||
+					isRestoredOwner(server))
+					? [server.ready]
+					: [],
 			);
 			if (ready.length === 0) return;
 			let timer: NodeJS.Timeout | undefined;
@@ -1184,29 +1490,58 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			else delete sections[MCP_SERVERS_SECTION];
 		});
 
-		// A tool that reaches other tools (`reachesTools`) waits for the servers it may reach, so their
-		// tools are registered before it runs: a codemode script for the servers it names, or for every
-		// server when it searches or enumerates tools, and tool_search for every server. The resource
-		// tools reach every server, so they wait for all of them. Direct MCP calls wait only for their
-		// own server, including a reconnect still closing its old transport.
+		// A tool that reaches other tools (`reachesTools`) connects the servers it may reach before it
+		// runs, so their tools are registered before the call snapshots them: a codemode script for
+		// the servers it names (every candidate when no namespace can be derived, e.g. a name built
+		// from variables), global discovery for every not-yet-discovered server, and tool_search for
+		// every server. Resource tools carry no namespace in their outer input, so they connect at
+		// execute time with the real arguments instead. Direct MCP calls connect only their own
+		// server, including a reconnect still closing its old transport.
 		pi.on("tool_call", async (event, ctx) => {
 			const tool = pi.getAllTools().find((candidate) => candidate.name === event.toolName);
 			if (!tool) return;
-			// Readiness can be pending while the display state is still connected: reconnect first
-			// closes the old transport, then opens a new one. Settled promises return immediately.
-			const readyServers = servers.filter((server) => isEnabled(server) && server.ready);
-			if (readyServers.length === 0) return;
+			const enabled = servers.filter(isEnabled);
+			if (enabled.length === 0) return;
 			let waiting: McpServer[] = [];
 			const reach = tool.reachesTools?.(event.input);
 			if (reach !== undefined) {
-				waiting = readyServers.filter((server) => reachesServer(reach, server.entry.name));
+				if (reach === "all") {
+					waiting = enabled.filter((server) => !server.discovered || server.connecting);
+				} else {
+					const matched = enabled.filter((server) => reachesServer(reach, server.entry.name));
+					if (matched.length > 0) {
+						waiting = matched;
+					} else {
+						// No namespace is derivable from the source. Only a script that actually reaches
+						// for tools by a computed name (`tools[name]`, an `mcp__` fragment) may need a
+						// server it did not name; connect every candidate for those, and leave plain
+						// scripts that never touch tools alone. A script whose tool accesses are all
+						// resource tools is not dynamic MCP reach: the resource execute routes by its
+						// real `server` argument instead of preconnecting everyone here.
+						const rawCode = (event.input as Record<string, unknown>).code;
+						const code = typeof rawCode === "string" ? rawCode : "";
+						const accesses = [...code.matchAll(/\btools\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*([^\]]*)\])/g)];
+						const isResourceBracket = (expr: string) =>
+							/^["'](?:list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)["']\s*$/.test(
+								expr.trim(),
+							);
+						const onlyResourceAccess =
+							accesses.length > 0 &&
+							accesses.every(([, prop, bracket]) =>
+								prop ? RESOURCE_TOOL_NAMES.has(prop) : bracket ? isResourceBracket(bracket) : false,
+							);
+						const reachesToolsDynamically =
+							!onlyResourceAccess && (accesses.length > 0 || code.includes("mcp__"));
+						waiting = reachesToolsDynamically ? enabled : [];
+					}
+				}
 			} else if (RESOURCE_TOOL_NAMES.has(tool.name)) {
-				waiting = readyServers;
+				waiting = [];
 			} else {
 				const owner = toolOwners.get(event.toolName)?.split("\0", 1)[0];
-				waiting = readyServers.filter((server) => server.entry.name === owner);
+				waiting = enabled.filter((server) => server.entry.name === owner);
 			}
-			await waitForServers(waiting, ctx.signal);
+			await Promise.all(waiting.map((server) => ensureConnected(server, ctx.signal)));
 		});
 
 		// Pick up sign-ins done outside the session, such as `pi mcp login` run by the agent.
@@ -1230,14 +1565,27 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			servers = servers.filter((server) => !removed.includes(server));
 			for (const server of removed) hideTools(server.entry.name);
 			const added = registered.servers.filter((server) => !findServer(server.entry.name));
+			// A replacement must not open its transport while the old one is still closing: attach
+			// the old cleanup to the new server before publishing it, and every connect path waits
+			// on `closing` first.
+			const removedByName = new Map(removed.map((server) => [server.entry.name, server]));
+			for (const server of added) {
+				const replaced = removedByName.get(server.entry.name);
+				if (replaced)
+					server.closing = Promise.all([replaced.connection?.close(), replaced.ready]).then(() => undefined);
+			}
 			servers.push(...added);
 			emitChange();
+			refreshRestoredOwners();
 			ensureDiscoveryActive(ctx);
+			syncResourceTools();
 			await Promise.all(removed.map((server) => server.connection?.close()));
-			const connecting = added.filter(isEnabled);
+			// Newly registered servers connect right away only when policy is eager (or they own a
+			// restored tool); lazy ones wait for first use, discovery, or Connect.
+			const connecting = added.filter(shouldConnectEagerly);
 			if (signal.aborted || connecting.length === 0) return;
 			try {
-				await Promise.all(connecting.map((server) => startConnection(server)));
+				await Promise.all(connecting.map((server) => ensureConnected(server)));
 				if (signal.aborted) {
 					await Promise.all(connecting.map((server) => server.connection?.close()));
 					return;
@@ -1248,6 +1596,18 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			}
 			if (signal.aborted) return;
 			reportProblems(ctx, connecting);
+		});
+
+		// Branch switch restores tools again after session_start already fired. Reconnect the owners
+		// of the newly restored names in the background, and let the next prompt wait for them
+		// (bounded, like startup); a registration landing after that wait still activates via
+		// core's restored-name anchor.
+		pi.on("session_tree", async (_event, ctx) => {
+			refreshRestoredOwners();
+			const owners = restoredOwnerServers();
+			if (owners.length === 0) return;
+			waitedForStartup = false;
+			void Promise.allSettled(owners.map((server) => ensureConnected(server, ctx.signal)));
 		});
 
 		pi.on("session_shutdown", async () => {
@@ -1270,9 +1630,11 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				}
 				if (action !== "login" && action !== "logout" && action !== "reconnect") return null;
 				const items = servers
-					.filter((candidate) =>
-						action === "reconnect" ? candidate.connection !== undefined : usesOAuth(candidate),
-					)
+					.filter((candidate) => {
+						if (action === "reconnect") return isEnabled(candidate);
+						if (action === "login") return isEnabled(candidate) && usesOAuth(candidate);
+						return usesOAuth(candidate);
+					})
 					.filter((candidate) => candidate.entry.name.startsWith(server))
 					.map((candidate) => ({
 						value: `${action} ${candidate.entry.name}`,
@@ -1303,7 +1665,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						return;
 					}
 					case "logout": {
-						const server = await pickServer(name, ctx, oauthPick);
+						const server = await pickServer(name, ctx, logoutPick);
 						if (!server) return;
 						const removed = await signOut(server);
 						ctx.ui.notify(
@@ -1316,7 +1678,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					}
 					case "reconnect": {
 						const server = await pickServer(name, ctx, {
-							eligible: (candidate) => candidate.connection !== undefined,
+							eligible: (candidate) => isEnabled(candidate),
 							preferred: (candidate) =>
 								candidate.connection?.state === "failed" || candidate.connection?.state === "disconnected",
 							none: "No enabled MCP server to reconnect.",

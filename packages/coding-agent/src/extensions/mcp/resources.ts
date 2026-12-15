@@ -194,10 +194,15 @@ async function jsonResult(
 
 /**
  * The three resource tools. `servers` returns the servers whose resources they reach, at call time.
+ * `ensureServer`/`ensureServers` connect lazily named or candidate servers at execute time with
+ * the real input (an outer codemode hook only sees script source, not the executed arguments);
+ * capability is checked after connecting, so a server without resources gets the friendly error.
  */
 export function createMcpResourceToolDefinitions(options: {
 	exposure: McpExposure;
 	servers: () => readonly McpResourceServer[];
+	ensureServer?: (name: string, signal?: AbortSignal) => Promise<McpResourceServer | undefined>;
+	ensureServers?: (signal?: AbortSignal) => Promise<void>;
 }): ToolDefinition<TSchema, McpToolDetails>[] {
 	const readOnly: ToolAnnotations = { readOnlyHint: true };
 
@@ -209,6 +214,12 @@ export function createMcpResourceToolDefinitions(options: {
 		throw new Error(
 			`MCP server "${name}" has no resources${available ? `. Servers with resources: ${available}` : ""}`,
 		);
+	};
+
+	/** Connect the named server first (when wiring provides it), then require the resources capability. */
+	const resolveServer = async (name: string, signal?: AbortSignal): Promise<McpResourceServer> => {
+		const ensured = options.ensureServer ? await options.ensureServer(name, signal) : undefined;
+		return ensured ?? findServer(name);
 	};
 
 	/** One page of one server, or every page of every server. */
@@ -230,7 +241,7 @@ export function createMcpResourceToolDefinitions(options: {
 		const cursor = stringArgument(params, "cursor");
 		const visible = (item: T) => !isMcpAppResource(item as { uri?: string; uriTemplate?: string; mimeType?: string });
 		if (serverName) {
-			const server = findServer(serverName);
+			const server = await resolveServer(serverName, signal);
 			const result = await page(server, cursor, { signal, timeoutMs: server.timeoutMs });
 			return {
 				server: server.name,
@@ -239,6 +250,7 @@ export function createMcpResourceToolDefinitions(options: {
 			};
 		}
 		if (cursor) throw new Error("cursor can only be used when a server is specified");
+		if (options.ensureServers) await options.ensureServers(signal);
 		const servers = [...options.servers()].sort((a, b) => a.name.localeCompare(b.name));
 		const results = await Promise.allSettled(
 			servers.map((server) => all(server, { signal, timeoutMs: server.timeoutMs })),
@@ -315,7 +327,7 @@ export function createMcpResourceToolDefinitions(options: {
 			const uri = stringArgument(params, "uri");
 			if (!serverName) throw new Error("server must be provided");
 			if (!uri) throw new Error("uri must be provided");
-			const server = findServer(serverName);
+			const server = await resolveServer(serverName, signal);
 			const result = await server.readResource(uri, { signal, timeoutMs: server.timeoutMs });
 			// Several contents (for example a directory) are labeled with their URIs.
 			const blocks: ContentBlock[] = result.contents.flatMap((contents) => [

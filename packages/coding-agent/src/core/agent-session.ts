@@ -671,12 +671,11 @@ function decodeSessionBytesStrict(raw: Buffer): string {
 }
 
 function sameToolSelectionSnapshot(a: ToolSelectionSnapshot | undefined, b: ToolSelectionSnapshot): boolean {
-	return (
-		!!a &&
-		a.version === b.version &&
-		a.source === b.source &&
-		JSON.stringify([...a.selectedNames].sort()) === JSON.stringify([...b.selectedNames].sort())
-	);
+	if (!a || a.version !== b.version || a.source !== b.source) return false;
+	if (JSON.stringify([...a.selectedNames].sort()) !== JSON.stringify([...b.selectedNames].sort())) return false;
+	const owners = (snapshot: ToolSelectionSnapshot): string =>
+		JSON.stringify(Object.entries(snapshot.toolOwners ?? {}).sort(([x], [y]) => x.localeCompare(y)));
+	return owners(a) === owners(b);
 }
 
 function providerVisibleSessionProjection(projection: SessionProjection): string {
@@ -895,6 +894,12 @@ export class AgentSession {
 	private _pendingToolNames = new Set<string>();
 	/** The restored or reloaded loadout that `_pendingToolNames` belongs to. */
 	private _restoredToolNames = new Set<string>();
+	/**
+	 * Durable namespace owner per restored tool name, recorded in the selection snapshot (or learned
+	 * when the tool registered). Survives the first-run cutoff with `_restoredToolNames`, so a tool
+	 * that registers late still activates only under its recorded selection.
+	 */
+	private _restoredToolOwners = new Map<string, string>();
 	private _usesDefaultTools: boolean;
 	private _defaultToolModifiers: string[];
 	/** Logical tool selection recorded before registry availability, allowlist, and exposure filters. */
@@ -2502,7 +2507,7 @@ export class AgentSession {
 		return this._toolDefinitions.get(name)?.definition;
 	}
 
-	setActiveToolsByName(toolNames: string[]): void {
+	setActiveToolsByName(toolNames: string[], callerExtensionPath?: string): void {
 		this._throwIfSessionDataLocked();
 		const previousActive = this.getActiveToolNames();
 		// A replacement drops selected-but-unavailable intent; only an additive
@@ -2517,6 +2522,15 @@ export class AgentSession {
 		const deactivatesRestoredTool = previousActive.some(
 			(name) => !toolNames.includes(name) && this._restoredToolNames.has(name),
 		);
+		// An extension removing only its own tools is not a loadout replacement; dropping tools
+		// owned by others (or builtins) is, and must also drop restored names still pending
+		// registration — they are not in `previousActive` to trip the check above.
+		const replacesOtherTools =
+			callerExtensionPath !== undefined &&
+			previousActive.some(
+				(name) =>
+					!toolNames.includes(name) && this._toolDefinitions.get(name)?.sourceInfo.path !== callerExtensionPath,
+			);
 		const unavailableSelection = [
 			...new Set([
 				...(preservesCurrentLoadout
@@ -2524,7 +2538,7 @@ export class AgentSession {
 					: []),
 				// If an extension only removes its own newly registered tool, preserve other transcript tools
 				// still waiting for MCP registration. Replacing a restored tool loadout drops those pending names.
-				...(!deactivatesRestoredTool
+				...(!deactivatesRestoredTool && !replacesOtherTools
 					? [...this._pendingToolNames].filter((name) => this._restoredToolNames.has(name))
 					: []),
 			]),
@@ -2871,6 +2885,7 @@ export class AgentSession {
 	private _restoreToolsFromTranscript(modifiers: readonly string[] = []): void {
 		this._pendingToolNames.clear();
 		this._restoredToolNames.clear();
+		this._restoredToolOwners.clear();
 		const messages = this.sessionManager.buildSessionContext().messages;
 		const systemMessages = this.sessionManager
 			.getBranch()
@@ -2935,6 +2950,11 @@ export class AgentSession {
 		this._lateActivationToolNames = new Set(names);
 		this._lateKnownToolNames = new Set([...knownNames, ...previouslySelectedNames]);
 		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
+		// Owners recorded with the selection let an extension reconnect exactly the servers whose
+		// tools were restored, without reversing ownership from sanitized tool names.
+		for (const [name, owner] of Object.entries(snapshot?.toolOwners ?? {})) {
+			if (names.includes(name)) this._restoredToolOwners.set(name, owner);
+		}
 		this._setActiveTools(names);
 	}
 
@@ -2948,11 +2968,40 @@ export class AgentSession {
 	}
 
 	private _currentToolSelectionSnapshot(): ToolSelectionSnapshot {
+		const toolOwners: Record<string, string> = {};
+		for (const name of this._selectedToolNames) {
+			const owner =
+				this._toolDefinitions.get(name)?.definition.namespace?.name ?? this._restoredToolOwners.get(name);
+			if (owner) toolOwners[name] = owner;
+		}
 		return {
 			version: 1,
 			source: this._toolSelectionSource,
 			selectedNames: [...this._selectedToolNames],
+			...(Object.keys(toolOwners).length > 0 ? { toolOwners } : {}),
 		};
+	}
+
+	/**
+	 * Restored tool names on the current branch still in the selection, with each name's durable
+	 * namespace owner when recorded. Names without an owner are left for the caller to resolve
+	 * from the registry after connecting its candidates.
+	 */
+	getRestoredToolOwners(): { names: string[]; owners: Record<string, string> } {
+		// Restored and pending names, plus selected names not registered yet (for example named
+		// explicitly via `--tools` on a fresh session), filtered to the live selection and allowlist.
+		const candidates = new Set([
+			...this._restoredToolNames,
+			...this._pendingToolNames,
+			...[...this._selectedToolNames].filter((name) => !this._toolRegistry.has(name)),
+		]);
+		const names = [...candidates].filter((name) => this._selectedToolNames.has(name) && this._isAllowedTool(name));
+		const owners: Record<string, string> = {};
+		for (const name of names) {
+			const owner = this._restoredToolOwners.get(name);
+			if (owner) owners[name] = owner;
+		}
+		return { names, owners };
 	}
 
 	private _toolSelectionSnapshotEvent(): SystemMessage | undefined {
@@ -7361,8 +7410,10 @@ export class AgentSession {
 				},
 				getActiveTools: () => this.getActiveToolNames(),
 				getAllTools: () => this.getAllTools(),
+				getRestoredToolOwners: () => this.getRestoredToolOwners(),
 				getSettings: () => this.settingsManager.getSettings(),
-				setActiveTools: (toolNames) => this.setActiveToolsByName(toolNames),
+				setActiveTools: (toolNames, callerExtensionPath) =>
+					this.setActiveToolsByName(toolNames, callerExtensionPath),
 				refreshTools: () => this._refreshToolRegistry(),
 				getCommands,
 				setModel: async (model) => {
@@ -7487,6 +7538,12 @@ export class AgentSession {
 			});
 		}
 		this._toolDefinitions = definitionRegistry;
+		// Remember each registered tool's namespace as its durable owner, so later snapshots and
+		// reloads can reconnect the right server without reversing it from the tool name.
+		for (const { definition } of definitionRegistry.values()) {
+			const namespace = definition.namespace?.name;
+			if (namespace) this._restoredToolOwners.set(definition.name, namespace);
+		}
 		this._toolPromptSnippets = new Map(
 			Array.from(definitionRegistry.values())
 				.map(({ definition }) => {
@@ -7545,8 +7602,10 @@ export class AgentSession {
 				if (this._lateActivationToolNames) {
 					// A restored selection is the authority: a late registration activates a selected
 					// or migrated name, or applies the restore's default-merge decision to a tool the
-					// transcript never mentions. Names the selection keeps off stay off.
-					if (this._lateActivationToolNames.has(toolName)) {
+					// transcript never mentions. Names the selection keeps off stay off. After the
+					// first-run cutoff empties the late-activation set, `_restoredToolNames` (still
+					// selected) is the anchor for exactly the restored names.
+					if (this._lateActivationToolNames.has(toolName) || this._isRestoredAnchor(toolName)) {
 						nextActiveToolNames.push(toolName);
 					} else if (
 						this._lateMergeDefaults &&
@@ -7557,8 +7616,10 @@ export class AgentSession {
 					}
 				} else if (this._lateRegistrationCutoff) {
 					// Post-cutoff registration: the selection was already recorded by the first
-					// provider request, so default-active tools register inactive (r6 C5). The
-					// owner or an extension can still name them via setActiveTools().
+					// provider request, so default-active tools register inactive (r6 C5). Restored
+					// names still in the selection are the exception. The owner or an extension can
+					// still name other tools via setActiveTools().
+					if (this._isRestoredAnchor(toolName)) nextActiveToolNames.push(toolName);
 				} else if (this._isActivatedOnRegistration(toolName)) {
 					nextActiveToolNames.push(toolName);
 				}
@@ -7574,6 +7635,15 @@ export class AgentSession {
 	private _isDeclarable(name: string): boolean {
 		const exposure = this._getToolExposure(name);
 		return exposure === "direct" || exposure === "model-only";
+	}
+
+	/**
+	 * Whether a late registration activates under the restore anchor: the name was restored on this
+	 * branch and is still in the selection. Explicit deactivation removes it from the selection, and
+	 * a branch switch replaces both sets, so neither resurrects a dropped or other-branch name.
+	 */
+	private _isRestoredAnchor(name: string): boolean {
+		return this._restoredToolNames.has(name) && this._selectedToolNames.has(name);
 	}
 
 	/** Whether registering the tool activates it, which declares it to the model. */

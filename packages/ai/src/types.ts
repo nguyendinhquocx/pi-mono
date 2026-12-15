@@ -797,8 +797,11 @@ export interface ToolReference {
  * Logical tool selection recorded on a transcript system message so a resumed session can
  * tell a deliberate selection apart from provider declaration deltas. `selectedNames` is
  * recorded before registry availability, allowlist/exposure filters, and provider
- * projection: it may reference unregistered tools and may be empty on purpose. Names only;
- * it never carries declarations or provider payloads, and providers never receive it.
+ * projection: it may reference unregistered tools and may be empty on purpose. It never
+ * carries declarations or provider payloads, and providers never receive it. `toolOwners`
+ * optionally records, per selected name, the durable namespace that owned the tool when the
+ * selection was recorded, so a resumed session can reconnect that owner without reversing
+ * it from the (sanitized, possibly truncated) tool name itself.
  */
 export interface ToolSelectionSnapshot {
 	/** Snapshot schema version. */
@@ -807,6 +810,8 @@ export interface ToolSelectionSnapshot {
 	source: "default" | "explicit";
 	/** Selected tool names in selection order; empty means an intentionally empty selection. */
 	selectedNames: string[];
+	/** Tool name to owning namespace name, for selected tools whose owner was known when recorded. */
+	toolOwners?: Record<string, string>;
 }
 
 /**
