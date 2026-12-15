@@ -24,6 +24,12 @@ import {
 } from "../src/extensions/mcp/config.ts";
 import { MAX_SERVERS_SECTION_CHARS, renderServersSection } from "../src/extensions/mcp/index.ts";
 import {
+	effectiveConnect,
+	effectiveIdleTimeoutSeconds,
+	hasDirectExposure,
+	usesOAuthConfig,
+} from "../src/extensions/mcp/policy.ts";
+import {
 	createDefaultTransport,
 	McpOAuthCredentialStore,
 	McpServerConnection,
@@ -100,7 +106,9 @@ describe("MCP config", () => {
 			["tools", undefined, { command: "x", env: { TOKEN: "secret" } }],
 		]);
 		expect(errors).toEqual([
-			expect.stringContaining('server "tools": an override can only set enabled, exposure, toolExposure'),
+			expect.stringContaining(
+				'server "tools": an override can only set enabled, exposure, toolExposure, connect, idleTimeoutSeconds',
+			),
 			expect.stringContaining('server "missing" needs "command" or "url", or a global server to override'),
 		]);
 
@@ -114,6 +122,42 @@ describe("MCP config", () => {
 		// Overrides keep `enabled: true`, since it replaces the global value.
 		updateMcpServerConfig(project, "tools", { enabled: true });
 		expect(JSON.parse(readFileSync(project, "utf8")).mcpServers.tools).toEqual({ enabled: true });
+
+		// The connect policy keys are overridable on their own, without touching the global entry.
+		writeFileSync(project, JSON.stringify({ mcpServers: { tools: { connect: "lazy", idleTimeoutSeconds: 60 } } }));
+		const overridden = loadMcpConfig({ ...paths, projectTrusted: true });
+		expect(overridden.errors).toEqual([]);
+		expect(overridden.servers).toEqual([
+			expect.objectContaining({
+				name: "tools",
+				override: project,
+				config: expect.objectContaining({ command: "x", connect: "lazy", idleTimeoutSeconds: 60 }),
+			}),
+		]);
+	});
+
+	it("validates connect and idleTimeoutSeconds", () => {
+		const paths = setup(
+			{
+				mcpServers: {
+					okAuto: { command: "x", connect: "auto", idleTimeoutSeconds: 0 },
+					okLazy: { command: "x", connect: "lazy", idleTimeoutSeconds: 300 },
+					badConnect: { command: "x", connect: "sometimes" },
+					badIdleNegative: { command: "x", idleTimeoutSeconds: -1 },
+					badIdleFraction: { command: "x", idleTimeoutSeconds: 1.5 },
+					badIdleString: { command: "x", idleTimeoutSeconds: "300" },
+				},
+			},
+			{},
+		);
+		const { servers, errors } = loadMcpConfig({ ...paths, projectTrusted: false });
+		expect(servers.map((server) => server.name)).toEqual(["okAuto", "okLazy"]);
+		expect(errors).toEqual([
+			expect.stringContaining('server "badConnect": connect must be one of "auto", "eager", "lazy"'),
+			expect.stringContaining('server "badIdleNegative": idleTimeoutSeconds must be a non-negative integer'),
+			expect.stringContaining('server "badIdleFraction": idleTimeoutSeconds must be a non-negative integer'),
+			expect.stringContaining('server "badIdleString": idleTimeoutSeconds must be a non-negative integer'),
+		]);
 	});
 
 	// Regression: #11191.
@@ -286,6 +330,43 @@ describe("MCP config", () => {
 			expect.stringContaining('server "empty": auth.provider must be a provider name'),
 			expect.stringContaining('server "radius": auth is only allowed in the global mcp.json'),
 		]);
+	});
+});
+
+describe("MCP connect policy", () => {
+	it("resolves effective connect by explicit value, then direct exposure", () => {
+		const cases: Array<[Parameters<typeof effectiveConnect>[0], "eager" | "lazy"]> = [
+			[{ command: "x" }, "lazy"],
+			[{ command: "x", exposure: "codemode" }, "lazy"],
+			[{ command: "x", exposure: "deferred", connect: "auto" }, "lazy"],
+			[{ command: "x", exposure: "direct" }, "eager"],
+			[{ command: "x", exposure: "codemode", toolExposure: { get_me: "direct" } }, "eager"],
+			// A wildcard direct entry counts: real tool names are unknown before connecting.
+			[{ command: "x", exposure: "codemode", toolExposure: { "get_*": "direct" } }, "eager"],
+			[{ command: "x", exposure: "direct", connect: "lazy" }, "lazy"],
+			[{ command: "x", exposure: "codemode", connect: "eager" }, "eager"],
+			[{ command: "x", exposure: "hidden", connect: "eager" }, "eager"],
+		];
+		for (const [config, expected] of cases) expect(effectiveConnect(config)).toBe(expected);
+		expect(hasDirectExposure({ command: "x", toolExposure: { "get_*": "direct" } })).toBe(true);
+		expect(hasDirectExposure({ command: "x", exposure: "deferred" })).toBe(false);
+	});
+
+	it("resolves idle defaults by direct exposure, explicit values win", () => {
+		expect(effectiveIdleTimeoutSeconds({ command: "x" })).toBe(300);
+		expect(effectiveIdleTimeoutSeconds({ command: "x", exposure: "direct" })).toBe(0);
+		expect(effectiveIdleTimeoutSeconds({ command: "x", toolExposure: { "get_*": "direct" } })).toBe(0);
+		expect(effectiveIdleTimeoutSeconds({ command: "x", exposure: "direct", idleTimeoutSeconds: 5 })).toBe(5);
+		expect(effectiveIdleTimeoutSeconds({ command: "x", idleTimeoutSeconds: 0 })).toBe(0);
+	});
+
+	it("treats only header-less, provider-less HTTP servers as OAuth", () => {
+		expect(usesOAuthConfig({ url: "https://example.com/mcp" })).toBe(true);
+		expect(usesOAuthConfig({ url: "https://example.com/mcp", headers: { "X-Trace": "1" } })).toBe(true);
+		expect(usesOAuthConfig({ url: "https://example.com/mcp", headers: { Authorization: "Bearer x" } })).toBe(false);
+		expect(usesOAuthConfig({ url: "https://example.com/mcp", headers: { authorization: "Bearer x" } })).toBe(false);
+		expect(usesOAuthConfig({ url: "https://example.com/mcp", auth: { provider: "radius" } })).toBe(false);
+		expect(usesOAuthConfig({ command: "x" })).toBe(false);
 	});
 });
 

@@ -40,6 +40,7 @@ import { sliceTail } from "../../core/tools/truncate.ts";
 import type { McpServerEntry } from "./config.ts";
 import type { McpServerLog } from "./log.ts";
 import { createMcpAuthProvider, type McpOAuthCredentialStore } from "./oauth.ts";
+import { usesOAuthConfig } from "./policy.ts";
 import type { McpResourceServer } from "./resources.ts";
 import type { McpToolCaller } from "./tools.ts";
 
@@ -81,11 +82,13 @@ function signInRequiredMessage(entry: McpServerEntry): string {
 	return `MCP server "${entry.name}" requires sign-in. Run ${provider ? `/login ${provider}` : "/mcp"} to sign in.`;
 }
 
-/** HTTP servers authenticate with OAuth unless the config supplies an `Authorization` header or `auth`. */
-function usesOAuth(entry: McpServerEntry): boolean {
-	const { config } = entry;
-	if (!("url" in config) || config.auth) return false;
-	return !Object.keys(config.headers ?? {}).some((header) => header.toLowerCase() === "authorization");
+/**
+ * HTTP servers authenticate with OAuth unless the config supplies an `Authorization` header or
+ * `auth`. The config-based predicate shared with the `/mcp` manager (see policy.ts); it does not
+ * depend on a live connection.
+ */
+export function usesOAuth(entry: McpServerEntry): boolean {
+	return usesOAuthConfig(entry.config);
 }
 
 /** `~` and `~/…` (also `~\…` on Windows) name the home directory, like in a shell. */

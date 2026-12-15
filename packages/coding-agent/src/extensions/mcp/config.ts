@@ -6,8 +6,9 @@
  * existing configurations can be copied over. Project entries replace global entries with the
  * same name.
  *
- * A project entry without `command`, `url`, or `type` overrides only `enabled`, `exposure`, and
- * `toolExposure` of the global server with the same name, for example to turn it off in one project:
+ * A project entry without `command`, `url`, or `type` overrides only `enabled`, `exposure`,
+ * `toolExposure`, `connect`, and `idleTimeoutSeconds` of the global server with the same name,
+ * for example to turn it off in one project:
  * `{ "mcpServers": { "internal-tools": { "enabled": false } } }`. The rest of the global entry is kept,
  * including credentials the project could not set itself.
  *
@@ -37,6 +38,7 @@ import { type McpExposure, type McpServerConfig, validateMcpServerConfig } from 
 import { stripBom } from "../../utils/text.ts";
 
 export type {
+	McpConnect,
 	McpExposure,
 	McpHttpServerConfig,
 	McpOAuthConfig,
@@ -55,7 +57,7 @@ export interface McpServerEntry {
 	 * `pi.registerMcpServer()`. Changes to extension servers are not saved.
 	 */
 	scope?: "global" | "project" | "extension";
-	/** Project `mcp.json` with an override of this global server's `enabled`, `exposure`, or `toolExposure`. */
+	/** Project `mcp.json` with an override of this global server's `enabled`, `exposure`, `toolExposure`, `connect`, or `idleTimeoutSeconds`. */
 	override?: string;
 }
 
@@ -68,7 +70,7 @@ export interface LoadedMcpConfig {
 	projectConfig?: string;
 }
 
-const OVERRIDE_KEYS = ["enabled", "exposure", "toolExposure"];
+const OVERRIDE_KEYS = ["enabled", "exposure", "toolExposure", "connect", "idleTimeoutSeconds"];
 
 function isRecord(value: unknown): value is Record<string, unknown> {
 	return typeof value === "object" && value !== null && !Array.isArray(value);

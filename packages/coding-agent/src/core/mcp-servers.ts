@@ -60,6 +60,16 @@ export function isMcpToolName(name: string): boolean {
  */
 export type McpExposure = "codemode" | "deferred" | "direct" | "hidden";
 
+/**
+ * When a session connects the server: `auto` (default) connects eagerly when the server has a
+ * `direct` tool and lazily otherwise, `eager` connects at session start, and `lazy` connects on
+ * first use (a call, discovery, or the `/mcp` Connect action). An explicit value wins over the
+ * exposure-derived default.
+ */
+export type McpConnect = "auto" | "eager" | "lazy";
+
+const MCP_CONNECTS: readonly string[] = ["auto", "eager", "lazy"] satisfies McpConnect[];
+
 const MCP_EXPOSURES: readonly string[] = ["codemode", "deferred", "direct", "hidden"] satisfies McpExposure[];
 
 /** Older exposure names, accepted in configs and replaced by their current name when validated. */
@@ -86,6 +96,20 @@ interface McpServerConfigBase {
 	toolExposure?: Record<string, McpExposure>;
 	/** Per-request timeout in seconds. Progress notifications from the server reset it. Default: 60. */
 	timeout?: number;
+	/**
+	 * When the session connects the server. Default: `auto` — eager when the server has a `direct`
+	 * tool (including a wildcard `toolExposure` entry), lazy otherwise. Declared on a server with
+	 * direct tools, `lazy` means those tools register only after discovery or Connect, not before
+	 * the first prompt.
+	 */
+	connect?: McpConnect;
+	/**
+	 * Seconds without a request before the connection is dropped and the server process exits;
+	 * metadata is kept and the next call reconnects. `0` never drops it. Default (with `auto`):
+	 * 300 for servers without direct tools, 0 for servers with them. An explicit value wins,
+	 * including on direct servers.
+	 */
+	idleTimeoutSeconds?: number;
 }
 
 export interface McpStdioServerConfig extends McpStdioServerFields, McpServerConfigBase {
@@ -191,6 +215,22 @@ function checkExposures(entry: Record<string, unknown>): string | undefined {
 	return undefined;
 }
 
+/** Checks `connect` and `idleTimeoutSeconds`. Returns an error message. */
+function checkConnect(entry: Record<string, unknown>): string | undefined {
+	const { connect, idleTimeoutSeconds } = entry;
+	const connects = MCP_CONNECTS.map((value) => `"${value}"`).join(", ");
+	if (connect !== undefined && !(typeof connect === "string" && MCP_CONNECTS.includes(connect))) {
+		return `connect must be one of ${connects}`;
+	}
+	if (
+		idleTimeoutSeconds !== undefined &&
+		!(typeof idleTimeoutSeconds === "number" && Number.isInteger(idleTimeoutSeconds) && idleTimeoutSeconds >= 0)
+	) {
+		return "idleTimeoutSeconds must be a non-negative integer";
+	}
+	return undefined;
+}
+
 const LOOPBACK_HOSTS = ["localhost", "127.0.0.1", "[::1]"];
 
 /** Checks `auth` of an HTTP server, which sends a provider's credential to `url`. Returns an error message. */
@@ -220,6 +260,7 @@ export function validateMcpServerConfig(name: string, raw: unknown): McpServerCo
 	if (result.kind === "invalid") return result.error;
 	const error =
 		checkExposures(result.config) ??
+		checkConnect(result.config) ??
 		(result.kind === "http" ? checkAuth(result.config.auth, result.config.url) : undefined);
 	if (error) return `server "${name}": ${error}`;
 	// The cast holds because pi's fields were checked above, which the types cannot express.
