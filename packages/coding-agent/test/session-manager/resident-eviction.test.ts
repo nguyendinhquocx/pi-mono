@@ -1,6 +1,15 @@
 import { execFileSync } from "node:child_process";
 import { createHash } from "node:crypto";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	appendFileSync,
+	chmodSync,
+	existsSync,
+	mkdirSync,
+	mkdtempSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
@@ -992,6 +1001,80 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.getContentAnchor()).not.toBeNull();
 		manager.applyDeferredStartupRepairs();
 		expect(manager.hasDeferredStartupRepairs()).toBe(false);
+	});
+
+	it("A1 timing 1 (writer finishes before acquire): competitor append before guarded repair is fingerprint-refused, bytes intact", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		// Competitor completes a valid append after load, before any repair.
+		const competitorLine = `${JSON.stringify({ type: "session_info", id: "competitor1", parentId: fixture.pathIds[fixture.pathIds.length - 1], timestamp: new Date().toISOString(), name: "competitor" })}\n`;
+		appendFileSync(file, competitorLine);
+		const competitorBytes = readFileSync(file);
+		(
+			manager as unknown as { deferredStartupRepair: { migrationRewrite: boolean } }
+		).deferredStartupRepair.migrationRewrite = true;
+		let caught: unknown;
+		try {
+			manager.applyDeferredStartupRepairs();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(file).equals(competitorBytes)).toBe(true);
+	});
+
+	it("A1 timing 2 (writer inside acquire->publish window): exclusive guard fences the competitor write", async () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { file } = fixture;
+		const acquired = await TranscriptWriteGuard.acquire(file, { mode: "exclusive" });
+		expect(acquired.ok).toBe(true);
+		if (!acquired.ok) return;
+		let fenced = false;
+		try {
+			appendFileSync(file, '{"type":"session_info"}\n');
+		} catch {
+			fenced = true;
+		}
+		expect(fenced).toBe(true);
+		await acquired.guard.release();
+	});
+
+	it("A2 unguarded: newline-repair append and repairs refuse typed; pure append and bytes unchanged", () => {
+		// File without trailing newline -> pending newline repair at open.
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a2-"));
+		roots.push(dir);
+		const file = join(dir, "a2.jsonl");
+		const header = { type: "session", version: 3, id: "a2session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa220001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body);
+		const manager = SessionManager.open(file, dir); // unguarded by default
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
+		let caught: unknown;
+		try {
+			manager.appendMessage(userMsg("second"));
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(file, "utf8")).toBe(body);
+		expect(
+			manager
+				.getEntries()
+				.some((e) => e.type === "message" && e.message.role === "user" && e.message.content === "second"),
+		).toBe(false);
+		let caught2: unknown;
+		try {
+			manager.applyDeferredStartupRepairs();
+		} catch (error) {
+			caught2 = error;
+		}
+		expect(caught2).toBeInstanceOf(SessionResidentRefusalError);
+		expect(readFileSync(file, "utf8")).toBe(body);
 	});
 
 	it("FAULT-INJECTION competitor truncate-to-empty is still a revision change: known-anchor rewrite refuses", () => {

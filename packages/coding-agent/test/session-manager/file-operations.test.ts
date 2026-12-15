@@ -345,6 +345,7 @@ describe("loadEntriesFromFile", () => {
 		// Open must not repair the missing trailing newline: bytes stay identical.
 		expect(readFileSync(file, "utf8")).toBe(body);
 		expect(sm.hasDeferredStartupRepairs()).toBe(true);
+		sm.setSessionOwnershipGuarded(true); // FAULT-INJECTION: guarded ownership for the direct-manager repair path (A2 classification)
 		sm.applyDeferredStartupRepairs();
 		expect(readFileSync(file, "utf8")).toBe(`${body}\n`);
 		expect(sm.hasDeferredStartupRepairs()).toBe(false);
@@ -371,6 +372,7 @@ describe("loadEntriesFromFile", () => {
 
 		const sm = SessionManager.open(file, tempDir);
 		expect(sm.hasDeferredStartupRepairs()).toBe(true);
+		sm.setSessionOwnershipGuarded(true); // FAULT-INJECTION: guarded ownership for the direct-manager repair path (A2 classification)
 		// Append without applyDeferredStartupRepairs: the migration rewrite runs
 		// first and already includes the appended entry, so nothing else may be
 		// appended — no blank line, no duplicate id.
@@ -403,6 +405,7 @@ describe("loadEntriesFromFile", () => {
 
 		const sm = SessionManager.open(file, tempDir);
 		expect(sm.hasDeferredStartupRepairs()).toBe(true);
+		sm.setSessionOwnershipGuarded(true); // FAULT-INJECTION: guarded ownership for the direct-manager repair path (A2 classification)
 		sm.appendMessage(userMsg("second"));
 		const raw = readFileSync(file, "utf8");
 		expect(raw.startsWith(`${body}\n`)).toBe(true);
@@ -443,6 +446,7 @@ describe("loadEntriesFromFile", () => {
 		// id exposed by the opened manager, not the pre-migration fixture id.
 		const loadedEntries = sm.getEntries();
 		const leafId = loadedEntries[loadedEntries.length - 1]!.id;
+		sm.setSessionOwnershipGuarded(true); // FAULT-INJECTION: guarded ownership for the direct-manager repair path (A2 classification)
 		const branchedPath = sm.createBranchedSession(leafId);
 		expect(branchedPath).toBeTruthy();
 		sm.appendMessage(userMsg("three"));
@@ -672,6 +676,7 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 		expect(sm.getHeader()?.type).toBe("session");
 		expect(readFileSync(emptyFile, "utf-8")).toBe("");
 
+		sm.setSessionOwnershipGuarded(true); // FAULT-INJECTION: guarded ownership for the direct-manager repair path (A2 classification)
 		// The first conversation append flushes the deferred header rewrite.
 		sm.appendMessage({ role: "user", content: "hello", timestamp: Date.now() });
 		const content = readFileSync(emptyFile, "utf-8");
@@ -722,6 +727,7 @@ describe("SessionManager.setSessionFile with corrupted files", () => {
 
 		const sm1 = SessionManager.open(emptyFile, tempDir);
 		const sessionId = sm1.getSessionId();
+		sm1.setSessionOwnershipGuarded(true); // FAULT-INJECTION: guarded ownership for the direct-manager repair path (A2 classification)
 		sm1.appendMessage({ role: "user", content: "hello", timestamp: Date.now() });
 
 		const sm2 = SessionManager.open(emptyFile, tempDir);

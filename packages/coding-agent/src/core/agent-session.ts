@@ -154,6 +154,7 @@ import {
 	type SessionEntry,
 	SessionManager,
 	type SessionProjection,
+	SessionResidentRefusalError,
 	type SessionWriteGateRefusal,
 	type StagedSessionReload,
 } from "./session-manager.ts";
@@ -6424,8 +6425,7 @@ export class AgentSession {
 		if (this._sessionAccessGuard?.isHeld) {
 			// Strict/bridge owners re-read the registry above; cached process-local guards
 			// cannot survive a successor claim just because the OS shared lock is still held.
-			this.sessionManager.applyDeferredStartupRepairs();
-			this._syncManagerOwnershipAfterGuard();
+			await this._applyDeferredStartupRepairsGuarded();
 			return;
 		}
 		this._acquireSessionOpenLeaseIfNeeded();
@@ -6437,9 +6437,10 @@ export class AgentSession {
 				);
 			}
 			this._markSessionAccessUnguarded(registry?.degradationReason ?? "session-open lease registry unavailable");
-			// Degraded mode already appends without an OS guard; converge the
-			// deferred startup repairs instead of silently keeping a stale file.
-			this.sessionManager.applyDeferredStartupRepairs();
+			// Degraded mode: startup repairs require guarded ownership (R15
+			// classification), so they stay pending and later writes refuse
+			// typed instead of repairing under race.
+			this._applyDeferredStartupRepairsDegraded();
 			return;
 		}
 		if (!this._sessionOpenLease) {
@@ -6458,7 +6459,7 @@ export class AgentSession {
 				);
 			}
 			this._markSessionAccessUnguarded(claim.ok ? "session-open lease could not be acquired" : claim.message);
-			this.sessionManager.applyDeferredStartupRepairs();
+			this._applyDeferredStartupRepairsDegraded();
 			return;
 		}
 
@@ -6468,7 +6469,7 @@ export class AgentSession {
 				throw new SessionOwnerUnavailableError(`owner claim unavailable: ${existingClaim.message}`, pathHash);
 			}
 			this._markSessionAccessUnguarded(existingClaim.message);
-			this.sessionManager.applyDeferredStartupRepairs();
+			this._applyDeferredStartupRepairsDegraded();
 			return;
 		}
 		if (existingClaim.value) {
@@ -6517,7 +6518,7 @@ export class AgentSession {
 			const expectedPlatformDegradation =
 				acquired.code === "write_guard_unavailable" && !TranscriptWriteGuard.isPlatformSupported();
 			this._markSessionAccessUnguarded(acquired.message, { silent: expectedPlatformDegradation });
-			this.sessionManager.applyDeferredStartupRepairs();
+			this._applyDeferredStartupRepairsDegraded();
 			return;
 		}
 		this._sessionAccessGuard = acquired.guard;
@@ -6527,10 +6528,72 @@ export class AgentSession {
 		});
 		this._sessionAccessUnguarded = false;
 		this._sessionAccessFailure = undefined;
-		// Guarded startup repairs: the shared guard is held, so the deferred
-		// newline repair / migration rewrite can finally touch the transcript.
-		this.sessionManager.applyDeferredStartupRepairs();
-		this._syncManagerOwnershipAfterGuard({ revalidateAnchor: true });
+		// Guarded startup repairs: ownership is mirrored first (anchor
+		// revalidated against the guarded disk revision), then truncate-class
+		// repairs publish under a temporarily upgraded exclusive guard (R15).
+		await this._applyDeferredStartupRepairsGuarded({ revalidateAnchor: true });
+	}
+
+	/**
+	 * Degraded-open repair attempt: without guarded ownership every deferred
+	 * repair refuses typed at the manager gate, leaving flags pending; the
+	 * session opens degraded and later writes refuse typed instead of
+	 * repairing under race. Non-refusal errors still surface.
+	 */
+	private _applyDeferredStartupRepairsDegraded(): void {
+		try {
+			this.sessionManager.applyDeferredStartupRepairs();
+		} catch (error) {
+			if (error instanceof SessionResidentRefusalError) return;
+			throw error;
+		}
+	}
+
+	/**
+	 * Guarded repair application (shared guard held): sync ownership
+	 * mirroring first, then publish any truncate-class repairs under an
+	 * upgraded exclusive guard with a through-guard fingerprint gate, and
+	 * finally apply remaining (newline-only) repairs synchronously. Any
+	 * upgrade/fingerprint/publish refusal leaves truncate repairs pending
+	 * degraded instead of truncating under a shared guard.
+	 */
+	private async _applyDeferredStartupRepairsGuarded(options?: { revalidateAnchor?: boolean }): Promise<void> {
+		this._syncManagerOwnershipAfterGuard(options);
+		if (!this.sessionManager.hasDeferredStartupRepairs()) return;
+		const guard = this._sessionAccessGuard;
+		if (this.sessionManager.hasTruncateClassDeferredRepairs() && guard?.isHeld) {
+			await this._publishDeferredTruncateRepairsUnderGuard(guard);
+		}
+		if (!this.sessionManager.hasTruncateClassDeferredRepairs()) {
+			this.sessionManager.applyDeferredStartupRepairs();
+		}
+	}
+
+	/** Publish pending truncate-class startup repairs while holding exclusive ownership. */
+	private async _publishDeferredTruncateRepairsUnderGuard(guard: TranscriptWriteGuard): Promise<void> {
+		const upgraded = await guard.upgrade();
+		if (!upgraded.ok) return;
+		const snapshotPath = this._snapshotPath("repair-fingerprint");
+		const candidatePath = this._snapshotPath("repair-candidate");
+		try {
+			const observed = await fingerprintThroughGuard(guard, snapshotPath, {
+				timeoutMs: guardSnapshotTimeoutMs(statSync(guard.path).size),
+			});
+			const anchor = this.sessionManager.getContentAnchor();
+			if (!observed.ok || anchor === null || observed.fingerprint !== anchor) return;
+			this.sessionManager.serializeEntriesToTempFile(candidatePath);
+			const rewritten = await guard.rewrite(candidatePath);
+			if (!rewritten.ok) return;
+			this.sessionManager.noteDeferredTruncateRepairsPublished(candidatePath);
+		} catch {
+			// Fail closed degraded: repairs stay pending and writes refuse typed.
+		} finally {
+			rmSync(snapshotPath, { force: true });
+			rmSync(candidatePath, { force: true });
+			// If downgrade fails the guard stays exclusive (more restrictive);
+			// the session keeps working under it rather than dropping ownership.
+			await guard.downgrade();
+		}
 	}
 
 	/**

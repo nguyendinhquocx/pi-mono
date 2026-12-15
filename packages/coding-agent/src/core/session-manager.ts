@@ -1964,6 +1964,51 @@ export class SessionManager {
 		);
 	}
 
+	/** Snapshot of pending startup-repair kinds (degraded-startup classification). */
+	getDeferredRepairKinds(): { initializeEmptyFile: boolean; migrationRewrite: boolean; trailingNewline: boolean } {
+		return { ...this.deferredStartupRepair };
+	}
+
+	/** True when any pending repair rewrites/truncates the transcript (empty init or migration). */
+	hasTruncateClassDeferredRepairs(): boolean {
+		return this.deferredStartupRepair.initializeEmptyFile || this.deferredStartupRepair.migrationRewrite;
+	}
+
+	/**
+	 * Serialize the resident entries to a candidate temp file for a guarded
+	 * rewrite publish (R15): the caller holds exclusive ownership, has
+	 * fingerprinted the transcript through the guard, and publishes this
+	 * candidate via the guard helper while still holding it. Returns the
+	 * sha256 fingerprint of the candidate bytes. Never touches the
+	 * transcript itself.
+	 */
+	serializeEntriesToTempFile(tempPath: string): string {
+		if (!this.isFullyResident()) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"guarded rewrite candidate refused while history payloads are evicted; resync full residency first",
+			);
+		}
+		const lines = this.fileEntries.map((entry) => `${JSON.stringify(entry)}\n`);
+		const bytes = lines.join("");
+		writeFileSync(tempPath, bytes);
+		return createHash("sha256").update(bytes).digest("hex");
+	}
+
+	/**
+	 * Complete a guarded truncate-class repair publish: the candidate at
+	 * `candidatePath` has been published over the transcript by the guard
+	 * helper under exclusive ownership. Re-anchors to the candidate bytes
+	 * and clears the truncate-class (and newline) repair flags.
+	 */
+	noteDeferredTruncateRepairsPublished(candidatePath: string): void {
+		this.#resetAnchorFromBytes(readFileSync(candidatePath, "utf8"));
+		this.deferredStartupRepair.initializeEmptyFile = false;
+		this.deferredStartupRepair.migrationRewrite = false;
+		this.deferredStartupRepair.trailingNewline = false;
+		this.flushed = true;
+	}
+
 	/**
 	 * Apply startup repairs (trailing-newline append, legacy migration rewrite)
 	 * that were deferred at open time. Called by AgentSession once the session
@@ -1978,6 +2023,17 @@ export class SessionManager {
 			this.deferredStartupRepair.migrationRewrite = false;
 			this.deferredStartupRepair.initializeEmptyFile = false;
 			return;
+		}
+		// Degraded-startup classification (R15): every startup repair either
+		// appends a newline to or truncates/replaces the transcript, so all of
+		// them require proven guarded ownership. Unguarded sessions stay
+		// degraded with repairs pending; later writes refuse typed at the
+		// _persist classification gates instead of repairing under race.
+		if (this.ownership !== "guarded") {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"deferred startup repairs refused without guarded ownership; session stays degraded until a guarded open applies them",
+			);
 		}
 		if (this.deferredStartupRepair.initializeEmptyFile) {
 			this.#refuseIfGated();
@@ -2357,6 +2413,12 @@ export class SessionManager {
 		if (!this.flushed) {
 			if (!this._hasConversation()) return;
 			if (this.deferredStartupRepair.initializeEmptyFile) {
+				if (this.ownership !== "guarded") {
+					throw new SessionResidentRefusalError(
+						"rewriteRequiresOwnership",
+						"empty-file initialization refused without guarded ownership; degraded session stays read-only for writes",
+					);
+				}
 				this._rewriteFile();
 				this.deferredStartupRepair.initializeEmptyFile = false;
 				this.flushed = true;
@@ -2386,12 +2448,26 @@ export class SessionManager {
 			// prefix here would duplicate the entry or create a blank line the
 			// strict transcript parser refuses (Fix A2).
 			if (this.deferredStartupRepair.migrationRewrite) {
+				if (this.ownership !== "guarded") {
+					throw new SessionResidentRefusalError(
+						"rewriteRequiresOwnership",
+						"migration rewrite refused without guarded ownership; degraded session stays read-only for writes",
+					);
+				}
 				this._rewriteFile();
 				this.deferredStartupRepair.migrationRewrite = false;
 				return;
 			}
 			// A pending newline repair without a migration: fold the newline into
 			// the first append chunk so the transcript never ends mid-line.
+			// Folding mutates the anchored revision, so it also requires guarded
+			// ownership (degraded classification); pure appends stay allowed.
+			if (this.deferredStartupRepair.trailingNewline && this.ownership !== "guarded") {
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"newline repair fold refused without guarded ownership; degraded session stays read-only for writes",
+				);
+			}
 			const newlinePrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
 			this.deferredStartupRepair.trailingNewline = false;
 			const chunk = `${newlinePrefix}${JSON.stringify(entry)}\n`;
