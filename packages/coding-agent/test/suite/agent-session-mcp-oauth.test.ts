@@ -4,16 +4,21 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fauxAssistantMessage, fauxToolCall } from "@earendil-works/pi-ai";
 import type { ToolResultMessage } from "@earendil-works/pi-ai/compat";
+import type { TUI } from "@earendil-works/pi-tui";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { APP_NAME } from "../../src/config.ts";
 import { InMemoryAuthStorageBackend } from "../../src/core/auth-storage.ts";
 import { emitSessionShutdownEvent } from "../../src/core/extensions/runner.ts";
-import type { ExtensionAPI } from "../../src/core/extensions/types.ts";
+import type { ExtensionAPI, ExtensionUIContext } from "../../src/core/extensions/types.ts";
+import { KeybindingsManager } from "../../src/core/keybindings.ts";
 import { runMcpCommand } from "../../src/extensions/mcp/cli.ts";
 import type { McpConnect, McpOAuthConfig, McpServerEntry } from "../../src/extensions/mcp/config.ts";
 import { createMcpExtension } from "../../src/extensions/mcp/index.ts";
 import { McpOAuthCredentialStore } from "../../src/extensions/mcp/oauth.ts";
 import { createDefaultTransport } from "../../src/extensions/mcp/runtime.ts";
+import type { McpManagerView } from "../../src/extensions/mcp/ui.ts";
+import { initTheme, theme } from "../../src/modes/interactive/theme/theme.ts";
+import { stripAnsi } from "../../src/utils/ansi.ts";
 import { createHarness, createTestUiContext, getMessageText, type Harness } from "./harness.ts";
 import { startOAuthMcpServer } from "./mcp-oauth-server.ts";
 
@@ -455,5 +460,429 @@ describe("AgentSession MCP OAuth", () => {
 		await harness.session.prompt("/mcp login issues");
 		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
 		expect(getMessageText(await callWhoami(harness))).toBe("token access-2");
+	});
+
+	it("does not let a cancelled sign-in close a connection a concurrent retry is using", async () => {
+		initTheme("dark");
+		const server = await startOAuthMcpServer();
+		cleanups.push(server.close);
+		const backend = new InMemoryAuthStorageBackend();
+		const notifications: string[] = [];
+		// The manager view is captured per showMcpManager call so the test can press Esc on the
+		// sign-in screen, which aborts that sign-in's cancel signal (the TUI login path).
+		const views: McpManagerView[] = [];
+		const fakeTui = { requestRender: () => {} } as unknown as TUI;
+		let starts = 0;
+		let created = 0;
+		let activeNow = 0;
+		let maxActiveNow = 0;
+		const closes: number[] = [];
+		let releaseRetryStart!: () => void;
+		const retryStartGate = new Promise<void>((resolve) => {
+			releaseRetryStart = resolve;
+		});
+		let markEnteredRetryStart!: () => void;
+		const enteredRetryStart = new Promise<void>((resolve) => {
+			markEnteredRetryStart = resolve;
+		});
+		const entry: McpServerEntry = {
+			name: "issues",
+			config: { url: server.url, exposure: "direct", connect: "lazy" },
+			source: "test",
+		};
+		const harness: Harness = await createHarness({
+			initialActiveToolNames: [],
+			extensionFactories: [
+				createMcpExtension({
+					loadConfig: () => ({ servers: [entry], errors: [] }),
+					credentials: new McpOAuthCredentialStore(backend),
+					openUrl: (url) => {
+						void fetch(url).catch(() => undefined);
+					},
+					createTransport: (transportEntry, cwd, authProvider) => {
+						const index = created++;
+						activeNow++;
+						maxActiveNow = Math.max(maxActiveNow, activeNow);
+						const transport = createDefaultTransport(transportEntry, cwd, authProvider);
+						const originalStart = transport.start.bind(transport);
+						const originalClose = transport.close.bind(transport);
+						transport.start = async () => {
+							starts++;
+							if (starts === 3) {
+								markEnteredRetryStart();
+								await retryStartGate;
+							}
+							return originalStart();
+						};
+						transport.close = async () => {
+							closes.push(index);
+							try {
+								await originalClose();
+							} finally {
+								activeNow--;
+							}
+						};
+						return transport;
+					},
+				}),
+			],
+		});
+		cleanups.push(() => harness.cleanup());
+		cleanups.push(() => releaseRetryStart());
+		const custom = (async (
+			factory: (
+				tui: TUI,
+				uiTheme: typeof theme,
+				keybindings: KeybindingsManager,
+				done: () => void,
+			) => McpManagerView,
+		) => {
+			let finish!: () => void;
+			const finished = new Promise<void>((resolve) => {
+				finish = resolve;
+			});
+			const view = factory(fakeTui, theme, new KeybindingsManager(), () => finish());
+			views.push(view);
+			await finished;
+			return undefined;
+		}) as ExtensionUIContext["custom"];
+		await harness.session.bindExtensions({
+			mode: "tui",
+			uiContext: createTestUiContext({ notify: (message) => notifications.push(message), custom }),
+		});
+
+		// First sign-in completes (initial connect plus the post-sign-in reconnect).
+		await harness.session.prompt("/mcp login issues");
+		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
+		expect(starts).toBe(2);
+		expect(views).toHaveLength(1);
+
+		// A reconnect retry starts and parks inside transport #3's gated start (login used #1 and #2). The retry bumps the
+		// server generation and owns server.retry/server.ready, so the sign-in below joins this
+		// attempt instead of owning it.
+		const retrying = harness.session.prompt("/mcp reconnect issues");
+		void retrying.catch(() => undefined);
+		await enteredRetryStart;
+
+		// A second sign-in joins the retry's in-flight attempt (attempt, generation and connection
+		// identity all still match), then the user cancels it with Esc on the sign-in screen.
+		const signingIn = harness.session.prompt("/mcp login issues");
+		void signingIn.catch(() => undefined);
+		await vi.waitFor(() => expect(views).toHaveLength(2), { timeout: 5_000 });
+		expect(stripAnsi(views[1].render(80).join("\n"))).toContain("Contacting the authorization server");
+		views[1].handleInput("\x1b");
+		await signingIn;
+
+		// The cancellation is reported, but the retry's transport was not discarded: the first
+		// transport was closed by the initial connect's cleanup and the second by the retry
+		// dropping its old client; the retry's transport is still the single active transport,
+		// and no new token was issued.
+		expect(notifications).toContain("Sign-in cancelled.");
+		expect(closes).toEqual([0, 1]);
+		expect(activeNow).toBe(1);
+		expect(maxActiveNow).toBe(1);
+		expect(server.log.filter((line) => line === "token code")).toHaveLength(1);
+
+		// The retry completes on its own transport and the connection serves calls with the
+		// previously stored credential.
+		releaseRetryStart();
+		await retrying;
+		expect(notifications.at(-1)).toContain('Reconnected to MCP server "issues" (connected');
+		expect(starts).toBe(3);
+		expect(closes).toEqual([0, 1]);
+		expect(getMessageText(await callWhoami(harness))).toBe("token access-1");
+	});
+
+	it("completes a sign-in held at the prompt across an idle eviction on a fresh connection object", async () => {
+		const server = await startOAuthMcpServer();
+		cleanups.push(server.close);
+		const backend = new InMemoryAuthStorageBackend();
+		const notifications: string[] = [];
+		let created = 0;
+		let starts = 0;
+		let activeNow = 0;
+		let maxActiveNow = 0;
+		const closes: number[] = [];
+		// The eviction's transport close is held open so the sign-in prompt is provably released
+		// while the eviction is still in flight (trace A), not merely after it.
+		let releaseEvictClose!: () => void;
+		const evictCloseGate = new Promise<void>((resolve) => {
+			releaseEvictClose = resolve;
+		});
+		let markEnteredEvictClose!: () => void;
+		const enteredEvictClose = new Promise<void>((resolve) => {
+			markEnteredEvictClose = resolve;
+		});
+		// The second sign-in's redirect prompt parks on this gate until the test releases it.
+		let releasePrompt!: () => void;
+		const promptGate = new Promise<void>((resolve) => {
+			releasePrompt = resolve;
+		});
+		let markPromptEntered!: () => void;
+		const promptEntered = new Promise<void>((resolve) => {
+			markPromptEntered = resolve;
+		});
+		let inputCalls = 0;
+		let redirectLocation: Promise<string> = Promise.resolve("");
+		const entry: McpServerEntry = {
+			name: "issues",
+			config: { url: server.url, exposure: "direct", connect: "eager", idleTimeoutSeconds: 5 },
+			source: "test",
+		};
+		const harness: Harness = await createHarness({
+			initialActiveToolNames: [],
+			extensionFactories: [
+				createMcpExtension({
+					loadConfig: () => ({ servers: [entry], errors: [] }),
+					credentials: new McpOAuthCredentialStore(backend),
+					openUrl: (url) => {
+						redirectLocation = fetch(url, { redirect: "manual" }).then(
+							(response) => response.headers.get("location") ?? "",
+						);
+					},
+					createTransport: (transportEntry, cwd, authProvider) => {
+						const index = created++;
+						activeNow++;
+						maxActiveNow = Math.max(maxActiveNow, activeNow);
+						const transport = createDefaultTransport(transportEntry, cwd, authProvider);
+						const originalStart = transport.start.bind(transport);
+						const originalClose = transport.close.bind(transport);
+						transport.start = async () => {
+							starts++;
+							return originalStart();
+						};
+						let closeCounted = false;
+						transport.close = async () => {
+							const firstClose = !closeCounted;
+							closeCounted = true;
+							if (firstClose) closes.push(index);
+							try {
+								// Transport #2 is the signed-in connection the idle timer evicts.
+								if (firstClose && index === 1) {
+									markEnteredEvictClose();
+									await evictCloseGate;
+								}
+								await originalClose();
+							} finally {
+								if (firstClose) activeNow--;
+							}
+						};
+						return transport;
+					},
+				}),
+			],
+		});
+		cleanups.push(() => harness.cleanup());
+		// Release both gates on the failure path too, or shutdown deadlocks behind them.
+		cleanups.push(() => {
+			releasePrompt();
+			releaseEvictClose();
+		});
+		await harness.session.bindExtensions({
+			uiContext: createTestUiContext({
+				notify: (message) => notifications.push(message),
+				input: async (_title, _placeholder, _opts) => {
+					inputCalls++;
+					if (inputCalls === 2) {
+						markPromptEntered();
+						await promptGate;
+					}
+					return redirectLocation;
+				},
+			}),
+		});
+
+		// First sign-in completes; its post-login reconnect is transport #2, now idle-armed.
+		await harness.session.prompt("/mcp login issues");
+		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
+		expect(created).toBe(2);
+		expect(getMessageText(await callWhoami(harness))).toBe("token access-1");
+
+		// Credentials are revoked, so the next sign-in must go through the browser prompt again.
+		backend.withLock(() => ({ result: undefined, next: "{}" }));
+
+		// The second sign-in parks at the redirect prompt. Meanwhile the idle timer evicts the
+		// signed-in connection: state lands on idle/idleEvicted and its transport close is gated.
+		let loginSettled = false;
+		const signingIn = harness.session.prompt("/mcp login issues");
+		void signingIn.then(
+			() => {
+				loginSettled = true;
+			},
+			() => {
+				loginSettled = true;
+			},
+		);
+		await promptEntered;
+		await enteredEvictClose;
+		expect(loginSettled).toBe(false);
+		expect(created).toBe(2);
+
+		// Release the prompt while the eviction close is still gated: the OAuth code exchange
+		// completes, and completion must wait out the eviction, then mint a fresh connection
+		// object instead of reopening the idle-evicted one.
+		releasePrompt();
+		await vi.waitFor(() => expect(server.log.filter((line) => line === "token code")).toHaveLength(2), {
+			timeout: 5_000,
+		});
+		expect(created).toBe(2);
+		releaseEvictClose();
+		await signingIn;
+
+		expect(notifications.filter((m) => m === 'Signed in to MCP server "issues" (1 tools).')).toHaveLength(2);
+		expect(created).toBe(3);
+		expect(starts).toBe(3);
+		expect(closes).toEqual([0, 1]);
+		expect(maxActiveNow).toBe(1);
+		expect(getMessageText(await callWhoami(harness))).toBe("token access-2");
+	});
+
+	it("reports not-started, connected and idle rows in plain status", async () => {
+		const { harness, server, notifications } = await setup("follow", undefined, {
+			connect: "lazy",
+			idleTimeoutSeconds: 2,
+		});
+
+		// Plain status never connects the lazy server.
+		await harness.session.prompt("/mcp");
+		expect(notifications.at(-1)).toContain("issues: not started (direct)");
+		expect(server.log).toEqual([]);
+
+		await harness.session.prompt("/mcp login issues");
+		expect(notifications.at(-1)).toBe('Signed in to MCP server "issues" (1 tools).');
+		await harness.session.prompt("/mcp");
+		expect(notifications.at(-1)).toContain("issues: connected, 1 tools (direct)");
+
+		const deadline = Date.now() + 15_000;
+		while (Date.now() < deadline && !notifications.at(-1)?.includes("issues: idle")) {
+			await harness.session.prompt("/mcp");
+			await new Promise((resolve) => setTimeout(resolve, 200));
+		}
+		expect(notifications.at(-1)).toContain("issues: idle, reconnects on next call, 1 tools (direct)");
+	});
+
+	it("gates login/logout eligibility by config OAuth predicate, with a disabled-server logout path", async () => {
+		const server = await startOAuthMcpServer();
+		cleanups.push(server.close);
+		const backend = new InMemoryAuthStorageBackend();
+		const transports: string[] = [];
+		async function createSession(entries: McpServerEntry[]) {
+			const notifications: string[] = [];
+			const harness: Harness = await createHarness({
+				initialActiveToolNames: [],
+				extensionFactories: [
+					createMcpExtension({
+						loadConfig: () => ({ servers: entries, errors: [] }),
+						credentials: new McpOAuthCredentialStore(backend),
+						openUrl: (url) => {
+							void fetch(url).catch(() => undefined);
+						},
+						createTransport: (transportEntry, cwd, authProvider) => {
+							transports.push(transportEntry.name);
+							return createDefaultTransport(transportEntry, cwd, authProvider);
+						},
+					}),
+				],
+			});
+			cleanups.push(() => harness.cleanup());
+			await harness.session.bindExtensions({
+				uiContext: createTestUiContext({
+					notify: (message) => notifications.push(message),
+					// The browser follows the authorization redirect to the loopback callback; park
+					// here until the flow aborts this prompt on completion.
+					input: (_title, _placeholder, opts) =>
+						new Promise((resolve) =>
+							opts?.signal?.addEventListener("abort", () => resolve(undefined), { once: true }),
+						),
+				}),
+			});
+			return { harness, notifications };
+		}
+		const oauthEntry = (name: string, enabled = true): McpServerEntry => ({
+			name,
+			config: { url: server.url, exposure: "direct", connect: "lazy", enabled },
+			source: "test",
+		});
+
+		// Seed a credential under the disabled server's name+URL in a first session.
+		const first = await createSession([oauthEntry("omega-disabled-oauth")]);
+		await first.harness.session.prompt("/mcp login omega-disabled-oauth");
+		expect(first.notifications.at(-1)).toBe('Signed in to MCP server "omega-disabled-oauth" (1 tools).');
+		expect(backend.withLock((current) => ({ result: current })) ?? "").toContain("access_token");
+		transports.length = 0;
+		const logBefore = [...server.log];
+
+		// Config order is deliberately not alphabetical: plain status keeps it verbatim.
+		const second = await createSession([
+			oauthEntry("zeta-oauth"),
+			{
+				name: "alpha-header",
+				config: {
+					url: "http://127.0.0.1:1/mcp",
+					headers: { Authorization: "Bearer x" },
+					exposure: "direct",
+					connect: "lazy",
+				},
+				source: "test",
+			},
+			{
+				name: "mid-provider",
+				config: {
+					url: "http://127.0.0.1:1/mcp",
+					auth: { provider: "radius" },
+					exposure: "direct",
+					connect: "lazy",
+				},
+				source: "test",
+			},
+			oauthEntry("omega-disabled-oauth", false),
+		]);
+		await second.harness.session.prompt("/mcp");
+		const statusLines = (second.notifications.at(-1) ?? "").split("\n");
+		expect(statusLines.map((line) => line.split(":")[0])).toEqual([
+			"zeta-oauth",
+			"alpha-header",
+			"mid-provider",
+			"omega-disabled-oauth",
+		]);
+		expect(statusLines[0]).toContain(": not started (direct)");
+		expect(statusLines[1]).toContain(": not started (direct)");
+		expect(statusLines[2]).toContain(": not started (direct)");
+		expect(statusLines[3]).toContain(": disabled (direct)");
+		expect(transports).toEqual([]);
+
+		// Header-auth and provider-auth servers are not OAuth: login and logout are refused by
+		// eligibility before any connection is attempted.
+		for (const name of ["alpha-header", "mid-provider"]) {
+			await second.harness.session.prompt(`/mcp login ${name}`);
+			expect(second.notifications.at(-1)).toBe(
+				"No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
+			);
+		}
+		for (const name of ["alpha-header", "mid-provider"]) {
+			await second.harness.session.prompt(`/mcp logout ${name}`);
+			expect(second.notifications.at(-1)).toBe(
+				"No MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
+			);
+		}
+		expect(transports).toEqual([]);
+		expect(server.log).toEqual(logBefore);
+
+		// A disabled OAuth server cannot log in, but logout has its own path: it deletes the
+		// stored credential without connecting.
+		await second.harness.session.prompt("/mcp login omega-disabled-oauth");
+		expect(second.notifications.at(-1)).toBe(
+			"No enabled MCP server uses OAuth. Only HTTP servers without an Authorization header do.",
+		);
+		await second.harness.session.prompt("/mcp logout omega-disabled-oauth");
+		expect(second.notifications.at(-1)).toBe('Signed out of MCP server "omega-disabled-oauth".');
+		expect(backend.withLock((current) => ({ result: current })) ?? "").not.toContain("access_token");
+		expect(transports).toEqual([]);
+		expect(server.log).toEqual(logBefore);
+
+		// The genuine OAuth server is eligible and signs in.
+		await second.harness.session.prompt("/mcp login zeta-oauth");
+		expect(second.notifications.at(-1)).toBe('Signed in to MCP server "zeta-oauth" (1 tools).');
+		expect(transports).toEqual(["zeta-oauth", "zeta-oauth"]);
 	});
 });
