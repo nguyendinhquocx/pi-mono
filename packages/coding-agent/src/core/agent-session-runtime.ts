@@ -12,7 +12,7 @@ import type {
 import { emitSessionShutdownEvent } from "./extensions/runner.ts";
 import type { CreateAgentSessionResult } from "./sdk.ts";
 import { assertSessionCwdExists } from "./session-cwd.ts";
-import { SessionManager } from "./session-manager.ts";
+import { SessionManager, SessionResidentRefusalError } from "./session-manager.ts";
 
 /**
  * Result returned by runtime creation.
@@ -335,15 +335,19 @@ export class AgentSessionRuntime {
 			const sourceManager = SessionManager.open(currentSessionFile, sessionDir);
 			// R1 guarded fork for conversed branches: reserve/own/validate the
 			// destination under exclusive guard before publishing. Branches
-			// without a conversation return undefined here (pending-init
-			// transaction not implemented) and keep the sync fallback, which
-			// creates no file until the first append.
+			// without a conversation return undefined here: refuse typed
+			// BEFORE any publish (PARTIAL state for dot 2 — the full
+			// pending-initialization transaction per R1 is not implemented;
+			// the old sync fallback could half-create the destination and
+			// wedge first-flush retries with EEXIST).
 			const guardedForkPath = await SessionManager.forkBranchedSessionGuarded(sourceManager, targetLeafId);
-			const forkedSessionPath = guardedForkPath ?? sourceManager.createBranchedSession(targetLeafId);
-			if (!forkedSessionPath) {
-				throw new Error("Failed to create forked session");
+			if (!guardedForkPath) {
+				throw new SessionResidentRefusalError(
+					"forkRequiresGuard",
+					"fork before the first message requires the pending-initialization transaction (not yet implemented)",
+				);
 			}
-			const sessionManager = guardedForkPath ? SessionManager.open(forkedSessionPath, sessionDir) : sourceManager;
+			const sessionManager = SessionManager.open(guardedForkPath, sessionDir);
 			await this.teardownCurrent("fork", sessionManager.getSessionFile());
 			this.apply(
 				await this.createRuntime({

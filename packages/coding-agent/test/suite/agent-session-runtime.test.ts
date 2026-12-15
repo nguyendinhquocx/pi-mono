@@ -1,4 +1,4 @@
-import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
@@ -373,12 +373,16 @@ describe("AgentSessionRuntime characterization", () => {
 
 		events.length = 0;
 		await runtime.session.prompt("hello");
-		const userMessage = runtime.session.getUserMessagesForForking()[0]!;
+		await runtime.session.prompt("again");
+		// Fork before the second user message: the retained path already has a
+		// conversation, so the guarded protocol can publish it. (Forking before
+		// the FIRST message is typed-refused pending the dot-2 transaction.)
+		const userMessage = runtime.session.getUserMessagesForForking()[1]!;
 		const previousSessionFile = runtime.session.sessionFile;
 
 		const successResult = await runtime.fork(userMessage.entryId);
 		expect(successResult.cancelled).toBe(false);
-		expect(successResult.selectedText).toBe("hello");
+		expect(successResult.selectedText).toBe("again");
 		await runtime.session.bindExtensions({});
 		expect(events).toEqual([
 			{ type: "session_before_fork", entryId: userMessage.entryId, position: "before" },
@@ -452,6 +456,22 @@ describe("AgentSessionRuntime characterization", () => {
 						: undefined,
 			})),
 		).toEqual(beforeMessages);
+	});
+
+	it("C6 refuses fork before the first message typed (pending-init PARTIAL), creating no destination file", async () => {
+		const { runtime } = await createRuntimeForTest(() => {});
+		await runtime.session.prompt("hello");
+		const previousSessionFile = runtime.session.sessionFile;
+		const sessionDir = runtime.session.sessionManager.getSessionDir();
+		const filesBefore = readdirSync(sessionDir).filter((n) => n.endsWith(".jsonl"));
+		// First entry after the header is setup-only (no conversation on its path).
+		const firstEntry = runtime.session.sessionManager.getEntries()[0]!;
+		expect(firstEntry.type).toBe("model_change");
+		await expect(runtime.fork(firstEntry.id, { position: "at" })).rejects.toMatchObject({
+			code: "forkRequiresGuard",
+		});
+		expect(runtime.session.sessionFile).toBe(previousSessionFile);
+		expect(readdirSync(sessionDir).filter((n) => n.endsWith(".jsonl"))).toEqual(filesBefore);
 	});
 
 	it("duplicates the current active branch in-memory when forking at the current position", async () => {

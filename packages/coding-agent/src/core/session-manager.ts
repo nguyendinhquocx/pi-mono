@@ -4008,36 +4008,24 @@ export class SessionManager {
 	createBranchedSession(leafId: string): string | undefined {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
-		// Direct sync fork of an evicted manager cannot pre-acquire exclusive
+		// Direct sync fork of a persisted manager cannot pre-acquire exclusive
 		// ownership of the destination (declared narrow breaking change,
-		// SPEC-2026-12-15 R1): refuse typed before any manager mutation. The
-		// runtime persisted path opens a fresh full manager from disk and is
-		// unaffected. Resync full residency first to fork an evicted session.
+		// SPEC-2026-12-15 R1): refuse typed before any manager mutation,
+		// fully resident or evicted alike. Persisted forking goes through
+		// the async guarded protocol (forkBranchedSessionGuarded) at the
+		// runtime caller; in-memory managers keep this synchronous path.
+		if (this.persist) {
+			throw new SessionResidentRefusalError(
+				"forkRequiresGuard",
+				"direct fork of a persisted session requires the guarded fork protocol; use forkBranchedSessionGuarded",
+			);
+		}
 		if (!this.isFullyResident()) {
 			throw new SessionResidentRefusalError(
 				"forkRequiresGuard",
 				"direct fork of an evicted session requires guard pre-acquire; resync full residency first",
 			);
 		}
-		if (this.persist) {
-			const candidate = this.#buildPersistedBranchedCandidate(leafId);
-			this.fileEntries = candidate.fileEntries;
-			this.sessionId = candidate.newSessionId;
-			this.sessionFile = candidate.newSessionFile;
-			this._buildIndex();
-			// Use the same rule as _persist(): write now if the branched path already
-			// has a conversation, otherwise let _persist() create the file later.
-			if (candidate.hasConversation) {
-				this._rewriteFile();
-				this.flushed = true;
-			} else {
-				this.flushed = false;
-			}
-			this.residentSettings = this.#computeSettingsFromResidentPath();
-			this.#bumpGeneration();
-			return candidate.newSessionFile;
-		}
-
 		const { header, newSessionId, pathWithoutLabels, labelsToWrite } = this.#computeBranchHead(leafId);
 		const pathEntryIds = new Set(pathWithoutLabels.map((e) => e.id));
 

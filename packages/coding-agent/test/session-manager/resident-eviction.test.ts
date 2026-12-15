@@ -74,7 +74,8 @@ import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, use
  * - RPC dist-spawn e2e: NOT run (needs dist + API key; rpc.test.ts skips).
  *   Session-layer RPC contract test below mirrors rpc-mode handlers.
  * - Retained/Latency ABBA measurement: NOT MEASURED (INCONCLUSIVE).
- * - Pre-existing baseline failures (verified at 617512824e/49dc3f6c2e):
+ * - Pre-existing baseline failures (receipt: p1-baseline-receipt.md in
+ *   this directory, file-swap runs at 617512824e and 49dc3f6c2e):
  *   cache-warmer (2), session-context-edit toBe (1), runtime settle (1).
  */
 
@@ -1596,6 +1597,28 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		const result = await SessionManager.forkBranchedSessionGuarded(manager, modelEntry.id);
 		expect(result).toBeUndefined();
 		expect(readdirSync(join(root, "sessions"))).toEqual(dirBefore);
+	});
+
+	it("C1 direct sync fork of a fully-resident persisted manager refuses typed before any mutation", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		expect(manager.isFullyResident()).toBe(true);
+		const bytesBefore = readFileSync(file);
+		const sessionIdBefore = manager.getSessionId();
+		const leafBefore = manager.getLeafId();
+		let caught: unknown;
+		try {
+			manager.createBranchedSession(leafBefore!);
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("forkRequiresGuard");
+		expect(manager.getSessionId()).toBe(sessionIdBefore);
+		expect(manager.getLeafId()).toBe(leafBefore);
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 	});
 
 	it("A4 guarded fork: unknown leaf rejects before any destination is reserved", async () => {

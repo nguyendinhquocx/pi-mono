@@ -413,10 +413,10 @@ describe("loadEntriesFromFile", () => {
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 	});
 
-	// Fix A2: createBranchedSession rewrites the branched file, which subsumes
-	// any pending newline repair — the flag must not stay stale for the next
-	// append on the branched file.
-	it("clears a pending newline repair when a branched session is rewritten", () => {
+	// Fix A2: the guarded branched publish rewrites the branched file, which
+	// subsumes any pending newline repair — appending on the branched file
+	// must not fold a stale newline.
+	it("clears a pending newline repair when a branched session is rewritten (guarded protocol)", async () => {
 		const file = join(tempDir, "branch-flags.jsonl");
 		const legacyHeader = JSON.stringify({
 			type: "session",
@@ -446,10 +446,10 @@ describe("loadEntriesFromFile", () => {
 		// id exposed by the opened manager, not the pre-migration fixture id.
 		const loadedEntries = sm.getEntries();
 		const leafId = loadedEntries[loadedEntries.length - 1]!.id;
-		sm.setSessionOwnershipGuarded(true); // FAULT-INJECTION: guarded ownership for the direct-manager repair path (A2 classification)
-		const branchedPath = sm.createBranchedSession(leafId);
+		const branchedPath = await SessionManager.forkBranchedSessionGuarded(sm, leafId);
 		expect(branchedPath).toBeTruthy();
-		sm.appendMessage(userMsg("three"));
+		const branched = SessionManager.open(branchedPath!, tempDir);
+		branched.appendMessage(userMsg("three"));
 		const raw = readFileSync(branchedPath!, "utf8");
 		expect(raw).not.toContain("\n\n");
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();

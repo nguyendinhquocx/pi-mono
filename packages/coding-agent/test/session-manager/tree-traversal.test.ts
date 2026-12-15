@@ -480,36 +480,24 @@ describe("createBranchedSession", () => {
 		expect(entries.map((e) => e.id)).toEqual([id1, id2, id4, id5]);
 	});
 
-	it("does not duplicate entries when forking from before the first user message", () => {
-		const tempDir = join(tmpdir(), `session-fork-dedup-${Date.now()}`);
-		mkdirSync(tempDir, { recursive: true });
+	it("does not duplicate entries when forking from before the first user message (in-memory; persisted fork-before-first-message is guarded-refused)", () => {
+		const session = SessionManager.inMemory();
+		const modelChangeId = session.appendModelChange("anthropic", "claude-sonnet-4-6");
+		session.appendMessage(userMsg("first question"));
+		session.appendMessage(assistantMsg("first answer"));
 
-		try {
-			// Create a persisted session with a couple of turns
-			const session = SessionManager.create(tempDir, tempDir);
-			const modelChangeId = session.appendModelChange("anthropic", "claude-sonnet-4-6");
-			session.appendMessage(userMsg("first question"));
-			session.appendMessage(assistantMsg("first answer"));
+		// Fork from a setup entry (no user or assistant message in the branched path)
+		const result = session.createBranchedSession(modelChangeId);
+		expect(result).toBeUndefined();
 
-			// Fork from a setup entry (no user or assistant message in the branched path)
-			const newFile = session.createBranchedSession(modelChangeId);
-			expect(newFile).toBeDefined();
+		session.appendMessage(userMsg("new question"));
 
-			// Nothing to save yet, so the file is created later by the first user message
-			expect(existsSync(newFile!)).toBe(false);
+		// Simulate extension adding entry before assistant (like preset on turn_start)
+		session.appendCustomEntry("preset-state", { name: "plan" });
+		session.appendMessage(assistantMsg("new answer"));
 
-			session.appendMessage(userMsg("new question"));
-			expect(existsSync(newFile!)).toBe(true);
-
-			// Simulate extension adding entry before assistant (like preset on turn_start)
-			session.appendCustomEntry("preset-state", { name: "plan" });
-			session.appendMessage(assistantMsg("new answer"));
-
-			// Exactly one header and each entry written once
-			expect(readSessionFileRoles(newFile!)).toEqual(["session", "model_change", "user", "custom", "assistant"]);
-		} finally {
-			rmSync(tempDir, { recursive: true, force: true });
-		}
+		// Exactly one of each entry in the branched path, in order
+		expect(session.getEntries().map((e) => e.type)).toEqual(["model_change", "message", "custom", "message"]);
 	});
 
 	it("preserves tool and summary usage across a file-backed reload", () => {
@@ -558,7 +546,7 @@ describe("createBranchedSession", () => {
 		}
 	});
 
-	it("writes file immediately when forking at a user message", () => {
+	it("writes file immediately when forking at a user message via the guarded protocol", async () => {
 		const tempDir = join(tmpdir(), `session-fork-with-user-${Date.now()}`);
 		mkdirSync(tempDir, { recursive: true });
 
@@ -567,10 +555,12 @@ describe("createBranchedSession", () => {
 			const id1 = session.appendMessage(userMsg("first question"));
 			session.appendMessage(assistantMsg("first answer"));
 
-			const newFile = session.createBranchedSession(id1);
+			const newFile = await SessionManager.forkBranchedSessionGuarded(session, id1);
+			expect(newFile).toBeDefined();
 			expect(existsSync(newFile!)).toBe(true);
 
-			session.appendMessage(assistantMsg("new answer"));
+			const forked = SessionManager.open(newFile!, tempDir);
+			forked.appendMessage(assistantMsg("new answer"));
 			expect(readSessionFileRoles(newFile!)).toEqual(["session", "user", "assistant"]);
 		} finally {
 			rmSync(tempDir, { recursive: true, force: true });
