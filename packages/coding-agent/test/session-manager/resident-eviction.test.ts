@@ -1332,6 +1332,72 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		}
 	});
 
+	it("A3 staleSnapshot: a session_before_tree handler mutating the tree aborts navigate typed, no silent retry", async () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager } = fixture;
+		markGuarded(manager);
+		const fakeModel = {
+			id: "faux-model",
+			name: "Faux",
+			api: "faux",
+			provider: "faux",
+			baseUrl: "http://localhost",
+			reasoning: false,
+			input: ["text"],
+			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
+			contextWindow: 200_000,
+			maxTokens: 4096,
+		};
+		const agent = new Agent({
+			streamFn: streamSimple,
+			initialState: {
+				model: fakeModel as never,
+				systemPrompt: "test",
+				tools: [],
+				thinkingLevel: "off",
+				messages: manager.buildSessionContext().messages,
+			},
+		});
+		const extensionsResult = await createTestExtensionsResult(
+			[
+				(pi) => {
+					pi.on("session_before_tree", async () => {
+						manager.appendMessage(userMsg("interloper"));
+					});
+				},
+			],
+			fixture.root,
+		);
+		const session = new AgentSession({
+			agent,
+			sessionManager: manager,
+			settingsManager: SettingsManager.create(fixture.root, fixture.root),
+			cwd: fixture.root,
+			modelRuntime: getModelRuntime(await createInMemoryModelRegistry(AuthStorage.inMemory())),
+			resourceLoader: createTestResourceLoader({ extensionsResult }),
+			initialActiveToolNames: [],
+		});
+		try {
+			await session.bindExtensions({ mode: "tui" });
+			(session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded = false;
+			const leafBefore = manager.getLeafId();
+			let caught: unknown;
+			try {
+				await session.navigateTree(fixture.pathIds[10]!);
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+			expect((caught as SessionResidentRefusalError).code).toBe("staleSnapshot");
+			// The handler's own append is the leaf; navigation did not commit.
+			expect(manager.getLeafId()).not.toBe(leafBefore);
+			expect(manager.getLeafId()).not.toBe(fixture.pathIds[10]);
+		} finally {
+			session.dispose();
+		}
+	});
+
 	it("_recordSelection falls back to resident settings when the only model evidence is a dropped physical assistant", async () => {
 		const root = join(tmpdir(), `pi-resident-record-${Date.now()}`);
 		mkdirSync(join(root, "sessions"), { recursive: true });

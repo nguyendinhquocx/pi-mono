@@ -8294,6 +8294,28 @@ export class AgentSession {
 		// baseline path below (incl. _restoreToolsFromTranscript) is exact.
 		if (!this.sessionManager.isFullyResident()) this.sessionManager.restoreFullResidency();
 
+		// Stale-snapshot pin (spec conflict policy): navigation awaits
+		// extension hooks and summarization network work; any other actor
+		// mutating the tree in between must abort the commit typed instead
+		// of navigating over a newer snapshot. Own mutations refresh the pin.
+		let pinnedGeneration = this.sessionManager.getGeneration();
+		let pinnedLeafId = this.sessionManager.getLeafId();
+		const assertNavigateNotStale = (): void => {
+			if (
+				this.sessionManager.getGeneration() !== pinnedGeneration ||
+				this.sessionManager.getLeafId() !== pinnedLeafId
+			) {
+				throw new SessionResidentRefusalError(
+					"staleSnapshot",
+					"session changed during tree navigation; refusing to commit navigation over a newer snapshot",
+				);
+			}
+		};
+		const refreshNavigatePin = (): void => {
+			pinnedGeneration = this.sessionManager.getGeneration();
+			pinnedLeafId = this.sessionManager.getLeafId();
+		};
+
 		const targetEntry = this.sessionManager.getEntry(targetId);
 		if (!targetEntry) {
 			throw new Error(`Entry ${targetId} not found`);
@@ -8413,6 +8435,7 @@ export class AgentSession {
 
 			// Switch leaf (with or without summary)
 			// Summary is attached at the navigation target position (newLeafId), not the old branch
+			assertNavigateNotStale();
 			let summaryEntry: BranchSummaryEntry | undefined;
 			if (summaryText) {
 				// Create summary at target position (can be null for root)
@@ -8424,23 +8447,31 @@ export class AgentSession {
 					summaryUsage,
 				);
 				summaryEntry = this.sessionManager.getEntry(summaryId) as BranchSummaryEntry;
+				refreshNavigatePin();
 
 				// Attach label to the summary entry
 				if (label) {
+					assertNavigateNotStale();
 					this.sessionManager.appendLabelChange(summaryId, label);
+					refreshNavigatePin();
 				}
 			} else if (newLeafId === null) {
 				// No summary, navigating to root - reset leaf
 				this.sessionManager.resetLeaf();
+				refreshNavigatePin();
 			} else {
 				// No summary, navigating to non-root
 				this.sessionManager.branch(newLeafId);
+				refreshNavigatePin();
 			}
 
 			// Attach label to target entry when not summarizing (no summary entry to label)
 			if (label && !summaryText) {
+				assertNavigateNotStale();
 				this.sessionManager.appendLabelChange(targetId, label);
+				refreshNavigatePin();
 			}
+			assertNavigateNotStale();
 
 			// Update finalized context from the canonical session projection.
 			this._refreshFinalizedContext();
