@@ -243,12 +243,16 @@ describe("resident eviction after compaction (production trigger path)", () => {
 		// Unregistered issuer cannot mint at all (AgentSession registers its
 		// own token in its constructor; arbitrary manager holders cannot).
 		expect(() => mintEvictionCertificate(manager, {})).toThrow(/not registered/);
+		// Certificates are one-shot: replaying a consumed certificate fails.
+		const replayCert = mintEvictionCertificate(manager, issuerFor(manager));
+		expect(manager.evictSummarizedPrefix(replayCert).evicted).toBe(true);
+		expect(manager.evictSummarizedPrefix(replayCert)).toMatchObject({
+			evicted: false,
+			reason: "invalid-certificate",
+		});
 		// The manager instance itself exposes no mint/register surface.
 		expect((manager as unknown as Record<string, unknown>).createEvictionCertificate).toBeUndefined();
 		expect((manager as unknown as Record<string, unknown>).registerEvictionIssuer).toBeUndefined();
-
-		const result = evict(manager);
-		expect(result.evicted).toBe(true);
 		assertReallyEvicted(fixture);
 	});
 
@@ -988,6 +992,28 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.getContentAnchor()).not.toBeNull();
 		manager.applyDeferredStartupRepairs();
 		expect(manager.hasDeferredStartupRepairs()).toBe(false);
+	});
+
+	it("FAULT-INJECTION competitor truncate-to-empty is still a revision change: known-anchor rewrite refuses", () => {
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager, file } = fixture;
+		markGuarded(manager);
+		expect(manager.getContentAnchor()).not.toBeNull();
+		writeFileSync(file, "");
+		(
+			manager as unknown as { deferredStartupRepair: { migrationRewrite: boolean } }
+		).deferredStartupRepair.migrationRewrite = true;
+		let caught: unknown;
+		try {
+			manager.applyDeferredStartupRepairs();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		// Refusal happened before truncate/write: the empty competitor state is untouched.
+		expect(readFileSync(file, "utf8")).toBe("");
 	});
 
 	it("FAULT-INJECTION append refusal (read-only transcript) invalidates the anchor; resync recovers", () => {
