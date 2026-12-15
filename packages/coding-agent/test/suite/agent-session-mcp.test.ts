@@ -1388,6 +1388,7 @@ describe("AgentSession MCP lazy connect", () => {
 			initialActiveToolNames?: string[];
 			sessionManager?: SessionManager;
 			toolsFor?: (serverName: string) => unknown[];
+			onPair?: (pair: ReturnType<typeof createFakeServer>) => void;
 		} = {},
 	) {
 		const spawned: string[] = [];
@@ -1412,6 +1413,7 @@ describe("AgentSession MCP lazy connect", () => {
 							listTools: options.toolsFor ? () => options.toolsFor!(entry.name) : undefined,
 						});
 						void pair.server.start();
+						options.onPair?.(pair);
 						return pair.client;
 					},
 				}),
@@ -1838,5 +1840,212 @@ describe("AgentSession MCP lazy connect", () => {
 		expect(spawned).toEqual(["late"]);
 		releaseClose?.();
 		await vi.waitFor(() => expect(spawned).toEqual(["late", "late"]));
+	});
+
+	it("connects every candidate when a script mixes a static call with a computed one", async () => {
+		const { harness, spawned } = await setupEntries([
+			{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+			{ name: "bar", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+		]);
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `await tools.mcp__foo__search({ query: "a" });
+const name = "mcp__bar__search";
+return (await tools[name]({ query: "b" })).structuredContent.hits;`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("mixed");
+		// The static access matches only foo, but the computed access may reach bar: the hook must
+		// connect every candidate before the snapshot, or the bar call would not be callable.
+		expect(counts(spawned)).toEqual({ bar: 1, foo: 1 });
+		expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+			"b guide",
+			"b faq",
+		]);
+	});
+
+	it("falls back to every candidate for an alias-computed tool name", async () => {
+		const { harness, spawned } = await setupEntries([
+			{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+			{ name: "bar", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },
+		]);
+		harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `const t = tools;
+const name = "mcp__bar__search";
+return (await t[name]({ query: "alias" })).structuredContent.hits;`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		await harness.session.prompt("alias");
+		expect(counts(spawned)).toEqual({ bar: 1, foo: 1 });
+		expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+			"alias guide",
+			"alias faq",
+		]);
+	});
+
+	it("reconnects exactly once after a transport drop for concurrent calls", async () => {
+		const pairs: Array<ReturnType<typeof createFakeServer>> = [];
+		const { harness, spawned } = await setupEntries(
+			[{ name: "docs", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" }],
+			{ onPair: (pair) => pairs.push(pair) },
+		);
+		const callBoth = (queries: [string, string]) => [
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `const rs = await Promise.allSettled([
+							tools.mcp__docs__search({ query: "${queries[0]}" }),
+							tools.mcp__docs__search({ query: "${queries[1]}" }),
+						]);
+						return rs.map((r) => r.status);`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		];
+		harness.setResponses(callBoth(["one", "two"]));
+		await harness.session.prompt("first");
+		expect(spawned).toEqual(["docs"]);
+
+		await pairs[0].server.close();
+		harness.setResponses(callBoth(["three", "four"]));
+		await harness.session.prompt("after drop");
+		// One reconnect transport serves both calls; no second retry closes the first client.
+		expect(spawned).toEqual(["docs", "docs"]);
+		expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+			"fulfilled",
+			"fulfilled",
+		]);
+	});
+
+	async function setupGatedReplacement() {
+		let api: ExtensionAPI | undefined;
+		const spawned: string[] = [];
+		let releaseClose: (() => void) | undefined;
+		let closeGate: Promise<void> | undefined;
+		let activeNow = 0;
+		let maxActiveNow = 0;
+		const harness = await createHarness({
+			initialActiveToolNames: [],
+			extensionFactories: [
+				(pi) => {
+					api = pi;
+				},
+				createCodemodeExtension(),
+				createMcpExtension({
+					loadConfig: () => ({ servers: [], errors: [] }),
+					createTransport: (entry) => {
+						spawned.push(entry.name);
+						activeNow++;
+						maxActiveNow = Math.max(maxActiveNow, activeNow);
+						const pair = createFakeServer([]);
+						void pair.server.start();
+						const originalClose = pair.client.close.bind(pair.client);
+						pair.client.close = async () => {
+							try {
+								if (closeGate) await closeGate;
+								await originalClose();
+							} finally {
+								activeNow--;
+							}
+						};
+						return pair.client;
+					},
+				}),
+			],
+		});
+		harnesses.push(harness);
+		await harness.session.bindExtensions({ uiContext: createTestUiContext() });
+		if (!api) throw new Error("No extension API");
+		return {
+			harness,
+			api,
+			spawned,
+			armGate: () => {
+				closeGate = new Promise<void>((resolve) => {
+					releaseClose = resolve;
+				});
+			},
+			release: () => {
+				const release = releaseClose;
+				closeGate = undefined;
+				release?.();
+			},
+			maxActive: () => maxActiveNow,
+		};
+	}
+
+	it("keeps a gated cleanup across unregister then register of the same name", async () => {
+		const gated = await setupGatedReplacement();
+		gated.api.registerMcpServer("late", { url: "http://v1.invalid", connect: "eager" });
+		await vi.waitFor(() => expect(gated.harness.session.getCallableToolNames()).toContain("mcp__late__search"));
+		expect(gated.spawned).toEqual(["late"]);
+
+		gated.armGate();
+		gated.api.unregisterMcpServer("late");
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		gated.api.registerMcpServer("late", { url: "http://v2.invalid", connect: "eager" });
+		await new Promise((resolve) => setTimeout(resolve, 50));
+		// The new generation is published but its transport must wait for the gated cleanup owned
+		// by the per-name registry, even though the unregister event already finished.
+		expect(gated.spawned).toEqual(["late"]);
+		gated.release();
+		await vi.waitFor(() => expect(gated.spawned).toEqual(["late", "late"]));
+		expect(gated.maxActive()).toBe(1);
+	});
+
+	it("does not clear a gated closing when a waiting caller aborts", async () => {
+		const gated = await setupGatedReplacement();
+		gated.api.registerMcpServer("late", { url: "http://v1.invalid", connect: "eager" });
+		await vi.waitFor(() => expect(gated.harness.session.getCallableToolNames()).toContain("mcp__late__search"));
+
+		gated.armGate();
+		gated.api.registerMcpServer("late", { url: "http://v2.invalid", connect: "eager" });
+		const callLate = () => [
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `return (await tools.mcp__late__search({ query: "z" })).structuredContent.hits;`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		];
+		gated.harness.setResponses(callLate());
+		const first = gated.harness.session.prompt("use late");
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		expect(gated.spawned).toEqual(["late"]);
+		gated.harness.session.abort();
+		await first.catch(() => undefined);
+
+		gated.harness.setResponses(callLate());
+		const second = gated.harness.session.prompt("use late again");
+		await new Promise((resolve) => setTimeout(resolve, 80));
+		// The aborted waiter did not surrender cleanup ownership: still one live transport.
+		expect(gated.spawned).toEqual(["late"]);
+		expect(gated.maxActive()).toBe(1);
+		gated.release();
+		await second;
+		await vi.waitFor(() => expect(gated.spawned).toEqual(["late", "late"]));
+		expect(gated.maxActive()).toBe(1);
+		expect(JSON.parse(getMessageText(toolResult(gated.harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
+			"z guide",
+			"z faq",
+		]);
 	});
 });

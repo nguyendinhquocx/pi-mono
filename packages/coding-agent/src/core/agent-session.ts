@@ -900,6 +900,11 @@ export class AgentSession {
 	 * that registers late still activates only under its recorded selection.
 	 */
 	private _restoredToolOwners = new Map<string, string>();
+	/**
+	 * Names explicitly dropped from the selection by a loadout change. Late registration must not
+	 * resurrect them through restore or first-discovery activation; naming one again clears it.
+	 */
+	private _deactivatedToolNames = new Set<string>();
 	private _usesDefaultTools: boolean;
 	private _defaultToolModifiers: string[];
 	/** Logical tool selection recorded before registry availability, allowlist, and exposure filters. */
@@ -2510,6 +2515,7 @@ export class AgentSession {
 	setActiveToolsByName(toolNames: string[], callerExtensionPath?: string): void {
 		this._throwIfSessionDataLocked();
 		const previousActive = this.getActiveToolNames();
+		const previousSelected = new Set(this._selectedToolNames);
 		// A replacement drops selected-but-unavailable intent; only an additive
 		// change over a non-empty active set preserves it. With an empty active set
 		// every() is vacuously true, which would union stale intent into a
@@ -2543,6 +2549,10 @@ export class AgentSession {
 					: []),
 			]),
 		];
+		for (const name of previousSelected) {
+			if (!toolNames.includes(name) && !unavailableSelection.includes(name)) this._deactivatedToolNames.add(name);
+		}
+		for (const name of toolNames) this._deactivatedToolNames.delete(name);
 		this._selectedToolNames = new Set([...toolNames, ...unavailableSelection]);
 		if (this._lateActivationToolNames) {
 			this._lateActivationToolNames = new Set(this._selectedToolNames);
@@ -2886,6 +2896,7 @@ export class AgentSession {
 		this._pendingToolNames.clear();
 		this._restoredToolNames.clear();
 		this._restoredToolOwners.clear();
+		this._deactivatedToolNames.clear();
 		const messages = this.sessionManager.buildSessionContext().messages;
 		const systemMessages = this.sessionManager
 			.getBranch()
@@ -2987,7 +2998,7 @@ export class AgentSession {
 	 * namespace owner when recorded. Names without an owner are left for the caller to resolve
 	 * from the registry after connecting its candidates.
 	 */
-	getRestoredToolOwners(): { names: string[]; owners: Record<string, string> } {
+	getRestoredToolOwners(): { names: string[]; owners: Record<string, string>; deactivatedNames: string[] } {
 		// Restored and pending names, plus selected names not registered yet (for example named
 		// explicitly via `--tools` on a fresh session), filtered to the live selection and allowlist.
 		const candidates = new Set([
@@ -3001,7 +3012,7 @@ export class AgentSession {
 			const owner = this._restoredToolOwners.get(name);
 			if (owner) owners[name] = owner;
 		}
-		return { names, owners };
+		return { names, owners, deactivatedNames: [...this._deactivatedToolNames] };
 	}
 
 	private _toolSelectionSnapshotEvent(): SystemMessage | undefined {
@@ -3237,6 +3248,10 @@ export class AgentSession {
 			// list instead of resurrecting a dropped tool on the next resume.
 			const previousSelection = new Set(this._selectedToolNames);
 			const replacementNames = new Set(result.systemPromptOptions.selectedTools);
+			for (const name of previousSelection) {
+				if (!replacementNames.has(name)) this._deactivatedToolNames.add(name);
+			}
+			for (const name of replacementNames) this._deactivatedToolNames.delete(name);
 			this._selectedToolNames = new Set();
 			if (this._lateActivationToolNames) {
 				this._lateActivationToolNames = new Set(result.systemPromptOptions.selectedTools);

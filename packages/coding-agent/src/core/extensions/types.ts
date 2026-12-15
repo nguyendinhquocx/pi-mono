@@ -2292,6 +2292,8 @@ export interface RestoredToolOwners {
 	names: string[];
 	/** Tool name to owning namespace name, for names whose owner was recorded. */
 	owners: Record<string, string>;
+	/** Names explicitly dropped from the selection; late registration must not resurrect them. */
+	deactivatedNames: string[];
 }
 
 export type GetRestoredToolOwnersHandler = () => RestoredToolOwners;

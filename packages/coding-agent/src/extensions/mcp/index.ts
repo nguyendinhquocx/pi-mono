@@ -313,6 +313,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		let pending: Promise<unknown> | undefined;
 		/** Whether a prompt already waited for the startup connections since the session started. */
 		let waitedForStartup = false;
+		/** Owner connects kicked off by a branch switch, including any wait on a closing generation. */
+		let treeConnects: Promise<void> | undefined;
 		const startupWaitMs = options.startupWaitMs ?? DEFAULT_STARTUP_WAIT_MS;
 		/** Working directory of the session, for stdio servers. */
 		let sessionCwd = process.cwd();
@@ -361,6 +363,24 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 
 		const connections = () => servers.flatMap((server) => (server.connection ? [server.connection] : []));
 		const findServer = (name: string) => servers.find((server) => server.entry.name === name);
+
+		/**
+		 * Latest cleanup chain per server name, across generations: unregistering and re-registering
+		 * (or a chain of replacements) must keep waiting for every earlier generation's transport to
+		 * close, even after the old server object left `servers`. Entries drop out once settled.
+		 */
+		const cleanups = new Map<string, Promise<void>>();
+		const chainCleanup = (name: string, cleanup: Promise<unknown>): Promise<void> => {
+			const chained = Promise.all([cleanups.get(name), cleanup]).then(() => undefined);
+			cleanups.set(name, chained);
+			void chained.finally(() => {
+				if (cleanups.get(name) === chained) cleanups.delete(name);
+			});
+			return chained;
+		};
+		/** Cleanup for one detached generation: its transport close, in-flight attempt, and prior chain. */
+		const generationCleanup = (server: McpServer): Promise<void> =>
+			Promise.all([server.connection?.close(), server.ready, server.closing]).then(() => undefined);
 
 		/** Servers extensions registered, except names `mcp.json` defines, which take precedence. */
 		const registeredServers = (): { servers: McpServer[]; overridden: string[] } => {
@@ -449,6 +469,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 		const registerTools = (connection: McpServerConnection) => {
 			const activeBefore = new Set(pi.getActiveTools());
 			const firstDiscovery = !serverTools.has(connection.entry.name);
+			let deactivatedNames = new Set<string>();
+			try {
+				deactivatedNames = new Set(pi.getRestoredToolOwners().deactivatedNames ?? []);
+			} catch {
+				// No accessor: fall back to core's own registration activation.
+			}
 			const server = connection.entry.name;
 			const entry = findServer(server)?.entry ?? connection.entry;
 			const description = entry.config.description?.trim();
@@ -523,6 +549,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				// them, still subject to core's allowlist/exposure filters in the loadout.
 				if (
 					definitions.get(name)?.exposure === "direct" &&
+					!deactivatedNames.has(name) &&
 					(firstDiscovery || withdrawn.delete(name)) &&
 					!active.has(name)
 				) {
@@ -745,22 +772,29 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			return ready;
 		};
 
-		/** Await a promise unless the caller's signal aborts first; failures settle as undefined. */
-		const settleWithin = async (promise: Promise<unknown>, signal?: AbortSignal): Promise<void> => {
+		/**
+		 * Await a promise unless the caller's signal aborts first. Returns whether the promise actually
+		 * settled: an aborted waiter must not treat the work as done (closing ownership stays put).
+		 */
+		const settleWithin = async (promise: Promise<unknown>, signal?: AbortSignal): Promise<boolean> => {
 			if (!signal) {
 				await promise.catch(() => undefined);
-				return;
+				return true;
 			}
-			if (signal.aborted) return;
+			if (signal.aborted) return false;
 			let onAbort: (() => void) | undefined;
-			await Promise.race([
-				promise.catch(() => undefined),
-				new Promise<void>((resolve) => {
-					onAbort = () => resolve();
+			const settled = await Promise.race([
+				promise.then(
+					() => true,
+					() => true,
+				),
+				new Promise<boolean>((resolve) => {
+					onAbort = () => resolve(false);
 					signal.addEventListener("abort", onAbort, { once: true });
 				}),
 			]);
 			if (onAbort) signal.removeEventListener("abort", onAbort);
+			return settled;
 		};
 
 		/**
@@ -778,7 +812,8 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					return false;
 				if (server.closing) {
 					const closing = server.closing;
-					await settleWithin(closing, signal);
+					const settled = await settleWithin(closing, signal);
+					if (!settled) return false;
 					if (server.closing === closing) server.closing = undefined;
 					continue;
 				}
@@ -877,6 +912,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			if (!url) return `MCP server "${server.entry.name}" does not use OAuth.`;
 			let connection = server.connection;
 			const ownedAttempt = !connection && !server.ready && !server.connecting;
+			let loginAttempt: symbol | undefined;
 			if (
 				!connection ||
 				connection.state === "connecting" ||
@@ -884,23 +920,38 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				connection.state === "failed"
 			) {
 				// Sign-in is an explicit action, so it may connect first: an unauthenticated server
-				// answers here with the needs-auth challenge the flow below consumes.
-				await ensureConnected(server, cancel);
+				// answers here with the needs-auth challenge the flow below consumes. Capture the
+				// attempt identity synchronously: a disable/re-enable or replacement during the wait
+				// installs a different attempt that this cancellation must not touch.
+				const ensuring = ensureConnected(server, cancel);
+				loginAttempt = server.attempt;
+				await ensuring;
 				connection = server.connection;
 			}
 			if (cancel?.aborted || session.signal.aborted) {
-				if (ownedAttempt) {
-					// This sign-in started the attempt, so cancelling it discards the half-open
-					// connection instead of leaving it running behind the cancelled flow. An
-					// attempt another caller started is shared and keeps running for them.
+				if (
+					ownedAttempt &&
+					loginAttempt !== undefined &&
+					server.attempt === loginAttempt &&
+					server.connection === connection
+				) {
+					// This sign-in started the attempt and it is still the current one, so cancelling
+					// discards the half-open connection through the cleanup registry (later connects
+					// wait on it) instead of leaving it running behind the cancelled flow. An attempt
+					// another caller started is shared and keeps running for them.
+					const owned = connection;
+					const ownedReady = server.ready;
 					server.attempt = undefined;
-					const owned = server.connection;
 					server.connection = undefined;
 					server.ready = undefined;
 					server.retry = undefined;
 					server.connecting = false;
 					server.discovered = false;
-					if (owned) await owned.close().catch(() => undefined);
+					server.closing = chainCleanup(
+						server.entry.name,
+						Promise.all([owned?.close().catch(() => undefined), ownedReady]),
+					);
+					await server.closing;
 				}
 				return "Sign-in cancelled.";
 			}
@@ -998,10 +1049,14 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 				server.connection = undefined;
 				server.discovered = false;
 				server.connecting = false;
-				if (connection) {
+				if (connection || server.closing) {
 					// A reconnect may already have detached its old client while awaiting transport
 					// shutdown. Closing the connection alone does not wait for that reconnect.
-					server.closing = Promise.all([connection.close(), server.ready]).then(() => undefined);
+					const priorClosing = server.closing;
+					server.closing = chainCleanup(
+						server.entry.name,
+						Promise.all([connection?.close(), server.ready, priorClosing]),
+					);
 				}
 				const closing = server.closing;
 				hideTools(server.entry.name);
@@ -1394,6 +1449,7 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			autoEnableCodemode = loaded.autoEnableCodemode ?? true;
 			warnedUnreachable = false;
 			waitedForStartup = false;
+			treeConnects = undefined;
 			sessionCwd = ctx.cwd;
 			modelRegistry = ctx.modelRegistry;
 			session = new AbortController();
@@ -1466,10 +1522,11 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					? [server.ready]
 					: [],
 			);
-			if (ready.length === 0) return;
+			const pendingOps = treeConnects ? [treeConnects] : [];
+			if (ready.length === 0 && pendingOps.length === 0) return;
 			let timer: NodeJS.Timeout | undefined;
 			const finished = await Promise.race([
-				Promise.all(ready).then(() => true),
+				Promise.all([...ready, ...pendingOps]).then(() => true),
 				new Promise<boolean>((resolve) => {
 					timer = setTimeout(() => resolve(false), startupWaitMs);
 				}),
@@ -1509,30 +1566,33 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					waiting = enabled.filter((server) => !server.discovered || server.connecting);
 				} else {
 					const matched = enabled.filter((server) => reachesServer(reach, server.entry.name));
-					if (matched.length > 0) {
+					// Per-access reach: any access that cannot be resolved statically (a computed
+					// bracket name, or `tools` used as a value — alias/destructuring) may reach a
+					// server the static words never named, so it forces the conservative fallback
+					// even when another access matched statically. Resource-tool accesses are
+					// resolved: they route at execute time by their real `server` argument.
+					const rawCode = (event.input as Record<string, unknown>).code;
+					const code = typeof rawCode === "string" ? rawCode : "";
+					const accesses = [...code.matchAll(/\btools\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*([^\]]*)\])/g)];
+					const isStaticLiteralBracket = (expr: string) => /^["'][^"']*["']\s*$/.test(expr.trim());
+					const isResourceBracket = (expr: string) =>
+						/^["'](?:list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)["']\s*$/.test(expr.trim());
+					const hasDynamicBracket = accesses.some(
+						([, , bracket]) => bracket !== undefined && !isStaticLiteralBracket(bracket),
+					);
+					const toolsWordCount = (code.match(/\btools\b/g) ?? []).length;
+					const dynamicUnresolved = hasDynamicBracket || toolsWordCount > accesses.length;
+					const onlyResourceAccess =
+						accesses.length > 0 &&
+						accesses.every(([, prop, bracket]) =>
+							prop ? RESOURCE_TOOL_NAMES.has(prop) : bracket ? isResourceBracket(bracket) : false,
+						);
+					if (dynamicUnresolved) {
+						waiting = enabled;
+					} else if (matched.length > 0) {
 						waiting = matched;
-					} else {
-						// No namespace is derivable from the source. Only a script that actually reaches
-						// for tools by a computed name (`tools[name]`, an `mcp__` fragment) may need a
-						// server it did not name; connect every candidate for those, and leave plain
-						// scripts that never touch tools alone. A script whose tool accesses are all
-						// resource tools is not dynamic MCP reach: the resource execute routes by its
-						// real `server` argument instead of preconnecting everyone here.
-						const rawCode = (event.input as Record<string, unknown>).code;
-						const code = typeof rawCode === "string" ? rawCode : "";
-						const accesses = [...code.matchAll(/\btools\s*(?:\.\s*([A-Za-z_$][\w$]*)|\[\s*([^\]]*)\])/g)];
-						const isResourceBracket = (expr: string) =>
-							/^["'](?:list_mcp_resources|list_mcp_resource_templates|read_mcp_resource)["']\s*$/.test(
-								expr.trim(),
-							);
-						const onlyResourceAccess =
-							accesses.length > 0 &&
-							accesses.every(([, prop, bracket]) =>
-								prop ? RESOURCE_TOOL_NAMES.has(prop) : bracket ? isResourceBracket(bracket) : false,
-							);
-						const reachesToolsDynamically =
-							!onlyResourceAccess && (accesses.length > 0 || code.includes("mcp__"));
-						waiting = reachesToolsDynamically ? enabled : [];
+					} else if (!onlyResourceAccess && code.includes("mcp__")) {
+						waiting = enabled;
 					}
 				}
 			} else if (RESOURCE_TOOL_NAMES.has(tool.name)) {
@@ -1565,14 +1625,14 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			servers = servers.filter((server) => !removed.includes(server));
 			for (const server of removed) hideTools(server.entry.name);
 			const added = registered.servers.filter((server) => !findServer(server.entry.name));
-			// A replacement must not open its transport while the old one is still closing: attach
-			// the old cleanup to the new server before publishing it, and every connect path waits
-			// on `closing` first.
-			const removedByName = new Map(removed.map((server) => [server.entry.name, server]));
+			// A replacement must not open its transport while the old one is still closing: chain
+			// every removed generation into the per-name cleanup registry and attach the pending
+			// chain to the new server before publishing it, so every connect path waits first —
+			// including replacements registered in a later event after an unregister.
+			for (const server of removed) chainCleanup(server.entry.name, generationCleanup(server));
 			for (const server of added) {
-				const replaced = removedByName.get(server.entry.name);
-				if (replaced)
-					server.closing = Promise.all([replaced.connection?.close(), replaced.ready]).then(() => undefined);
+				const pending = cleanups.get(server.entry.name);
+				if (pending) server.closing = pending;
 			}
 			servers.push(...added);
 			emitChange();
@@ -1607,15 +1667,23 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			const owners = restoredOwnerServers();
 			if (owners.length === 0) return;
 			waitedForStartup = false;
-			void Promise.allSettled(owners.map((server) => ensureConnected(server, ctx.signal)));
+			const operation = Promise.allSettled(owners.map((server) => ensureConnected(server, ctx.signal))).then(
+				() => undefined,
+			);
+			treeConnects = treeConnects ? Promise.all([treeConnects, operation]).then(() => undefined) : operation;
 		});
 
 		pi.on("session_shutdown", async () => {
 			session.abort();
 			const closing = connections();
+			const pendingCleanups = [...cleanups.values()];
 			servers = [];
 			emitChange();
-			await Promise.all([...backgroundActions, ...closing.map((connection) => connection.close())]);
+			await Promise.all([
+				...backgroundActions,
+				...closing.map((connection) => connection.close()),
+				...pendingCleanups,
+			]);
 		});
 
 		pi.registerCommand("mcp", {
