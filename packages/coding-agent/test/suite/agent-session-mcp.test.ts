@@ -1767,9 +1767,9 @@ describe("AgentSession MCP lazy connect", () => {
 			fauxAssistantMessage("done"),
 		]);
 		await harness.session.prompt("list a via globalThis");
-		// The globalThis signal preconnects every candidate (accepted conservative cost), but the
-		// resource execute still routes by the real `server` argument and returns only a's listing.
-		expect(counts(spawned)).toEqual({ a: 1, b: 1 });
+		// The resource script names no MCP namespace, so no signal fires and nothing preconnects;
+		// the resource execute routes by the real `server` argument and returns only a's listing.
+		expect(counts(spawned)).toEqual({ a: 1 });
 		expect(JSON.parse(getMessageText(toolResult(harness, "codemode")).split("\n").at(-1) ?? "")).toEqual([
 			"docs://intro",
 		]);
@@ -2292,8 +2292,9 @@ return (await t[name]({ query: "alias" })).structuredContent.hits;`,
 			'const unused = "mcp__foo__search"; return (await globalThis["to" + "ols"]["mcp__" + "bar__search"]({ query: "glob" })).structuredContent.hits;',
 			'await tools.mcp__foo__search({ query: "a" }); return (await globalThis["to" + "ols"]["mcp__" + "bar__search"]({ query: "mixglob" })).structuredContent.hits;',
 			'await tools.mcp__foo__search({ query: "a" }); const g = globalThis; return (await g["to" + "ols"]["mcp__" + "bar__search"]({ query: "aliasg" })).structuredContent.hits;',
+			'await tools.mcp__foo__search({ query: "a" }); const g = globalThis; const t = Reflect.get(g, ["to", "ols"].join("")); const name = ["mcp__", "bar__search"].join(""); return (await Reflect.get(t, name)({ query: "join" })).structuredContent.hits;',
 		];
-		const queries = ["esc", "dot", "tpl", "cat", "root", "rootx", "cp", "glob", "mixglob", "aliasg"];
+		const queries = ["esc", "dot", "tpl", "cat", "root", "rootx", "cp", "glob", "mixglob", "aliasg", "join"];
 		for (const [index, code] of codes.entries()) {
 			const { harness, spawned } = await setupEntries([
 				{ name: "foo", config: { url: "http://unused.invalid", exposure: "codemode" }, source: "test" },

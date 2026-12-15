@@ -1627,7 +1627,14 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 					// conservative fallback (connect every candidate before the snapshot). A script
 					// with neither an `mcp__` literal nor any recognizable access shape remains the
 					// documented fully-dynamic limitation — these signals make no claim about it.
-					const hasGlobalThisAccess = /\bglobalThis\s*(?:\.|\[)/.test(code);
+					const mentionsMcp = code.includes("mcp__") || matched.length > 0;
+					// `globalThis` anywhere (alias assignments included, not just member/bracket
+					// access), Reflect member access, and `.join(` name assembly are all unproven
+					// access paths when the script mentions MCP at all. Over-connecting for an
+					// unrelated globalThis/Reflect/join mention is the accepted conservative cost.
+					const hasGlobalThisToken = mentionsMcp && /\bglobalThis\b/.test(code);
+					const hasReflectAccess = mentionsMcp && /\bReflect\s*\./.test(code);
+					const hasJoinWithMcp = code.includes("mcp__") && code.includes(".join(");
 					const hasComputedNonToolsBracket =
 						code.includes("mcp__") &&
 						[...code.matchAll(/([A-Za-z_$][\w$]*)\s*\[\s*([^\]]*)\]/g)].some(
@@ -1640,7 +1647,12 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 						/\+\s*'[^']*mcp__/.test(code);
 					const hasEvalOrFunction = /\b(?:eval|Function)\s*\(/.test(code);
 					const hasUnprovenSignal =
-						hasGlobalThisAccess || hasComputedNonToolsBracket || hasMcpConcatenation || hasEvalOrFunction;
+						hasGlobalThisToken ||
+						hasReflectAccess ||
+						hasJoinWithMcp ||
+						hasComputedNonToolsBracket ||
+						hasMcpConcatenation ||
+						hasEvalOrFunction;
 					const toolsWordCount = (code.match(/\btools\b/g) ?? []).length;
 					const dynamicUnresolved =
 						hasDynamicBracket ||
