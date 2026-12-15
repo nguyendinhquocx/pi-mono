@@ -930,6 +930,10 @@ describe("MCP idle disconnect", () => {
 		expireFor?: (name: string) => boolean;
 		/** Fail the initialize request so the connect itself fails. */
 		failInitialize?: boolean;
+		/** Throw auth-required for calls to this tool, optionally held at a gate first. */
+		authFailFor?: (name: string) => boolean;
+		authGate?: Promise<void>;
+		onAuthEntered?: (name: string) => void;
 		/** Transport close waits on this gate; `onCloseEntered` fires when the close is entered. */
 		closeGate?: Promise<void>;
 		onCloseEntered?: () => void;
@@ -1008,6 +1012,21 @@ describe("MCP idle disconnect", () => {
 				return send(message);
 			};
 		}
+		if (options.authFailFor) {
+			const send = pair.client.send.bind(pair.client);
+			pair.client.send = async (message: JsonRpcMessage) => {
+				const name =
+					"method" in message && message.method === "tools/call"
+						? (message.params as { name: string }).name
+						: undefined;
+				if (name !== undefined && options.authFailFor!(name)) {
+					options.onAuthEntered?.(name);
+					if (options.authGate) await options.authGate;
+					throw new McpAuthRequiredError(new Response(null, { status: 401 }));
+				}
+				return send(message);
+			};
+		}
 		if (options.expireFor) {
 			const send = pair.client.send.bind(pair.client);
 			pair.client.send = async (message: JsonRpcMessage) => {
@@ -1027,26 +1046,30 @@ describe("MCP idle disconnect", () => {
 		const toolSnapshots: string[][] = [];
 		let opened = 0;
 		const pairs: ReturnType<typeof createIdleTransport>[] = [];
-		const connection = new McpServerConnection({
-			entry: { name: "fake", config, source: "test" },
-			cwd: process.cwd(),
-			createTransport: () => {
-				const gen = opened++;
-				events.push(`create:${gen}`);
-				const pair = createIdleTransport(gen, events, gens[gen]);
-				pairs.push(pair);
-				return pair.client;
-			},
-			credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
-			onTools: (current) => toolSnapshots.push(current.tools.map((tool) => tool.name)),
-		});
-		return { connection, events, pairs, toolSnapshots, opened: () => opened };
+		// After an idle eviction the coordinator mints a fresh connection object; `mint` mirrors
+		// that here (transport generations keep counting across objects).
+		const mint = () =>
+			new McpServerConnection({
+				entry: { name: "fake", config, source: "test" },
+				cwd: process.cwd(),
+				createTransport: () => {
+					const gen = opened++;
+					events.push(`create:${gen}`);
+					const pair = createIdleTransport(gen, events, gens[gen]);
+					pairs.push(pair);
+					return pair.client;
+				},
+				credentials: new McpOAuthCredentialStore(new InMemoryAuthStorageBackend()),
+				onTools: (current) => toolSnapshots.push(current.tools.map((tool) => tool.name)),
+			});
+		const connection = mint();
+		return { connection, mint, events, pairs, toolSnapshots, opened: () => opened };
 	}
 
 	const tool = (name: string) => ({ name, inputSchema: { type: "object" } });
 
 	it("idle-disconnects a discovery-only connection after the default 300s, keeps metadata, and rediscovers on reconnect", async () => {
-		const { connection, events, toolSnapshots, opened } = idleConnect({ command: "unused" }, [
+		const { connection, mint, events, toolSnapshots, opened } = idleConnect({ command: "unused" }, [
 			{ tools: [tool("echo")], instructions: "Gen0 instructions", resources: true },
 			{ tools: [tool("echo"), tool("extra")], instructions: "Gen1 instructions" },
 		]);
@@ -1070,19 +1093,23 @@ describe("MCP idle disconnect", () => {
 		expect(connection.hasResources).toBe(true);
 		expect(connection.error).toBeUndefined();
 
-		expect(await connection.callTool("echo", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo" }] });
+		// The evicted object never reopens itself; the coordinator mints a fresh connection object.
+		await expect(connection.callTool("echo", {}, {})).rejects.toThrow("idle-evicted");
+		const reconnected = mint();
+		expect(await reconnected.callTool("echo", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo" }] });
 		expect(opened()).toBe(2);
-		expect(connection.state).toBe("connected");
+		expect(reconnected.state).toBe("connected");
 		// Reconnect rediscovers tools and instructions instead of serving the idle cache.
-		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo", "extra"]);
-		expect(connection.instructions).toBe("Gen1 instructions");
+		expect(reconnected.tools.map((offered) => offered.name)).toEqual(["echo", "extra"]);
+		expect(reconnected.instructions).toBe("Gen1 instructions");
 		expect(toolSnapshots.at(-1)).toEqual(["echo", "extra"]);
 
 		// The timer restarts after the reconnect's lease releases.
 		await vi.advanceTimersByTimeAsync(300_000);
 		await flush();
-		expect(connection.state).toBe("idle");
+		expect(reconnected.state).toBe("idle");
 		expect(events).toContain("close:1");
+		await reconnected.close();
 		await connection.close();
 	});
 
@@ -1124,7 +1151,7 @@ describe("MCP idle disconnect", () => {
 		const enteredList = deferred();
 		const closeGate = deferred();
 		const enteredClose = deferred();
-		const { connection, pairs, toolSnapshots } = idleConnect({ command: "unused", idleTimeoutSeconds: 5 }, [
+		const { connection, mint, pairs, toolSnapshots } = idleConnect({ command: "unused", idleTimeoutSeconds: 5 }, [
 			{
 				tools: [tool("echo")],
 				refreshTools: (index) => (index >= 1 ? [tool("poison")] : [tool("echo")]),
@@ -1161,8 +1188,10 @@ describe("MCP idle disconnect", () => {
 		expect(connection.state).toBe("idle");
 		expect(connection.error).toBeUndefined();
 
-		expect(await connection.callTool("echo2", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo2" }] });
-		expect(connection.tools.map((offered) => offered.name)).toEqual(["echo2"]);
+		const reconnected = mint();
+		expect(await reconnected.callTool("echo2", {}, {})).toEqual({ content: [{ type: "text", text: "ok:echo2" }] });
+		expect(reconnected.tools.map((offered) => offered.name)).toEqual(["echo2"]);
+		await reconnected.close();
 		await connection.close();
 	});
 
@@ -1337,6 +1366,50 @@ describe("MCP idle disconnect", () => {
 		await closing;
 		expect(closed).toBe(true);
 		await expect(reconnecting).rejects.toThrow("shut down");
+	});
+
+	it("does not force-close a retired client when a sibling request fails auth", async () => {
+		const slow = deferred();
+		const enteredSlow = deferred();
+		const authGate = deferred();
+		const enteredAuth = deferred();
+		const { connection, events } = idleConnect(
+			{ url: "http://unused.invalid", idleTimeoutSeconds: 0, timeout: 3600 },
+			[
+				{
+					tools: [tool("slow"), tool("expire"), tool("authy")],
+					holdCall: (name) => (name === "slow" ? slow.promise : undefined),
+					onCallEntered: (name) => {
+						if (name === "slow") enteredSlow.resolve();
+					},
+					expireFor: (name) => name === "expire",
+					authFailFor: (name) => name === "authy",
+					authGate: authGate.promise,
+					onAuthEntered: () => enteredAuth.resolve(),
+				},
+				{ tools: [tool("expire")] },
+			],
+		);
+		// Three requests in flight on gen0: slow and authy are held; expire retires gen0 and retries gen1.
+		const slowCall = connection.callTool("slow", {}, {});
+		await enteredSlow.promise;
+		const authCall = connection.callTool("authy", {}, {});
+		void authCall.catch(() => undefined);
+		await enteredAuth.promise;
+		expect(await connection.callTool("expire", {}, {})).toEqual({ content: [{ type: "text", text: "ok:expire" }] });
+		expect(events).toContain("create:1");
+
+		// The auth failure drops the retired client through dropClient: it must not close under slow.
+		authGate.resolve();
+		await expect(authCall).rejects.toThrow(/requires sign-in/);
+		await flush();
+		expect(events).not.toContain("close:0");
+
+		slow.resolve();
+		expect(await slowCall).toEqual({ content: [{ type: "text", text: "ok:slow" }] });
+		await flush();
+		expect(events).toContain("close:0");
+		await connection.close();
 	});
 });
 

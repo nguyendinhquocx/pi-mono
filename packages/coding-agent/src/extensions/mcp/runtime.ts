@@ -285,6 +285,14 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 				() => this.getClient(),
 			);
 		if (this.closeBarrier) return this.closeBarrier.then(() => this.getClient());
+		// An idle-evicted object never reopens itself: the coordinator mints a fresh connection
+		// object (createConnection) instead. Every production request path re-resolves through
+		// `ensureConnected` first, so reaching this guard means a captured stale object was used.
+		if (this.idleEvictedFlag) {
+			return Promise.reject(
+				new Error(`MCP server "${this.entry.name}" was idle-evicted; a fresh connection must be created.`),
+			);
+		}
 		if (this.client?.connectionState === "connected") return Promise.resolve(this.client);
 		this.opening ??= this.open().finally(() => {
 			this.opening = undefined;
@@ -586,8 +594,14 @@ export class McpServerConnection implements McpToolCaller, McpResourceServer {
 		this.clearIdleTimer();
 		const wasCurrent = this.client === client;
 		if (wasCurrent) this.client = undefined;
-		if (this.retired.delete(client)) {
-			await this.closeRetired(client);
+		if (this.retired.has(client)) {
+			// A retired client with leases still in flight is never force-closed here: dropping it
+			// (e.g. an auth failure on a sibling request) must not cut the others off. It closes
+			// when its last lease drains, via the same path as retireClient.
+			if (!this.clientLeases.has(client)) {
+				this.retired.delete(client);
+				await this.closeRetired(client);
+			}
 			return;
 		}
 		if (!wasCurrent) {

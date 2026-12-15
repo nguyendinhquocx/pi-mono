@@ -2506,8 +2506,17 @@ describe("AgentSession MCP idle disconnect", () => {
 	 * real 2s timers (the fake-clock proof lives in the runtime tests); `waitForIdle` polls the
 	 * active count back to zero.
 	 */
-	async function setupIdle(entries: McpServerEntry[], options: { toolsFor?: (serverName: string) => unknown[] } = {}) {
+	async function setupIdle(
+		entries: McpServerEntry[],
+		options: {
+			toolsFor?: (serverName: string) => unknown[];
+			resources?: boolean;
+			initializeGateFor?: (serverName: string) => Promise<void> | undefined;
+		} = {},
+	) {
 		const spawned: string[] = [];
+		const events: string[] = [];
+		const activeByName = new Map<string, { active: number; max: number }>();
 		const calls: string[] = [];
 		const notifications: string[] = [];
 		let activeNow = 0;
@@ -2525,10 +2534,17 @@ describe("AgentSession MCP idle disconnect", () => {
 					loadConfig: () => ({ servers: entries, errors: [] }),
 					createTransport: (entry) => {
 						spawned.push(entry.name);
+						events.push(`create:${entry.name}`);
+						const byName = activeByName.get(entry.name) ?? { active: 0, max: 0 };
+						byName.active++;
+						byName.max = Math.max(byName.max, byName.active);
+						activeByName.set(entry.name, byName);
 						activeNow++;
 						maxActiveNow = Math.max(maxActiveNow, activeNow);
 						const pair = createFakeServer(calls, {
 							listTools: options.toolsFor ? () => options.toolsFor!(entry.name) : undefined,
+							resources: options.resources,
+							initializeGate: options.initializeGateFor?.(entry.name),
 						});
 						void pair.server.start();
 						const originalClose = pair.client.close.bind(pair.client);
@@ -2538,6 +2554,7 @@ describe("AgentSession MCP idle disconnect", () => {
 						pair.client.close = async () => {
 							const firstClose = !closeCounted;
 							closeCounted = true;
+							if (firstClose) events.push(`close:${entry.name}`);
 							try {
 								if (firstClose && closeGate) {
 									markEnteredClose?.();
@@ -2545,7 +2562,10 @@ describe("AgentSession MCP idle disconnect", () => {
 								}
 								await originalClose();
 							} finally {
-								if (firstClose) activeNow--;
+								if (firstClose) {
+									activeNow--;
+									byName.active--;
+								}
 							}
 						};
 						return pair.client;
@@ -2560,10 +2580,12 @@ describe("AgentSession MCP idle disconnect", () => {
 		return {
 			harness,
 			spawned,
+			events,
 			calls,
 			notifications,
 			active: () => activeNow,
 			maxActive: () => maxActiveNow,
+			maxActiveFor: (name: string) => activeByName.get(name)?.max ?? 0,
 			armCloseGate: () => {
 				enteredClose = new Promise<void>((resolve) => {
 					markEnteredClose = resolve;
@@ -2856,6 +2878,57 @@ describe("AgentSession MCP idle disconnect", () => {
 			"again guide",
 			"again faq",
 		]);
+	});
+
+	it("resource listing mints a fresh connection for a server evicted while a sibling was still connecting", async () => {
+		let releaseB!: () => void;
+		const bGate = new Promise<void>((resolve) => {
+			releaseB = resolve;
+		});
+		const idle = await setupIdle(
+			[
+				{
+					name: "a",
+					config: { url: "http://unused.invalid", exposure: "codemode", idleTimeoutSeconds: 1 },
+					source: "test",
+				},
+				{
+					name: "b",
+					config: { url: "http://unused.invalid", exposure: "codemode", idleTimeoutSeconds: 0 },
+					source: "test",
+				},
+			],
+			{ resources: true, initializeGateFor: (name) => (name === "b" ? bGate : undefined) },
+		);
+		idle.harness.setResponses([
+			fauxAssistantMessage(
+				[
+					fauxToolCall("codemode", {
+						code: `const listed = await tools.list_mcp_resources({}); return listed.resources.map((r) => r.server);`,
+					}),
+				],
+				{ stopReason: "toolUse" },
+			),
+			fauxAssistantMessage("done"),
+		]);
+		const prompting = idle.harness.session.prompt("list all resources");
+		try {
+			// A connects and idle-evicts while B is still gated in initialize.
+			await vi.waitFor(() => expect(idle.events).toContain("close:a"), { timeout: 6_000, interval: 25 });
+			expect(idle.spawned).toEqual(["a", "b"]);
+			releaseB();
+			await prompting;
+		} finally {
+			releaseB();
+		}
+		// A was minted fresh (second transport) for its listing request; no name ever overlapped.
+		expect(idle.spawned).toEqual(["a", "b", "a"]);
+		expect(idle.maxActiveFor("a")).toBe(1);
+		expect(idle.maxActiveFor("b")).toBe(1);
+		const servers = JSON.parse(
+			getMessageText(toolResult(idle.harness, "codemode")).split("\n").at(-1) ?? "[]",
+		) as string[];
+		expect([...servers].sort()).toEqual(["a", "b"]);
 	});
 
 	it("shutdown waits for an eviction in flight", async () => {

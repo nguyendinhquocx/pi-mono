@@ -65,6 +65,7 @@ import {
 	createMcpResourceToolDefinitions,
 	LIST_MCP_RESOURCE_TEMPLATES_TOOL,
 	LIST_MCP_RESOURCES_TOOL,
+	type McpResourceServer,
 	READ_MCP_RESOURCE_TOOL,
 } from "./resources.ts";
 import { loadMcpRuntime } from "./runtime.lazy.ts";
@@ -618,16 +619,44 @@ export function createMcpExtension(options: McpExtensionOptions = {}): Extension
 			servers.filter(
 				(server) => server.connection?.hasResources && isEnabled(server) && exposureOf(server.entry) !== "hidden",
 			);
-		const resourceServers = (): McpServerConnection[] =>
-			serversWithResources().flatMap((server) => (server.connection ? [server.connection] : []));
+		/**
+		 * A resource server that re-resolves the connection right before every request: a snapshot
+		 * taken at listing time may idle-evict (or be replaced) while sibling servers are still
+		 * connecting, and the captured object must never reopen its own transport —
+		 * `ensureConnected` mints a fresh connection object for an evicted server instead.
+		 */
+		const asResourceServer = (server: McpServer): McpResourceServer => {
+			const delegate = async (signal?: AbortSignal): Promise<McpServerConnection> => {
+				await ensureConnected(server, signal);
+				if (!servers.includes(server) || !isEnabled(server))
+					throw new Error(`MCP server "${server.entry.name}" is unavailable.`);
+				const current = server.connection;
+				if (!current) throw new Error(`MCP server "${server.entry.name}" is still starting.`);
+				return current;
+			};
+			return {
+				get name() {
+					return server.entry.name;
+				},
+				get timeoutMs() {
+					return server.connection?.timeoutMs ?? (server.entry.config.timeout ?? 60) * 1000;
+				},
+				resourcesPage: async (cursor, options) => (await delegate(options.signal)).resourcesPage(cursor, options),
+				resourceTemplatesPage: async (cursor, options) =>
+					(await delegate(options.signal)).resourceTemplatesPage(cursor, options),
+				allResources: async (options) => (await delegate(options.signal)).allResources(options),
+				allResourceTemplates: async (options) => (await delegate(options.signal)).allResourceTemplates(options),
+				readResource: async (uri, options) => (await delegate(options.signal)).readResource(uri, options),
+			};
+		};
+		const resourceServers = (): McpResourceServer[] => serversWithResources().map(asResourceServer);
 
 		/** Connect one named server for a resource call; it must then actually offer resources. */
 		const ensureResourceServer = async (name: string, signal?: AbortSignal) => {
 			const server = findServer(name);
 			if (!server || !isEnabled(server) || exposureOf(server.entry) === "hidden") return undefined;
 			await ensureConnected(server, signal);
-			const connection = server.connection;
-			return connection?.hasResources ? connection : undefined;
+			return server.connection?.hasResources ? asResourceServer(server) : undefined;
 		};
 		/** Connect every enabled non-hidden candidate for an unscoped resource listing. */
 		const ensureAllResourceServers = async (signal?: AbortSignal) => {
