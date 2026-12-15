@@ -6565,7 +6565,13 @@ export class AgentSession {
 			await this._publishDeferredTruncateRepairsUnderGuard(guard);
 		}
 		if (!this.sessionManager.hasTruncateClassDeferredRepairs()) {
-			this.sessionManager.applyDeferredStartupRepairs();
+			try {
+				this.sessionManager.applyDeferredStartupRepairs();
+			} catch (error) {
+				// Guard was lost during publish (downgrade failure): repairs
+				// stay pending degraded instead of failing session open.
+				if (!(error instanceof SessionResidentRefusalError)) throw error;
+			}
 		}
 	}
 
@@ -6601,9 +6607,15 @@ export class AgentSession {
 		} finally {
 			rmSync(snapshotPath, { force: true });
 			rmSync(candidatePath, { force: true });
-			// If downgrade fails the guard stays exclusive (more restrictive);
-			// the session keeps working under it rather than dropping ownership.
-			await guard.downgrade();
+			// Downgrade failure means ownership state is uncertain (the guard
+			// may have dropped its hold): enter the guard-lost path instead of
+			// continuing as guarded. Writes then refuse typed at the manager
+			// gates until a later _ensure reacquires the guard.
+			const downgraded = await guard.downgrade();
+			if (!downgraded.ok || !guard.isHeld) {
+				this._sessionAccessUnguarded = true;
+				this.sessionManager.noteGuardLost();
+			}
 		}
 	}
 

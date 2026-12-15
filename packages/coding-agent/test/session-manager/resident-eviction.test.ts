@@ -1256,6 +1256,52 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.getBranch().map((e) => e.id)).toEqual(entries.map((e) => e.id));
 	});
 
+	it("FAULT-INJECTION C4 downgrade failure after guarded publish enters guard-lost degraded path", async () => {
+		if (!TranscriptWriteGuard.isPlatformSupported()) return;
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-c4-"));
+		roots.push(dir);
+		const file = join(dir, "legacy.jsonl");
+		const legacy = [
+			JSON.stringify({ type: "session", id: "c4legacy", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "legacy", timestamp: 1 },
+			}),
+		];
+		writeFileSync(file, `${legacy.join("\n")}\n`);
+		const manager = SessionManager.open(file, dir);
+		expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
+		const session = await createLiteSession(manager, dir);
+		let heldGuard: TranscriptWriteGuard | undefined;
+		try {
+			const acquired = await TranscriptWriteGuard.acquire(file, { mode: "shared" });
+			expect(acquired.ok).toBe(true);
+			if (!acquired.ok) return;
+			const guard = acquired.guard;
+			heldGuard = guard;
+			const realDowngrade = guard.downgrade.bind(guard);
+			guard.downgrade = async () => {
+				await realDowngrade();
+				return { ok: false, code: "io_error", message: "FI downgrade failure" } as never;
+			};
+			(session as unknown as { _sessionAccessGuard: unknown })._sessionAccessGuard = guard;
+			(session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded = false;
+			await (
+				session as unknown as { _applyDeferredStartupRepairsGuarded: () => Promise<void> }
+			)._applyDeferredStartupRepairsGuarded();
+			// Publish succeeded (migration applied) but downgrade failed:
+			// session must be marked degraded/guard-lost, not silently guarded.
+			expect((session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded).toBe(true);
+			expect((manager as unknown as { ownership: string }).ownership).toBe("unguarded");
+			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(false);
+			expect(() => parseSessionTranscriptStrict(readFileSync(file, "utf8"))).not.toThrow();
+		} finally {
+			await heldGuard?.release().catch(() => undefined);
+			session.dispose();
+		}
+	});
+
 	it("A2 unguarded: newline-repair fold and repairs refuse typed rewriteRequiresOwnership; pure appends still allowed", () => {
 		// File without trailing newline -> pending newline repair at open.
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a2-"));
