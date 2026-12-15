@@ -4,7 +4,7 @@ import type { AgentSession } from "../../../core/agent-session.ts";
 import { areExperimentalFeaturesEnabled } from "../../../core/experimental.ts";
 import type { ContextUsage } from "../../../core/extensions/types.ts";
 import type { ReadonlyFooterDataProvider } from "../../../core/footer-data-provider.ts";
-import type { UsageTotals } from "../../../core/usage-totals.ts";
+import { addUsageToTotals, createUsageTotals, type UsageTotals } from "../../../core/usage-totals.ts";
 import { theme } from "../theme/theme.ts";
 
 /**
@@ -120,10 +120,33 @@ export class FooterComponent implements Component {
 		// Cumulative usage from ALL session entries (not just post-compaction
 		// messages) comes from the manager's incrementally maintained
 		// aggregates — identical totals without scanning or rehydrating
-		// entries on every frame (P1 resident eviction).
-		const aggregates = sessionManager.getUsageAggregates();
-		const usageTotals = aggregates.usageTotals;
-		const latestCacheHitRate = aggregates.latestCacheHitRate;
+		// entries on every frame (P1 resident eviction). Structural
+		// SessionManager doubles without the aggregates API fall back to the
+		// baseline scan so partial fakes keep working.
+		let usageTotals: UsageTotals;
+		let latestCacheHitRate: number | undefined;
+		if (typeof sessionManager.getUsageAggregates === "function") {
+			const aggregates = sessionManager.getUsageAggregates();
+			usageTotals = aggregates.usageTotals;
+			latestCacheHitRate = aggregates.latestCacheHitRate;
+		} else {
+			usageTotals = createUsageTotals();
+			for (const entry of sessionManager.getEntries()) {
+				if (entry.type === "usage") {
+					addUsageToTotals(usageTotals, entry.usage);
+				} else if (entry.type === "message" && entry.message.role === "assistant") {
+					addUsageToTotals(usageTotals, entry.message.usage);
+					const latestPromptTokens =
+						entry.message.usage.input + entry.message.usage.cacheRead + entry.message.usage.cacheWrite;
+					latestCacheHitRate =
+						latestPromptTokens > 0 ? (entry.message.usage.cacheRead / latestPromptTokens) * 100 : undefined;
+				} else if (entry.type === "message" && entry.message.role === "toolResult" && entry.message.usage) {
+					addUsageToTotals(usageTotals, entry.message.usage);
+				} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
+					addUsageToTotals(usageTotals, entry.usage);
+				}
+			}
+		}
 
 		// Calculate context usage from session (handles compaction correctly).
 		// After compaction, tokens are unknown until the next LLM response.

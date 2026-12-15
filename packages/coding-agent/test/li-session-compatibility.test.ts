@@ -209,15 +209,16 @@ describe("li session compatibility: known entry types stay loadable", () => {
 		expect(KNOWN_SESSION_ENTRY_TYPES.has("quantum_branch")).toBe(false);
 	});
 
-	it("still repairs the trailing newline for accepted sessions", () => {
+	it("reads an accepted session without trailing newline without modifying it (pure reader, SPEC-2026-12-15)", () => {
 		const filePath = writeSession(
 			"v3-no-newline.jsonl",
 			[HEADER(CURRENT_SESSION_VERSION), USER_MESSAGE("m1", "hello")],
 			false,
 		);
+		const before = readFileSync(filePath, "utf8");
 		const entries = loadEntriesFromFile(filePath);
 		expect(entries).toHaveLength(2);
-		expect(readFileSync(filePath, "utf8").endsWith("\n")).toBe(true);
+		expect(readFileSync(filePath, "utf8")).toBe(before);
 	});
 });
 
