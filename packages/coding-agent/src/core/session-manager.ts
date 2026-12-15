@@ -186,6 +186,8 @@ export interface ToolStateSummary {
 	previouslySelectedNames: string[];
 	hasDeltas: boolean;
 	currentToolNames: string[];
+	/** Whether the branch carries any system message at all (loadout early-exit parity). */
+	hasSystemMessages: boolean;
 }
 
 /** Full-history usage aggregates maintained incrementally so hot paths never scan entries. */
@@ -3149,6 +3151,7 @@ export class SessionManager {
 			],
 			hasDeltas: hasToolStateDeltas(systemMessages),
 			currentToolNames: getCurrentTools(systemMessages).map((tool) => tool.name),
+			hasSystemMessages: systemMessages.length > 0,
 		};
 	}
 

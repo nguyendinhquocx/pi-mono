@@ -198,7 +198,7 @@ import {
 	type TranscriptGuardErrorCode,
 	TranscriptWriteGuard,
 } from "./transcript-write-guard.ts";
-import { addUsageToTotals, combineUsage, createUsageTotals } from "./usage-totals.ts";
+import { combineUsage } from "./usage-totals.ts";
 import {
 	findLatestResponse,
 	getBranchSelection,
@@ -1173,9 +1173,20 @@ export class AgentSession {
 		return model?.provider === message.provider && model.id === message.model ? model : undefined;
 	}
 
+	/**
+	 * Branch for hot paths that only scan latest-of-type/tail state: resident
+	 * payloads when evicted (keep-set guarantees the needed entries), full
+	 * branch otherwise. Public `getBranch()` keeps full-history semantics.
+	 */
+	private _hotBranch(): SessionEntry[] {
+		return this.sessionManager.isFullyResident()
+			? this.sessionManager.getBranch()
+			: this.sessionManager.getResidentBranch();
+	}
+
 	/** Record the live model and thinking level on the current branch, so a resume restores them. */
 	private _recordSelection(): void {
-		const branch = this.sessionManager.getBranch();
+		const branch = this._hotBranch();
 		this._recordModelSelection(branch);
 		this._recordThinkingLevel(branch);
 	}
@@ -1347,7 +1358,7 @@ export class AgentSession {
 	private _exceedsCompactionThreshold(model: Model<any>, projection: SessionProjection): boolean {
 		if (model.contextWindow <= 0) return false;
 		return shouldCompact(
-			estimateProjectedContextTokens(projection, this.sessionManager.getBranch()).tokens,
+			estimateProjectedContextTokens(projection, this._hotBranch()).tokens,
 			model.contextWindow,
 			this.settingsManager.getCompactionSettings(this.model),
 		);
@@ -1419,7 +1430,7 @@ export class AgentSession {
 			// start a turn; extension messages can follow them, e.g. from before_agent_start.
 			const lastResponse = context.messages.findLastIndex((message) => message.role === "assistant");
 			const userTurn = context.messages.slice(lastResponse + 1).some((message) => message.role === "user");
-			const state = getVirtualModelState(this.sessionManager.getBranch(), model.provider, model.id);
+			const state = getVirtualModelState(this._hotBranch(), model.provider, model.id);
 			const route = await this._modelRuntime.resolveModel(model, convertToLlm(context.messages), {
 				reason: failed ? "retry" : userTurn ? "user" : "continuation",
 				thinkingLevel,
@@ -2898,21 +2909,35 @@ export class AgentSession {
 		this._restoredToolOwners.clear();
 		this._deactivatedToolNames.clear();
 		const messages = this.sessionManager.buildSessionContext().messages;
-		const systemMessages = this.sessionManager
-			.getBranch()
-			.flatMap((entry) => (entry.type === "message" && entry.message.role === "system" ? [entry.message] : []));
-		const snapshot = getLatestToolSelectionSnapshot(systemMessages);
-		const current = getCurrentSystemMessage(systemMessages);
-		if (!snapshot && !current && messages.length === 0) return;
+		// When evicted, the generation-keyed tool-state summary proven at the
+		// eviction swap (or rebuilt from the anchor-checked full branch)
+		// supplies exactly the inputs below; a stale summary is never served
+		// because getToolStateSummary rebuilds on generation mismatch.
+		const summary = this.sessionManager.isFullyResident() ? undefined : this.sessionManager.getToolStateSummary();
+		const systemMessages = summary
+			? []
+			: this.sessionManager
+					.getBranch()
+					.flatMap((entry) =>
+						entry.type === "message" && entry.message.role === "system" ? [entry.message] : [],
+					);
+		const snapshot = summary ? summary.latestSnapshot : getLatestToolSelectionSnapshot(systemMessages);
+		const hasCurrentSystemMessage = summary
+			? summary.hasSystemMessages
+			: getCurrentSystemMessage(systemMessages) !== undefined;
+		if (!snapshot && !hasCurrentSystemMessage && messages.length === 0) return;
 		this._selectedToolNames = new Set();
-		const knownNames = getTranscriptKnownToolNames(systemMessages);
-		const previouslySelectedNames = new Set(
-			systemMessages.flatMap((message) => message.toolSelectionSnapshot?.selectedNames ?? []),
-		);
+		const knownNames = summary ? new Set(summary.knownNames) : getTranscriptKnownToolNames(systemMessages);
+		const previouslySelectedNames = summary
+			? new Set(summary.previouslySelectedNames)
+			: new Set(systemMessages.flatMap((message) => message.toolSelectionSnapshot?.selectedNames ?? []));
 		const candidates = this._defaultCandidateNames().filter(
 			(name) => !knownNames.has(name) && !previouslySelectedNames.has(name),
 		);
-		const deltaHistory = hasToolStateDeltas(systemMessages);
+		const deltaHistory = summary ? summary.hasDeltas : hasToolStateDeltas(systemMessages);
+		const replayedCurrentToolNames = summary
+			? summary.currentToolNames
+			: getCurrentTools(systemMessages).map((tool) => tool.name);
 
 		let baseNames: string[];
 		if (snapshot) {
@@ -2938,7 +2963,7 @@ export class AgentSession {
 		} else {
 			// Legacy transcript without a snapshot: replay deltas when present; if there
 			// are none, keep the existing conservative default migration but do it silently.
-			const replayed = getCurrentTools(systemMessages).map((tool) => tool.name);
+			const replayed = replayedCurrentToolNames;
 			if (!deltaHistory) {
 				this._lateMergeDefaults = true;
 				baseNames = candidates;
@@ -2952,12 +2977,7 @@ export class AgentSession {
 		}
 		const names = applyToolModifiers(baseNames, modifiers);
 		// Keep upstream late-registration semantics for names actually recorded on this branch.
-		this._restoredToolNames = new Set(
-			applyToolModifiers(
-				getCurrentTools(systemMessages).map((tool) => tool.name),
-				modifiers,
-			),
-		);
+		this._restoredToolNames = new Set(applyToolModifiers(replayedCurrentToolNames, modifiers));
 		this._lateActivationToolNames = new Set(names);
 		this._lateKnownToolNames = new Set([...knownNames, ...previouslySelectedNames]);
 		this._pendingToolNames = new Set(names.filter((name) => this._isAllowedTool(name)));
@@ -5376,6 +5396,9 @@ export class AgentSession {
 			try {
 				// compaction_end listeners may submit queued prompts, so expose idle state before notifying them.
 				this._clearManualCompactionState();
+				// P1: settled manual compaction (refresh done in compact(), controller
+				// cleanup done above) is the single eviction trigger point.
+				if (outcome.result) this._evictSummarizedPrefixIfSettled();
 				this._emitCompactionEnd({
 					type: "compaction_end",
 					reason: "manual",
@@ -5763,6 +5786,7 @@ export class AgentSession {
 		let fromExtension = false;
 		let cancelledByExtension = false;
 		let continuation = false;
+		let compactionSucceeded = false;
 
 		try {
 			if (!model) {
@@ -5870,6 +5894,7 @@ export class AgentSession {
 				usage,
 				details,
 			};
+			compactionSucceeded = true;
 			this._emitCompactionEnd({ type: "compaction_end", reason, result, aborted: false, willRetry });
 
 			// willRetry continues the interrupted turn; otherwise the queued-message decision
@@ -5918,6 +5943,10 @@ export class AgentSession {
 			if (this._autoCompactionAbortController === abortController) {
 				this._autoCompactionAbortController = undefined;
 			}
+			// P1: controller cleanup for this compaction is done; evict before the
+			// terminal drain can admit new work (certificate generation then
+			// still matches the settled state).
+			if (started && compactionSucceeded) this._evictSummarizedPrefixIfSettled();
 			// Terminal dispatch runs after this compaction's controller clears so the drain does
 			// not see compaction as active. compaction_end listeners already ran above; queued
 			// work is admitted into the surviving run before its retry/continue decision.
@@ -6353,6 +6382,7 @@ export class AgentSession {
 
 	private _markSessionAccessUnguarded(message: string, options?: { silent?: boolean }): void {
 		this._sessionAccessUnguarded = true;
+		this.sessionManager.setSessionOwnershipGuarded(false);
 		if (this._sessionAccessFailure === message) return;
 		this._sessionAccessFailure = message;
 		if (options?.silent) {
@@ -6380,6 +6410,7 @@ export class AgentSession {
 			// Strict/bridge owners re-read the registry above; cached process-local guards
 			// cannot survive a successor claim just because the OS shared lock is still held.
 			this.sessionManager.applyDeferredStartupRepairs();
+			this._syncManagerOwnershipAfterGuard();
 			return;
 		}
 		this._acquireSessionOpenLeaseIfNeeded();
@@ -6475,11 +6506,44 @@ export class AgentSession {
 			return;
 		}
 		this._sessionAccessGuard = acquired.guard;
+		acquired.guard.onLost(() => {
+			this._sessionAccessUnguarded = true;
+			this.sessionManager.noteGuardLost();
+		});
 		this._sessionAccessUnguarded = false;
 		this._sessionAccessFailure = undefined;
 		// Guarded startup repairs: the shared guard is held, so the deferred
 		// newline repair / migration rewrite can finally touch the transcript.
 		this.sessionManager.applyDeferredStartupRepairs();
+		this._syncManagerOwnershipAfterGuard();
+	}
+
+	/**
+	 * Mirror guard reacquisition into the manager: a post-eviction guard loss
+	 * is healed only by a full resync (strict load + anchor reset); a plain
+	 * ownership flag flip never resurrects dropped payloads.
+	 */
+	private _syncManagerOwnershipAfterGuard(): void {
+		if (this.sessionManager.isGuardLost()) {
+			this.sessionManager.resyncAfterGuardReacquired();
+		} else {
+			this.sessionManager.setSessionOwnershipGuarded(true);
+		}
+	}
+
+	/**
+	 * P1 eviction trigger (settled compaction only): issue the idle
+	 * certificate synchronously at the settled point and let the manager
+	 * prove every precondition fail-open. Direct appendCompaction calls and
+	 * streaming/unguarded sessions never reach eviction through here.
+	 */
+	private _evictSummarizedPrefixIfSettled(): void {
+		try {
+			if (this._sessionAccessUnguarded || this.isStreaming) return;
+			this.sessionManager.evictSummarizedPrefix(this.sessionManager.createEvictionCertificate());
+		} catch {
+			// Eviction is fail-open by contract: compaction already persisted.
+		}
 	}
 
 	private _sessionDataRefused(code: SessionDataRefusalCode, message: string): SessionDataLeaseInspectionResult {
@@ -6943,6 +7007,23 @@ export class AgentSession {
 					currentFingerprint,
 				);
 			}
+			// Post-upgrade fingerprint gate (P1): while evicted, the bytes under
+			// the exclusive guard must also match the manager's independent
+			// content anchor (or be the owned candidate of an idempotent retry).
+			if (!this.sessionManager.isFullyResident()) {
+				const anchor = this.sessionManager.getContentAnchor();
+				if (
+					anchor !== null &&
+					currentFingerprint !== anchor &&
+					currentFingerprint !== claim.value.candidate_fingerprint
+				) {
+					return refuse(
+						"fingerprint_mismatch",
+						"current transcript does not match the manager content anchor",
+						currentFingerprint,
+					);
+				}
+			}
 			let candidateFingerprint: string;
 			try {
 				const candidateBytes = readFileSync(options.candidatePath);
@@ -7203,7 +7284,14 @@ export class AgentSession {
 			if (!verifiedJournal.ok) return refuse("registry_invalid", verifiedJournal.message);
 			const previousHeader = this.sessionManager.getHeader();
 			if (!previousHeader) return refuse("identity_changed", "current session header is missing");
-			const previousStage = buildStagedReload(previousHeader, this.sessionManager.getEntries(), "");
+			// Rollback pin (P1): when evicted, `getEntries()` would re-read the
+			// transcript through a plain handle that the exclusive byte-range
+			// lock denies. Pin previousStage from the guard snapshot bytes
+			// already staged/verified in this reload instead (never a second
+			// handle read under exclusive); fully resident keeps baseline.
+			const previousStage = this.sessionManager.isFullyResident()
+				? buildStagedReload(previousHeader, this.sessionManager.getEntries(), "")
+				: this.sessionManager.stageReload(decodeSessionBytesStrict(readFileSync(snapshotPath)));
 			const previousMessages = this.agent.state.messages;
 			const previousEntryIds = this._entryIdsByMessage;
 			try {
@@ -7228,6 +7316,14 @@ export class AgentSession {
 					code: "commit_error",
 					message: error instanceof Error ? error.message : String(error),
 				};
+			}
+			// Second eviction trigger (P1): staged reload committed + projection
+			// swapped + exclusive guard still held (verified pre-commit, no await
+			// since) → re-evict synchronously before listeners run.
+			try {
+				this.sessionManager.evictSummarizedPrefix(this.sessionManager.createEvictionCertificate());
+			} catch {
+				// Fail-open: reload already committed.
 			}
 			this._emit({
 				type: "session_data_reloaded",
@@ -8061,6 +8157,11 @@ export class AgentSession {
 			throw new Error("No model available for summarization");
 		}
 
+		// Cold full-history operation: restore full residency from the
+		// anchor-checked snapshot before lookup/summarize/restore so every
+		// baseline path below (incl. _restoreToolsFromTranscript) is exact.
+		if (!this.sessionManager.isFullyResident()) this.sessionManager.restoreFullResidency();
+
 		const targetEntry = this.sessionManager.getEntry(targetId);
 		if (!targetEntry) {
 			throw new Error(`Entry ${targetId} not found`);
@@ -8264,38 +8365,12 @@ export class AgentSession {
 	 * actually billed across the session.
 	 */
 	getSessionStats(): SessionStats {
-		let userMessages = 0;
-		let assistantMessages = 0;
-		let toolResults = 0;
-		let totalMessages = 0;
-		let toolCalls = 0;
-		const usageTotals = createUsageTotals();
-
-		for (const entry of this.sessionManager.getEntries()) {
-			if (entry.type === "usage") {
-				addUsageToTotals(usageTotals, entry.usage);
-			} else if ((entry.type === "branch_summary" || entry.type === "compaction") && entry.usage) {
-				addUsageToTotals(usageTotals, entry.usage);
-			}
-			if (entry.type !== "message") continue;
-			totalMessages++;
-			const message = entry.message;
-			if (message.role === "user") {
-				userMessages++;
-			} else if (message.role === "toolResult") {
-				toolResults++;
-				if (message.usage) {
-					addUsageToTotals(usageTotals, message.usage);
-				}
-			} else if (message.role === "assistant") {
-				assistantMessages++;
-				const assistantMsg = message as AssistantMessage;
-				if (Array.isArray(assistantMsg.content)) {
-					toolCalls += assistantMsg.content.filter((c) => c.type === "toolCall").length;
-				}
-				addUsageToTotals(usageTotals, assistantMsg.usage);
-			}
-		}
+		// Full-history aggregates are maintained incrementally by the manager
+		// (loads + central append point), so evicted payloads still count
+		// exactly and no full scan/rehydrate is needed here.
+		const aggregates = this.sessionManager.getUsageAggregates();
+		const { userMessages, assistantMessages, toolResults, totalMessages, toolCalls } = aggregates;
+		const usageTotals = aggregates.usageTotals;
 
 		return {
 			sessionFile: this.sessionFile,
@@ -8328,7 +8403,7 @@ export class AgentSession {
 		// We can only trust usage from an assistant that responded after the latest compaction.
 		// If no such assistant exists, context token count is unknown until the next LLM response.
 		const projection = this.sessionManager.buildSessionProjection();
-		const branch = this.sessionManager.getBranch();
+		const branch = this._hotBranch();
 		const latestCompaction = getLatestCompactionEntry(branch);
 
 		if (latestCompaction) {

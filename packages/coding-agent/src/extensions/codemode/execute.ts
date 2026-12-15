@@ -600,7 +600,10 @@ export async function executeCodemode(
 				return releaseCodemodeWorker;
 			},
 		});
-		const store = ctx ? readCodemodeStore(ctx.sessionManager.getBranch()) : {};
+		// Resident codemode snapshot (generation-keyed, delete-before-set
+		// replay semantics preserved by the manager): no full-branch replay
+		// or rehydrate per script run after eviction.
+		const store = ctx ? ctx.sessionManager.getCodemodeStoreSnapshot() : {};
 		result = await sandbox.execute(code, { signal, store });
 	} finally {
 		await sandbox?.close();
