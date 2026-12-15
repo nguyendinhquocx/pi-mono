@@ -1,5 +1,9 @@
+import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { describe, expect, it } from "vitest";
 import type { AgentSessionEvent } from "../../src/core/agent-session.ts";
+import { SessionManager } from "../../src/core/session-manager.ts";
 import { createHarness } from "./harness.ts";
 
 /**
@@ -18,7 +22,9 @@ import { createHarness } from "./harness.ts";
  */
 describe("P1 fallback branch: persist refusal during a run carries no transaction token", () => {
 	it("prompt with message_end persistence refused surfaces a baseline-shaped error without token fields", async () => {
-		const harness = await createHarness();
+		const root = mkdtempSync(join(tmpdir(), "pi-p1-fallback-"));
+		const persistedManager = SessionManager.create(root, join(root, "sessions"));
+		const harness = await createHarness({ sessionManager: persistedManager });
 		try {
 			const events: AgentSessionEvent[] = [];
 			harness.session.subscribe((event) => events.push(event));
@@ -78,8 +84,23 @@ describe("P1 fallback branch: persist refusal during a run carries no transactio
 			const afterEntries = harness.sessionManager.getEntries();
 			expect(afterEntries.filter((e) => e.type === "message" && e.message.role === "user")).toHaveLength(2);
 			expect(afterEntries.filter((e) => e.type === "message" && e.message.role === "assistant")).toHaveLength(1);
+
+			// Disk proof (persisted harness): the JSONL transcript itself holds
+			// exactly the two user entries and one assistant entry, and a fresh
+			// manager reopening it sees the same ids.
+			const sessionFile = persistedManager.getSessionFile()!;
+			const diskEntries = readFileSync(sessionFile, "utf8")
+				.trim()
+				.split("\n")
+				.map((line) => JSON.parse(line) as { type: string; id?: string; message?: { role?: string } })
+				.filter((e) => e.type === "message");
+			expect(diskEntries.filter((e) => e.message?.role === "user")).toHaveLength(2);
+			expect(diskEntries.filter((e) => e.message?.role === "assistant")).toHaveLength(1);
+			const reopened = SessionManager.open(sessionFile);
+			expect(reopened.getEntries().map((e) => e.id)).toEqual(afterEntries.map((e) => e.id));
 		} finally {
 			harness.cleanup();
+			rmSync(root, { recursive: true, force: true });
 		}
 	});
 });

@@ -1396,6 +1396,13 @@ export interface ReadSessionEntriesResult {
 	needsTrailingNewlineRepair: boolean;
 	/** Exact decoded text read for this result, so callers can anchor the content hash to the same buffer the entries came from. */
 	raw?: string;
+	/**
+	 * Incremental sha256 over the exact decoded stream of this read. Always
+	 * present for a non-empty read, including when `raw` was truncated for
+	 * size: callers adopt it as the anchor hash state so giant transcripts
+	 * never need a second, racy disk read to establish the anchor.
+	 */
+	rawHashState?: Hash;
 }
 
 /**
@@ -1411,11 +1418,12 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 
 	const entries: FileEntry[] = [];
 	const rawParts: string[] = [];
-	// Cap raw accumulation: beyond this the caller anchors from a re-read
-	// instead of materializing a second full copy of a giant transcript.
+	// Cap raw accumulation: beyond this only the incremental hash is kept
+	// (no second full copy of a giant transcript is materialized).
 	const RAW_ACCUMULATION_CAP = 64 * 1024 * 1024;
 	let rawLength = 0;
 	let rawTruncated = false;
+	const rawHashState = createHash("sha256");
 	let pending = "";
 	const fd = openSync(resolvedFilePath, "r");
 	try {
@@ -1427,6 +1435,7 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 			if (bytesRead === 0) break;
 
 			const decoded = decoder.write(buffer.subarray(0, bytesRead));
+			rawHashState.update(decoded, "utf8");
 			if (!rawTruncated) {
 				rawLength += decoded.length;
 				if (rawLength > RAW_ACCUMULATION_CAP) rawTruncated = true;
@@ -1445,6 +1454,7 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 		}
 
 		const tail = decoder.end();
+		rawHashState.update(tail, "utf8");
 		if (!rawTruncated && rawLength + tail.length <= RAW_ACCUMULATION_CAP) rawParts.push(tail);
 		else rawTruncated = true;
 		pending += tail;
@@ -1469,6 +1479,7 @@ export function readSessionEntries(filePath: string): ReadSessionEntriesResult {
 		entries,
 		needsTrailingNewlineRepair: pending.length > 0,
 		raw: rawTruncated ? undefined : rawParts.join(""),
+		rawHashState,
 	};
 }
 
@@ -1878,6 +1889,7 @@ export class SessionManager {
 		preloadedFileEntries?: FileEntry[],
 		preloadedNeedsTrailingNewlineRepair?: boolean,
 		preloadedRawText?: string,
+		preloadedAnchorHashState?: Hash,
 	) {
 		this.cwd = resolvePath(cwd);
 		this.sessionDir = normalizePath(sessionDir);
@@ -1887,9 +1899,15 @@ export class SessionManager {
 		}
 
 		if (sessionFile) {
-			this._setSessionFile(sessionFile, preloadedFileEntries, preloadedNeedsTrailingNewlineRepair, preloadedRawText);
+			this._setSessionFile(
+				sessionFile,
+				preloadedFileEntries,
+				preloadedNeedsTrailingNewlineRepair,
+				preloadedRawText,
+				preloadedAnchorHashState,
+			);
 		} else if (preloadedFileEntries?.length) {
-			this._loadEntries(preloadedFileEntries, newSessionOptions, preloadedRawText);
+			this._loadEntries(preloadedFileEntries, newSessionOptions, preloadedRawText, preloadedAnchorHashState);
 		} else {
 			this.newSession(newSessionOptions);
 		}
@@ -1967,16 +1985,18 @@ export class SessionManager {
 		preloadedFileEntries?: FileEntry[],
 		preloadedNeedsTrailingNewlineRepair?: boolean,
 		preloadedRawText?: string,
+		preloadedAnchorHashState?: Hash,
 	): void {
 		this.sessionFile = resolvePath(sessionFile);
 		if (existsSync(this.sessionFile)) {
 			// Opening a transcript must not write to it: the newline repair and
 			// migration rewrite are deferred (see applyDeferredStartupRepairs) so a
 			// blocked open leaves the bytes exactly as loaded.
-			const { entries, needsTrailingNewlineRepair, raw } = preloadedFileEntries
+			const { entries, needsTrailingNewlineRepair, raw, rawHashState } = preloadedFileEntries
 				? {
 						entries: preloadedFileEntries,
 						raw: preloadedRawText,
+						rawHashState: preloadedAnchorHashState,
 						// Static open preloads via readSessionEntries; the flag carries the
 						// observed pending newline repair so it stays deferred like every
 						// other open path instead of being silently dropped.
@@ -2006,7 +2026,7 @@ export class SessionManager {
 				return;
 			}
 
-			this._loadEntries(entries, undefined, raw);
+			this._loadEntries(entries, undefined, raw, rawHashState);
 			this.flushed = true;
 		} else {
 			const explicitPath = this.sessionFile;
@@ -2073,7 +2093,12 @@ export class SessionManager {
 		if (this.#generationSuppressDepth === 0) this.generation++;
 	}
 
-	private _loadEntries(entries: FileEntry[], options?: NewSessionOptions, rawText?: string): void {
+	private _loadEntries(
+		entries: FileEntry[],
+		options?: NewSessionOptions,
+		rawText?: string,
+		rawHashState?: Hash,
+	): void {
 		const header = entries.find((e) => e.type === "session") as SessionHeader | undefined;
 
 		if (header) {
@@ -2101,6 +2126,9 @@ export class SessionManager {
 		// with a revision-B anchor if a writer intervened between reads.
 		if (rawText !== undefined) {
 			this.#resetAnchorFromBytes(rawText);
+		} else if (rawHashState) {
+			this.anchorHashState = rawHashState;
+			this.contentAnchor = rawHashState.copy().digest("hex");
 		} else {
 			this.#establishAnchorFromDisk();
 		}
@@ -2204,7 +2232,16 @@ export class SessionManager {
 		// here instead of being silently truncated over. (Exclusive fencing
 		// during the write itself is provided by AgentSession's guard flows;
 		// direct-manager writes get this gate as the sync-caller fence.)
-		if (this.contentAnchor !== null && existsSync(this.sessionFile)) {
+		if (existsSync(this.sessionFile) && statSync(this.sessionFile).size > 0) {
+			if (this.contentAnchor === null) {
+				// Unknown anchor (e.g. invalidated by an earlier partial write):
+				// a retry must not truncate whatever revision is on disk now.
+				// Resync under guard first to re-establish the anchor.
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"content anchor unknown; refusing full rewrite until resync re-establishes the anchored revision",
+				);
+			}
 			const currentHash = createHash("sha256").update(readFileSync(this.sessionFile)).digest("hex");
 			if (currentHash !== this.contentAnchor) {
 				throw new SessionResidentRefusalError(
@@ -2958,17 +2995,34 @@ export class SessionManager {
 		this.#refuseIfGuardLost();
 	}
 
-	/** Issued-certificate registry: only objects minted here are unforgeable capabilities. */
+	/** Issued-certificate registry: only objects minted here are capabilities. */
 	#issuedEvictionCertificates = new WeakSet<EvictionCertificate>();
+	/** Registered issuer tokens: only AgentSession's token may mint certificates. */
+	#evictionIssuerTokens = new WeakSet<object>();
 
 	/**
-	 * Mint an eviction certificate bound to the current (sessionId,
-	 * generation). The returned object identity is the capability: a
-	 * hand-built `{sessionId, generation}` literal is rejected (issue is
-	 * AgentSession's at the settled trigger point), so possession of the
-	 * manager alone does not let arbitrary callers forge idle proof.
+	 * Register the sole eviction-certificate issuer (AgentSession, once at
+	 * construction). Minting additionally requires that issuer token, so a
+	 * caller holding only the manager cannot mint idle proof on demand;
+	 * certificates are also one-shot (consumed by a successful eviction).
+	 * Residual trust note: in-process code that can call this registration
+	 * API can register its own issuer — same trust level as any holder of
+	 * the manager object; the gate blocks accidental, direct-append, and
+	 * replay paths, which is the spec's trigger discipline.
 	 */
-	createEvictionCertificate(): EvictionCertificate {
+	registerEvictionIssuer(token: object): void {
+		this.#evictionIssuerTokens.add(token);
+	}
+
+	/**
+	 * Mint a one-shot eviction certificate bound to the current
+	 * (sessionId, generation). Requires the registered AgentSession issuer
+	 * token; hand-built literals and unregistered issuers are rejected.
+	 */
+	createEvictionCertificate(issuer: object): EvictionCertificate {
+		if (!this.#evictionIssuerTokens.has(issuer)) {
+			throw new Error("eviction certificate issuer is not registered for this session manager");
+		}
 		const certificate: EvictionCertificate = { sessionId: this.sessionId, generation: this.generation };
 		this.#issuedEvictionCertificates.add(certificate);
 		return certificate;
@@ -3425,6 +3479,7 @@ export class SessionManager {
 			}
 			this.codemodeSnapshot = { generation: this.generation, leafId: this.leafId, store };
 		}
+		this.#issuedEvictionCertificates.delete(certificate);
 		return { evicted: true, droppedCount: this.droppedIds.size };
 	}
 
@@ -3832,6 +3887,7 @@ export class SessionManager {
 		let preloadedFileEntries: FileEntry[] | undefined;
 		let preloadedNeedsTrailingNewlineRepair: boolean | undefined;
 		let preloadedRawText: string | undefined;
+		let preloadedAnchorHashState: Hash | undefined;
 		if (cwdOverride === undefined && existsSync(resolvedPath)) {
 			try {
 				header = readSessionHeader(resolvedPath);
@@ -3846,6 +3902,7 @@ export class SessionManager {
 				preloadedFileEntries = full.entries;
 				preloadedNeedsTrailingNewlineRepair = full.needsTrailingNewlineRepair;
 				preloadedRawText = full.raw;
+				preloadedAnchorHashState = full.rawHashState;
 				const firstEntry = preloadedFileEntries[0];
 				header = firstEntry?.type === "session" ? firstEntry : null;
 			}
@@ -3862,6 +3919,7 @@ export class SessionManager {
 			preloadedFileEntries,
 			preloadedNeedsTrailingNewlineRepair,
 			preloadedRawText,
+			preloadedAnchorHashState,
 		);
 	}
 
