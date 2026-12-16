@@ -142,7 +142,7 @@ this wrapper is the hardened reproduction form.)
 # cannot interleave its pre-check/backup/snapshot/swap with this one.
 LOCKDIR=/tmp/p1-e2r3/wrapper.lock
 if ! mkdir "$LOCKDIR" 2>/dev/null; then echo "wrapper lock held by: $(cat "$LOCKDIR/owner" 2>/dev/null) — refusing to start; stale-lock manual removal per receipt recovery section" >&2; exit 1; fi
-printf 'pid=%s epoch=%s created=%s\n' "$$" "$(date +%s)" "$(date -Is)" > "$LOCKDIR/owner" || { rmdir "$LOCKDIR"; exit 1; }
+printf 'pid=%s epoch=%s created=%s\n' "$$" "$(date +%s)" "$(date -Is)" > "$LOCKDIR/owner" || { echo "owner record write failed; releasing own lock" >&2; rm -rf "$LOCKDIR"; exit 1; }
 for d in /tmp/p1-e2r3/backup-*; do [ -d "$d" ] || continue; if [ -e "$d/BACKUP-COMPLETE" ] && [ ! -e "$d/RECOVERED" ]; then echo "unresolved backup from an interrupted run: $d — run manual recovery first" >&2; rm -rf "$LOCKDIR"; exit 1; fi; done
 mkdir -p /tmp/p1-e2r3 || { rm -rf "$LOCKDIR"; exit 1; }
 BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
@@ -197,6 +197,7 @@ while IFS= read -r f; do
   ( set -C; : > "$tmp" ) || exit 1
   printf '%s\n' "$tmp" >> "$TEMPS_MANIFEST" || { rm -f "$tmp"; exit 1; }
   git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" || exit 1
+  git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" | cmp - "$tmp" || exit 1
   mv "$tmp" "$f" || exit 1
 done < "$BACKUP_DIR/files.txt"
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"; TEST_RC=$?
