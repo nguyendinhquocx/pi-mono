@@ -146,8 +146,9 @@ restore_all() {
   fi
   if [ "$failed" -eq 0 ]; then
     # Drop only THIS run's temp leftovers (run-id-suffixed temps of listed
-    # paths), now that every destination byte-matches its backup; foreign
-    # same-named temps without this run's suffix stay untouched.
+    # paths), each gated on its own destination cmp-matching the backup
+    # (restored destinations match by construction via the cmp-verified
+    # mv above); foreign temps without this run's suffix stay untouched.
     while IFS= read -r f; do for t in "$f.tmp-swap.$RUN_ID" "$f.restore-tmp.$RUN_ID"; do if [ -e "$t" ] && cmp -s "$f" "$BACKUP_DIR/$f"; then rm -f "$t" || failed=1; fi; done; done < "$list_file" || failed=1
   fi
   git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
