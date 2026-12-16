@@ -1608,6 +1608,9 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			const gate = new Promise<void>((resolve) => {
 				releaseResolve = resolve;
 			});
+			const stageSourcePath = join(dir, "stage-source.jsonl");
+			manager.serializeEntriesToTempFile(stageSourcePath);
+			const stagedBeforePublish = manager.stageReload(readFileSync(stageSourcePath, "utf8"));
 			const realRewrite = guard.rewrite.bind(guard);
 			guard.rewrite = (async (...args: Parameters<typeof realRewrite>) => {
 				enteredResolve();
@@ -1631,6 +1634,16 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			expect((caught as Error).message).toMatch(/guarded publish in progress/);
 			expect(manager.getEntries()).toEqual(entriesBefore);
 			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+			// Commit-class mutations are gated too (no identity swap mid-window).
+			expect(() => manager.newSession()).toThrow(expect.objectContaining({ code: "rewriteRequiresOwnership" }));
+			// (stage pre-built below before publish starts; see stagedBeforePublish)
+			expect(() => manager.commitStagedReload(stagedBeforePublish)).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => manager.resyncAfterGuardReacquired()).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(manager.getEntries()).toEqual(entriesBefore);
 			releaseResolve();
 			await publishPromise;
 			// Publish landed cleanly: buffer cleared, disk strict-parses, no loss.
@@ -1692,10 +1705,11 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			timestamp: "2026-01-01T00:00:00.000Z",
 			cwd: dir,
 		};
-		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa330001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}\n`;
-		writeFileSync(file, body);
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa330001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body); // no trailing newline: append goes through the FOLD path
 		const manager = SessionManager.open(file, dir);
 		markGuarded(manager);
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
 		partialWriteState.armed = true;
 		partialWriteState.used = false;
 		try {
@@ -1767,6 +1781,9 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		writeFileSync(file, `${legacy.join("\n")}\n`);
 		const manager = SessionManager.open(file, dir);
 		expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
+		manager.appendThinkingLevelChange("high"); // buffered while migration pending
+		const bufferedThinking = manager.getEntries().find((e) => e.type === "thinking_level_change")!;
+		expect(manager.hasBufferedStartupMetadata()).toBe(true);
 		const session = await createLiteSession(manager, dir);
 		let heldGuard: TranscriptWriteGuard | undefined;
 		try {
@@ -1791,6 +1808,13 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			expect((manager as unknown as { ownership: string }).ownership).toBe("unguarded");
 			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(false);
 			expect(() => parseSessionTranscriptStrict(readFileSync(file, "utf8"))).not.toThrow();
+			// W6-E4: production publish landed the buffered entry with FULL
+			// content equality (not only ids/order) and cleared the buffer.
+			expect(manager.hasBufferedStartupMetadata()).toBe(false);
+			const diskEntries = parseSessionTranscriptStrict(readFileSync(file, "utf8")).entries;
+			const diskThinking = diskEntries.find((e) => e.type === "thinking_level_change")!;
+			expect(diskThinking).toEqual(bufferedThinking);
+			expect(diskEntries).toEqual(manager.getEntries());
 		} finally {
 			await heldGuard?.release().catch(() => undefined);
 			session.dispose();

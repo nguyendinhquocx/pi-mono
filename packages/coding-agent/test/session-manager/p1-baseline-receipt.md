@@ -59,21 +59,25 @@ the safe reproduction procedure going forward.
 mkdir -p /tmp/p1-e2r3 && git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-6175.txt && git diff --name-only 49dc3f6c2e HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-49dc.txt
 ```
 
-Backup command (once, before any swap; files-6175.txt is the superset;
-every listed file is byte-compared against its backup, fail-fast):
+Backup command — HISTORICAL as-run form (once, before any swap;
+files-6175.txt is the superset; every listed file byte-compared,
+fail-fast). The trap-guarded wrapper further below supersedes this
+as the safe reproduction procedure:
 
 ```
 while IFS= read -r f; do mkdir -p "/tmp/p1-e2r3/backup/$(dirname "$f")" && cp "$f" "/tmp/p1-e2r3/backup/$f" && cmp "$f" "/tmp/p1-e2r3/backup/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
 ```
 
-Swap-in commands (concrete per tag, temp-file + mv, fail-fast):
+Swap-in commands — HISTORICAL as-run form (concrete per tag,
+temp-file + mv, fail-fast; superseded by the trap wrapper below):
 
 ```
 while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f.tmp-swap" && mv "$f.tmp-swap" "$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
 while IFS= read -r f; do git show 49dc3f6c2e:"$f" > "$f.tmp-swap" && mv "$f.tmp-swap" "$f" || exit 1; done < /tmp/p1-e2r3/files-49dc.txt
 ```
 
-Test command (both baselines):
+Test command (both baselines; HISTORICAL as-run form — in the wrapper
+below its exit status is captured and re-exited after restore):
 
 ```
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"
@@ -106,8 +110,11 @@ restore_all() {
 }
 trap restore_all EXIT
 while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f.tmp-swap" && mv "$f.tmp-swap" "$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
-npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"
-# EXIT trap restores all files here, whatever happened above (49dc run: same wrapper with files-49dc.txt and rev 49dc3f6c2e).
+npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"; TEST_RC=$?
+# EXIT trap restores all files here and re-exits with $TEST_RC (the test's
+# own status), so a failing test still fails the wrapper after restore.
+# (49dc run: same wrapper with files-49dc.txt and rev 49dc3f6c2e.)
+exit $TEST_RC
 while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || exit 1; done < /tmp/p1-e2r3/files-49dc.txt
 git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```

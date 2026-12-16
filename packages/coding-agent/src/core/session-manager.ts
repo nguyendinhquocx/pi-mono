@@ -2085,6 +2085,16 @@ export class SessionManager {
 		this.publishTransactionActive = false;
 	}
 
+	/** Refuse commit-class mutations while a guarded publish transaction is open. */
+	#refuseIfPublishActive(what: string): void {
+		if (this.publishTransactionActive) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				`${what} refused while a guarded publish is in progress`,
+			);
+		}
+	}
+
 	/** True when the manager generation moved since the publish pin was taken. */
 	isPublishGenerationStale(pin: number): boolean {
 		return pin !== this.generation;
@@ -2312,6 +2322,7 @@ export class SessionManager {
 
 	newSession(options?: NewSessionOptions): string | undefined {
 		this.#refuseIfGated();
+		this.#refuseIfPublishActive("newSession");
 		if (options?.id !== undefined) {
 			assertValidSessionId(options.id);
 		}
@@ -3247,6 +3258,7 @@ export class SessionManager {
 	 * assignment fails. The session file path and persisted identity stay put.
 	 */
 	commitStagedReload(stage: StagedSessionReload): void {
+		this.#refuseIfPublishActive("staged commit");
 		const snapshotEntries = this.fileEntries;
 		const snapshotById = this.byId;
 		const snapshotLabels = this.labelsById;
@@ -3588,6 +3600,7 @@ export class SessionManager {
 	 * bytes, and return to full residency. The only anchor-reset point.
 	 */
 	resyncAfterGuardReacquired(): void {
+		this.#refuseIfPublishActive("resync");
 		if (!this.persist || !this.sessionFile) {
 			throw new SessionResidentRefusalError("anchorMismatch", "no persisted transcript to resync from");
 		}
