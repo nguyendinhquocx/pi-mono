@@ -1901,6 +1901,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			// revalidates (publish-refused latch set) and resync-adopts the
 			// landed candidate — production path, not a direct resync call.
 			expect(manager.isTruncateRepairPublishRefused()).toBe(true);
+			expect(heldGuard?.isHeld).toBe(true);
 			await (session as unknown as { _ensureSessionAccessGuard: () => Promise<void> })._ensureSessionAccessGuard();
 			expect(manager.isTruncateRepairPublishRefused()).toBe(false);
 			const adopted = manager.getEntries().find((e) => e.type === "message")!;
