@@ -1414,10 +1414,12 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		markGuarded(manager);
 		appendFileSync(file, `\n${JSON.stringify({ ...buffered0, thinkingLevel: "low" })}\n`);
 		const bytesBefore = readFileSync(file);
-		const entriesBefore = manager.getEntries();
+		// Deep snapshot (structuredClone): shallow entry refs could mutate
+		// under a refused adoption and hide state drift.
+		const entriesBefore = structuredClone(manager.getEntries());
 		const leafBefore = manager.getLeafId();
 		const ownershipBefore = (manager as unknown as { ownership: string }).ownership;
-		const flagsBefore = manager.getDeferredRepairKinds();
+		const flagsBefore = structuredClone(manager.getDeferredRepairKinds());
 		let caught: unknown;
 		try {
 			manager.resyncAfterGuardReacquired();
@@ -1427,7 +1429,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
 		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect((caught as Error).message).toMatch(/collides/);
-		// Atomic refusal: full manager state snapshot unchanged.
+		// Atomic refusal: snapshotted manager state (entries/leaf/ownership/flags) unchanged.
 		expect(manager.getEntries()).toEqual(entriesBefore);
 		expect(manager.getLeafId()).toBe(leafBefore);
 		expect((manager as unknown as { ownership: string }).ownership).toBe(ownershipBefore);
@@ -1639,7 +1641,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 				caught = error;
 			}
 			expect(caught).toBeInstanceOf(SessionResidentRefusalError);
-			expect((caught as Error).message).toMatch(/guarded publish in progress/);
+			expect((caught as Error).message).toMatch(/guarded publish is in progress/);
 			expect(manager.getEntries()).toEqual(entriesBefore);
 			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
 			// Commit-class mutations are gated too (no identity swap mid-window).
@@ -1652,6 +1654,41 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
 			);
 			expect(manager.getEntries()).toEqual(entriesBefore);
+			// W7: every other mutation entry point refuses in the same window,
+			// with leaf/generation/state intact (no partial branch mutation).
+			const generationBefore = manager.getGeneration();
+			const leafBeforePause = manager.getLeafId();
+			const anchorBeforePause = manager.getContentAnchor();
+			const directEntry = {
+				type: "message",
+				id: "w61direct",
+				parentId: leafBeforePause,
+				timestamp: "2026-01-01T00:00:09.000Z",
+				message: { role: "user", content: "direct", timestamp: 9 },
+			} as never;
+			expect(() => manager.branch(leafBeforePause!)).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => manager.resetLeaf()).toThrow(expect.objectContaining({ code: "rewriteRequiresOwnership" }));
+			expect(() => manager.branchWithSummary(leafBeforePause, "s")).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => manager.setSessionFile(file)).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => (manager as unknown as { _persist: (e: unknown) => void })._persist(directEntry)).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => manager.applyDeferredStartupRepairs()).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => (manager as unknown as { _rewriteFile: () => void })._rewriteFile()).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(manager.getGeneration()).toBe(generationBefore);
+			expect(manager.getLeafId()).toBe(leafBeforePause);
+			expect(manager.getContentAnchor()).toBe(anchorBeforePause);
+			expect(manager.getEntries()).toEqual(entriesBefore);
 			releaseResolve();
 			await publishPromise;
 			// Publish landed cleanly: buffer cleared, disk strict-parses, no loss.
@@ -1663,6 +1700,85 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			manager.appendMessage(userMsg("after publish"));
 			const reopened = SessionManager.open(file, dir);
 			expect(reopened.getEntries().map((e) => e.type)).toEqual(["message", "thinking_level_change", "message"]);
+		} finally {
+			await heldGuard?.release().catch(() => undefined);
+			session.dispose();
+		}
+	});
+
+	it("W7-1 setSessionFile (valid and missing targets) refuses before assignment while publish is paused pre-rewrite", async () => {
+		if (!TranscriptWriteGuard.isPlatformSupported()) return;
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w71-"));
+		roots.push(dir);
+		const file = join(dir, "legacy.jsonl");
+		const legacy = [
+			JSON.stringify({ type: "session", id: "w71legacy", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "legacy", timestamp: 1 },
+			}),
+		];
+		writeFileSync(file, `${legacy.join("\n")}\n`);
+		const otherFile = join(dir, "other.jsonl");
+		writeFileSync(
+			otherFile,
+			`${JSON.stringify({ type: "session", version: 3, id: "other-session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir })}\n`,
+		);
+		const manager = SessionManager.open(file, dir);
+		const session = await createLiteSession(manager, dir);
+		let heldGuard: TranscriptWriteGuard | undefined;
+		try {
+			const acquired = await TranscriptWriteGuard.acquire(file, { mode: "shared" });
+			expect(acquired.ok).toBe(true);
+			if (!acquired.ok) return;
+			const guard = acquired.guard;
+			heldGuard = guard;
+			let enteredResolve!: () => void;
+			const entered = new Promise<void>((resolve) => {
+				enteredResolve = resolve;
+			});
+			let releaseResolve!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseResolve = resolve;
+			});
+			const realSnapshot = guard.snapshotTo.bind(guard);
+			let paused = false;
+			guard.snapshotTo = (async (...args: Parameters<typeof realSnapshot>) => {
+				const result = await realSnapshot(...args);
+				if (!paused) {
+					paused = true;
+					enteredResolve();
+					await gate;
+				}
+				return result;
+			}) as typeof realSnapshot;
+			(session as unknown as { _sessionAccessGuard: unknown })._sessionAccessGuard = guard;
+			(session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded = false;
+			const publishPromise = (
+				session as unknown as { _applyDeferredStartupRepairsGuarded: () => Promise<void> }
+			)._applyDeferredStartupRepairsGuarded();
+			await entered; // fingerprint done, publish paused BEFORE rewrite
+			const generationBefore = manager.getGeneration();
+			const anchorBefore = manager.getContentAnchor();
+			// Valid existing target: refused before any assignment.
+			expect(() => manager.setSessionFile(otherFile)).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			// Missing target: also refused before the sessionFile assignment
+			// (the empty/missing branch must not swap identity first).
+			expect(() => manager.setSessionFile(join(dir, "missing.jsonl"))).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(manager.getSessionFile()).toBe(file);
+			expect(manager.getContentAnchor()).toBe(anchorBefore);
+			expect(manager.getGeneration()).toBe(generationBefore);
+			expect(existsSync(join(dir, "missing.jsonl"))).toBe(false);
+			releaseResolve();
+			await publishPromise;
+			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(false);
+			expect(manager.getSessionFile()).toBe(file);
+			expect(() => parseSessionTranscriptStrict(readFileSync(file, "utf8"))).not.toThrow();
 		} finally {
 			await heldGuard?.release().catch(() => undefined);
 			session.dispose();

@@ -2217,6 +2217,7 @@ export class SessionManager {
 				"transcript write previously failed; resync required before repairs",
 			);
 		}
+		this.#refuseIfPublishActive("repair");
 		// Degraded-startup classification (R15): every startup repair either
 		// appends a newline to or truncates/replaces the transcript, so all of
 		// them require proven guarded ownership. Unguarded sessions stay
@@ -2272,6 +2273,7 @@ export class SessionManager {
 		preloadedRawText?: string,
 		preloadedAnchorHashState?: Hash,
 	): void {
+		this.#refuseIfPublishActive("setSessionFile");
 		this.sessionFile = resolvePath(sessionFile);
 		if (existsSync(this.sessionFile)) {
 			// Opening a transcript must not write to it: the newline repair and
@@ -2391,6 +2393,7 @@ export class SessionManager {
 		rawText?: string,
 		rawHashState?: Hash,
 	): void {
+		this.#refuseIfPublishActive("loadEntries");
 		const header = entries.find((e) => e.type === "session") as SessionHeader | undefined;
 
 		if (header) {
@@ -2513,6 +2516,7 @@ export class SessionManager {
 	private _rewriteFile(): void {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
+		this.#refuseIfPublishActive("rewrite");
 		// Hard lock (R1): a full-file rewrite serializes resident entries only.
 		// When payloads are dropped that would silently truncate history on
 		// disk, so refuse typed before any open/truncate. Callers that truly
@@ -2654,6 +2658,7 @@ export class SessionManager {
 				"transcript write previously failed; resync required before further writes",
 			);
 		}
+		this.#refuseIfPublishActive("persist");
 
 		// Startup-buffer ordering lock (C5/V5 Cách 2): while buffered startup
 		// metadata is pending, unguarded non-metadata appends refuse typed.
@@ -2804,12 +2809,7 @@ export class SessionManager {
 				"transcript write previously failed; resync required before further writes",
 			);
 		}
-		if (this.publishTransactionActive) {
-			throw new SessionResidentRefusalError(
-				"rewriteRequiresOwnership",
-				"guarded publish in progress; mutations are refused until it settles",
-			);
-		}
+		this.#refuseIfPublishActive("append");
 		const previousLeafId = this.leafId;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
@@ -3570,6 +3570,7 @@ export class SessionManager {
 	 * juggling a detached snapshot across awaits.
 	 */
 	restoreFullResidency(): boolean {
+		this.#refuseIfPublishActive("restoreFullResidency");
 		if (this.isFullyResident()) return false;
 		this.#assertFullAccessAllowed();
 		const stage = this.#readFullSnapshot();
@@ -4124,6 +4125,7 @@ export class SessionManager {
 	branch(branchFromId: string): void {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
+		this.#refuseIfPublishActive("branch");
 		// Branching to a dropped payload (or anywhere while evicted) is a cold
 		// full-restore operation: summaries/settings for the new branch cannot
 		// be proven from the resident subset, so restore full residency first.
@@ -4144,6 +4146,7 @@ export class SessionManager {
 	resetLeaf(): void {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
+		this.#refuseIfPublishActive("resetLeaf");
 		if (!this.isFullyResident()) this.restoreFullResidency();
 		this.leafId = null;
 		this.codemodeSnapshot = undefined;
@@ -4164,6 +4167,7 @@ export class SessionManager {
 	): string {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
+		this.#refuseIfPublishActive("branchWithSummary");
 		if (!this.isFullyResident()) this.restoreFullResidency();
 		if (branchFromId !== null && !this.byId.has(branchFromId)) {
 			throw new Error(`Entry ${branchFromId} not found`);
@@ -4301,6 +4305,7 @@ export class SessionManager {
 	createBranchedSession(leafId: string): string | undefined {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
+		this.#refuseIfPublishActive("fork");
 		// Direct sync fork of a persisted manager cannot pre-acquire exclusive
 		// ownership of the destination (declared narrow breaking change,
 		// SPEC-2026-12-15 R1): refuse typed before any manager mutation,

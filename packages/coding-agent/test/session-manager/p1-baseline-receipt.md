@@ -100,6 +100,7 @@ BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
 test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
 mkdir -p "$BACKUP_DIR" || exit 1
 while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt || exit 1
+STATUS_BEFORE=$(git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts) || exit 1
 restore_all() {
   local rc=$?
   trap - EXIT
@@ -109,7 +110,9 @@ restore_all() {
   if [ "$failed" -eq 0 ]; then
     while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || failed=1; done < "$list_file" || failed=1
   fi
-  git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts || failed=1
+  local status_after
+  status_after=$(git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts) || failed=1
+  if [ "$status_after" != "$STATUS_BEFORE" ]; then echo "scoped status differs before/after restore" >&2; failed=1; fi
   if [ "$failed" -ne 0 ]; then echo "RESTORE FAILED — backups intact at $BACKUP_DIR" >&2; exit 99; fi
   exit $rc
 }
