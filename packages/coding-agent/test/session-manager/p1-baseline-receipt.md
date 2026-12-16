@@ -96,8 +96,11 @@ after SIGKILL, a hard process/machine death, or if the restore
 itself is interrupted — those leave swapped files in place. Manual
 recovery then (all artifacts live INSIDE the interrupted run's own
 backup dir, never shared fixed paths): (1) the interrupted run is
-the NEWEST `/tmp/p1-e2r3/backup-*` directory by epoch in its name
-(`ls -td /tmp/p1-e2r3/backup-* | head -1`); verify ITS
+the `/tmp/p1-e2r3/backup-*` directory with the HIGHEST epoch
+suffix in its NAME (select by numeric epoch suffix, never by
+mtime — an older backup touched recently must not win); if the
+wrapper's creation-time `BACKUP_DIR=... RUN_ID=...` log line
+survives, that printed path is authoritative. Verify ITS
 `BACKUP-COMPLETE` marker (written only after backup + pre-swap
 status snapshot completed) — if the newest dir lacks the marker,
 its backup is incomplete: report that, never fall back to an older
@@ -105,14 +108,15 @@ backup (its snapshot belongs to a different run). Let RUN_ID be
 the epoch suffix of that dir's name. (2) For each path in that
 dir's `files.txt`, restore via same-filesystem temp
 (`$f.restore-tmp.$RUN_ID`): copy backup -> temp, `cmp` temp vs
-backup, `mv` over the target. (3) ONLY after every listed
-destination byte-matches its backup, remove THIS run's own temp
-leftovers: for each listed path, `$f.tmp-swap.$RUN_ID` (swap
-phase) and `$f.restore-tmp.$RUN_ID` (restore phase) may remain if
-the run died mid-step — the run-id suffix ties them to this run
-(a foreign same-named temp without the suffix is never touched,
-and a listed path's temp is only removed once its destination
-verifies). (4) Capture scoped `git status` into that same backup
+backup (destination matches backup by construction once the
+verified temp is `mv`ed over it). (3) Remove THIS run's own temp
+leftovers per listed path, each gated individually: for
+`$f.tmp-swap.$RUN_ID` (swap phase) and `$f.restore-tmp.$RUN_ID`
+(restore phase) leftovers from a mid-step death, delete only if
+that path's destination currently `cmp`-matches its backup — the
+run-id suffix ties the temp to this run (a foreign same-named
+temp without the suffix is never touched). (4) Capture scoped
+`git status` into that same backup
 dir and `cmp` it against its `status-before.txt`; only after that
 matches may the backup dir be deleted.
 (The recorded historical runs used the equivalent explicit
