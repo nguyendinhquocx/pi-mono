@@ -1865,9 +1865,20 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		const physicalAssistantId = path.find((e) => e.type === "message" && e.message.role === "assistant")!.id;
 		expect(expectedDropped).toContain(physicalAssistantId);
 		expect(expectedDropped.length).toBeGreaterThanOrEqual(200);
+		expect(manager.isFullyResident()).toBe(true);
 		expect(evict(manager).evicted).toBe(true);
+		// E1: fully-resident -> evicted transition asserted at the moment of
+		// eviction, with a full keep-set sweep over the pre-compaction path.
+		expect(manager.isFullyResident()).toBe(false);
 		expect(manager.getDroppedEntryIds().sort()).toEqual([...expectedDropped].sort());
 		expect(manager.getResidentEntry(physicalAssistantId)).toBeUndefined();
+		{
+			const droppedNow = new Set(manager.getDroppedEntryIds());
+			for (const entry of path) {
+				if (droppedNow.has(entry.id)) expect(manager.getResidentEntry(entry.id)).toBeUndefined();
+				else expect(manager.getResidentEntry(entry.id)).toBeDefined();
+			}
+		}
 		// Dropped assistant was the sole model evidence; resident branch scan
 		// finds no model_change/assistant, so the fallback must supply it.
 		expect(manager.getResidentSettings()?.model).toEqual({ provider: "anthropic", modelId: "test" });
@@ -2027,6 +2038,15 @@ describe("reload previousStage pin and re-evict through real lock callers", () =
 			expect(sessionManager.getDroppedEntryIds().sort()).toEqual([...expectedReloadDropped].sort());
 			expect(sessionManager.getResidentEntry("m000")).toBeUndefined();
 			expect(sessionManager.getResidentEntry("m230")).toBeDefined();
+			// E1: full keep-set sweep at eviction time — resident iff not dropped.
+			expect(sessionManager.isFullyResident()).toBe(false);
+			{
+				const droppedNow = new Set(sessionManager.getDroppedEntryIds());
+				for (const id of allIds) {
+					if (droppedNow.has(id)) expect(sessionManager.getResidentEntry(id)).toBeUndefined();
+					else expect(sessionManager.getResidentEntry(id)).toBeDefined();
+				}
+			}
 
 			const lock = await session.acquireSessionDataLock();
 			expect(lock.status).toBe("acquired");
@@ -2037,8 +2057,18 @@ describe("reload previousStage pin and re-evict through real lock callers", () =
 			});
 			expect(reload.status).toBe("reloaded");
 			// Reload re-evict trigger: committed stage was re-evicted synchronously.
+			// E1: re-evict must reproduce the EXACT pre-reload dropped set (not
+			// only the >=200 count) with a full keep-set sweep.
 			expect(sessionManager.isFullyResident()).toBe(false);
 			expect(sessionManager.getDroppedEntryIds().length).toBeGreaterThanOrEqual(200);
+			expect(sessionManager.getDroppedEntryIds().sort()).toEqual([...expectedReloadDropped].sort());
+			{
+				const droppedNow = new Set(sessionManager.getDroppedEntryIds());
+				for (const id of allIds) {
+					if (droppedNow.has(id)) expect(sessionManager.getResidentEntry(id)).toBeUndefined();
+					else expect(sessionManager.getResidentEntry(id)).toBeDefined();
+				}
+			}
 			await session.releaseSessionDataLock(lock.lockId);
 			expect(sessionManager.getEntries().map((e) => e.id)).toEqual(allIds);
 
