@@ -98,7 +98,8 @@ this wrapper is the hardened reproduction form.)
 ```
 BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
 test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
-mkdir -p "$BACKUP_DIR" && while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
+mkdir -p "$BACKUP_DIR" || exit 1
+while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt || exit 1
 restore_all() {
   local rc=$?
   trap - EXIT
@@ -115,9 +116,10 @@ npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-sessio
 # own status), so a failing test still fails the wrapper after restore.
 # (49dc run: same wrapper with files-49dc.txt and rev 49dc3f6c2e.)
 exit $TEST_RC
-while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || exit 1; done < /tmp/p1-e2r3/files-49dc.txt
-git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
+
+(49dc run: identical wrapper with `files-49dc.txt` and rev `49dc3f6c2e`;
+its restore verification printed the same 0-byte scoped status.)
 
 Restore verification output (both baselines): `0` bytes from
 `wc -c` on that scoped status; full `git status --porcelain`

@@ -40,7 +40,7 @@ import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, use
 // write lands only a prefix of the bytes, then throws — a REAL torn write
 // through the same fs seam the manager uses. Inactive (pure passthrough)
 // for every other test in this file.
-const partialWriteState = vi.hoisted(() => ({ armed: false, used: false }));
+const partialWriteState = vi.hoisted(() => ({ armed: false, used: false, closeArmed: false }));
 vi.mock("fs", async (importOriginal) => {
 	const actual = await importOriginal<typeof import("fs")>();
 	const realAppend = actual.appendFileSync.bind(actual);
@@ -55,6 +55,14 @@ vi.mock("fs", async (importOriginal) => {
 				throw new Error("injected partial append failure");
 			}
 			return (realAppend as (...a: unknown[]) => void)(path, data, options);
+		},
+		closeSync: (fd: unknown) => {
+			if (partialWriteState.closeArmed && !partialWriteState.used) {
+				partialWriteState.used = true;
+				actual.closeSync(fd as number);
+				throw new Error("injected close failure");
+			}
+			return actual.closeSync(fd as number);
 		},
 		writeFileSync: (...args: unknown[]) => {
 			const [target, data] = args;
@@ -1763,6 +1771,46 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
 		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect(readFileSync(join(dir, files[0]!)).equals(tornBytes)).toBe(true);
+		// Resync honestly refuses the torn header (no silent repair).
+		expect(() => manager.resyncAfterGuardReacquired()).toThrow();
+		expect(readFileSync(join(dir, files[0]!)).equals(tornBytes)).toBe(true);
+	});
+
+	it("W6-1 closeSync failure after landed bytes marks write-failed; resync adopts landed revision and appends resume", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w6close-"));
+		roots.push(dir);
+		const manager = SessionManager.create(dir, dir);
+		partialWriteState.closeArmed = true;
+		partialWriteState.used = false;
+		try {
+			expect(() => manager.appendMessage(userMsg("close fails"))).toThrow(/injected close failure/);
+		} finally {
+			partialWriteState.closeArmed = false;
+		}
+		expect(partialWriteState.used).toBe(true);
+		// Bytes landed completely before the close failed: strict-parseable.
+		const files = readdirSync(dir).filter((n) => n.endsWith(".jsonl"));
+		expect(files).toHaveLength(1);
+		const landedBytes = readFileSync(join(dir, files[0]!));
+		expect(() => parseSessionTranscriptStrict(landedBytes.toString("utf8"))).not.toThrow();
+		// Retry refuses typed (write-failed latch) with disk untouched.
+		let caught: unknown;
+		try {
+			manager.appendMessage(userMsg("retry must not land"));
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(join(dir, files[0]!)).equals(landedBytes)).toBe(true);
+		// Resync adopts the landed revision; appends resume exactly once.
+		manager.resyncAfterGuardReacquired();
+		manager.appendMessage(userMsg("after resync"));
+		const reopened = SessionManager.open(join(dir, files[0]!), dir);
+		const contents = reopened
+			.getEntries()
+			.flatMap((e) => (e.type === "message" && e.message.role === "user" ? [e.message.content] : []));
+		expect(contents).toEqual(["close fails", "after resync"]);
 	});
 
 	it("FAULT-INJECTION C4 downgrade failure after guarded publish enters guard-lost degraded path", async () => {

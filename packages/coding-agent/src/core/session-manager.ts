@@ -3678,6 +3678,9 @@ export class SessionManager {
 		this.anchorHashState = createHash("sha256").update(bytes);
 		this.contentAnchor = this.anchorHashState.copy().digest("hex");
 		this.ownership = "guarded";
+		// Adopted revision exists on disk: subsequent appends use the append
+		// path, not first-flush wx (which would EEXIST on the adopted file).
+		this.flushed = true;
 		// Disk adoption is the recovery point for write failures (V5-1).
 		this.transcriptWriteFailed = false;
 		this.residentSettings = this.#computeSettingsFromResidentPath();
