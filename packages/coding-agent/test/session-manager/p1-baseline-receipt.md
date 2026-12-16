@@ -2,24 +2,56 @@
 
 Evidence that the failures below are pre-existing at both P1 baselines.
 Method (exact commands, run from repo root
-`D:/pcloud/workspace/code/pi-mono-li`): back up the six P1-touched
-source files, swap EACH to the baseline revision (all six — a partial
-swap leaves a hybrid checkout whose failure mode is unrelated
-compatibility breakage, not the settle assertion), run the single
-test capturing full output, restore the backups, and verify with
-`git status` that none of the six swapped files shows as modified.
+`D:/pcloud/workspace/code/pi-mono-li`): compute the FULL set of files
+that differ between the baseline and HEAD under `src/` plus the one
+suite file the test lives in (a partial swap leaves a hybrid checkout
+whose failure mode is unrelated compatibility breakage, not the
+settle assertion), back them up, swap EACH to the baseline revision,
+run the single test capturing full output, restore the backups, and
+verify with `git status` that none of the swapped files shows as
+modified afterwards. Untracked/inert files (this receipt, the
+resident-eviction suite) are not imported by the runtime suite.
 
-Backup command (once, before any swap):
-
-```
-mkdir -p /tmp/p1-e2r2
-cp packages/coding-agent/src/core/session-manager.ts packages/coding-agent/src/core/agent-session.ts packages/coding-agent/src/core/agent-session-runtime.ts packages/coding-agent/src/core/sdk.ts packages/coding-agent/src/modes/interactive/components/footer.ts packages/coding-agent/src/extensions/codemode/execute.ts /tmp/p1-e2r2/
-```
-
-Swap-in command (per baseline `<REV>`):
+File set for 617512824e (`git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts`):
 
 ```
-for f in core/session-manager core/agent-session core/agent-session-runtime core/sdk modes/interactive/components/footer extensions/codemode/execute; do git show <REV>:packages/coding-agent/src/$f.ts > packages/coding-agent/src/$f.ts; done
+packages/coding-agent/src/core/agent-session-runtime.ts
+packages/coding-agent/src/core/agent-session.ts
+packages/coding-agent/src/core/sdk.ts
+packages/coding-agent/src/core/session-manager.ts
+packages/coding-agent/src/core/transcript-write-guard.ts
+packages/coding-agent/src/extensions/codemode/execute.ts
+packages/coding-agent/src/main.ts
+packages/coding-agent/src/modes/interactive/components/footer.ts
+packages/coding-agent/src/modes/interactive/interactive-mode.ts
+packages/coding-agent/test/suite/agent-session-runtime.test.ts
+```
+
+File set for 49dc3f6c2e (same command with `49dc3f6c2e`):
+
+```
+packages/coding-agent/src/core/agent-session-runtime.ts
+packages/coding-agent/src/core/agent-session.ts
+packages/coding-agent/src/core/sdk.ts
+packages/coding-agent/src/core/session-manager.ts
+packages/coding-agent/src/core/transcript-write-guard.ts
+packages/coding-agent/src/main.ts
+packages/coding-agent/src/modes/interactive/interactive-mode.ts
+packages/coding-agent/test/suite/agent-session-runtime.test.ts
+```
+
+Backup command (once, before any swap; files-6175.txt is the superset):
+
+```
+mkdir -p /tmp/p1-e2r3
+git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-6175.txt
+while IFS= read -r f; do mkdir -p "/tmp/p1-e2r3/backup/$(dirname "$f")"; cp "$f" "/tmp/p1-e2r3/backup/$f"; done < /tmp/p1-e2r3/files-6175.txt
+```
+
+Swap-in command (per baseline `<REV>`, file list per baseline above):
+
+```
+while IFS= read -r f; do git show <REV>:"$f" > "$f"; done < /tmp/p1-e2r3/files-<tag>.txt
 ```
 
 Test command (both baselines):
@@ -31,19 +63,13 @@ npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-sessio
 Restore command (both baselines):
 
 ```
-cp /tmp/p1-e2r2/session-manager.ts packages/coding-agent/src/core/session-manager.ts
-cp /tmp/p1-e2r2/agent-session.ts packages/coding-agent/src/core/agent-session.ts
-cp /tmp/p1-e2r2/agent-session-runtime.ts packages/coding-agent/src/core/agent-session-runtime.ts
-cp /tmp/p1-e2r2/sdk.ts packages/coding-agent/src/core/sdk.ts
-cp /tmp/p1-e2r2/footer.ts packages/coding-agent/src/modes/interactive/components/footer.ts
-cp /tmp/p1-e2r2/execute.ts packages/coding-agent/src/extensions/codemode/execute.ts
-git status --porcelain -- packages/coding-agent/src/core/session-manager.ts packages/coding-agent/src/core/agent-session.ts packages/coding-agent/src/core/agent-session-runtime.ts packages/coding-agent/src/core/sdk.ts packages/coding-agent/src/modes/interactive/components/footer.ts packages/coding-agent/src/extensions/codemode/execute.ts
+while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f"; done < /tmp/p1-e2r3/files-<tag>.txt
+git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
 
-Restore verification output: empty (0 bytes) after the 49dc run;
-after the 6175 run the same scoped status was likewise empty for the
-six paths (unrelated in-progress files elsewhere in the tree were
-not part of the swap set).
+Restore verification output (both baselines): `0` bytes from
+`wc -c` on that scoped status; full `git status --porcelain`
+afterwards shows only the pre-existing `?? nul`.
 
 ## Baseline 617512824e384d36d437b28cf9ae6060b1df556a — FAIL (exit 1)
 
@@ -67,9 +93,9 @@ Output tail (verbatim):
 
 
  Test Files  1 failed (1)
-      Tests  1 failed | 13 skipped (14)
-   Start at  07:35:06
-   Duration  14.58s (transform 3.52s, setup 0ms, import 5.58s, tests 8.76s, environment 0ms)
+      Tests  1 failed | 12 skipped (13)
+   Start at  07:42:33
+   Duration  13.67s (transform 3.16s, setup 0ms, import 4.91s, tests 8.58s, environment 0ms)
 ```
 
 ## Baseline 49dc3f6c2e — FAIL (exit 1)
@@ -94,15 +120,15 @@ Output tail (verbatim):
 
 
  Test Files  1 failed (1)
-      Tests  1 failed | 13 skipped (14)
-   Start at  07:35:29
-   Duration  13.61s (transform 3.02s, setup 0ms, import 4.68s, tests 8.68s, environment 0ms)
+      Tests  1 failed | 12 skipped (13)
+   Start at  07:42:52
+   Duration  13.12s (transform 3.01s, setup 0ms, import 4.70s, tests 8.23s, environment 0ms)
 ```
 
 Conclusion: `settles the active response before session replacement`
-fails with the identical assertion at the pre-P1 baseline and at the
-P1 round-1 HEAD; excluded from the P1 regression gate as documented
-pre-existing.
+fails with the identical assertion on pristine-baseline checkouts
+(full-diff swap) at both revisions; excluded from the P1 regression
+gate as documented pre-existing.
 
 ## interactive resume "continues the original" — also pre-existing
 

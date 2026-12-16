@@ -76,9 +76,10 @@ import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, use
  * - RPC dist-spawn e2e: NOT run (needs dist + API key; rpc.test.ts skips).
  *   Session-layer RPC contract test below mirrors rpc-mode handlers.
  * - Retained/Latency ABBA measurement: NOT MEASURED (INCONCLUSIVE).
- * - Pre-existing baseline failures (receipt: p1-baseline-receipt.md in
- *   this directory, file-swap runs at 617512824e and 49dc3f6c2e):
- *   cache-warmer (2), session-context-edit toBe (1), runtime settle (1).
+ * - Baseline failures proven by p1-baseline-receipt.md in this directory
+ *   (full-diff file-swap runs at 617512824e and 49dc3f6c2e): runtime
+ *   settle (1). cache-warmer (2) and session-context-edit toBe (1) are
+ *   reported/unverified there — NOT receipt-proven.
  */
 
 const roots: string[] = [];
