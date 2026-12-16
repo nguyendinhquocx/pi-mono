@@ -2204,6 +2204,9 @@ export class SessionManager {
 	 * blocked paths — a blocked open must leave the transcript bytes unchanged.
 	 */
 	applyDeferredStartupRepairs(): void {
+		// Publish gate first: no early return below may clear flags or
+		// otherwise mutate while a guarded publish is active.
+		this.#refuseIfPublishActive("repair");
 		if (!this.hasDeferredStartupRepairs()) return;
 		if (!this.persist || !this.sessionFile) {
 			this.deferredStartupRepair.trailingNewline = false;
@@ -2217,7 +2220,6 @@ export class SessionManager {
 				"transcript write previously failed; resync required before repairs",
 			);
 		}
-		this.#refuseIfPublishActive("repair");
 		// Degraded-startup classification (R15): every startup repair either
 		// appends a newline to or truncates/replaces the transcript, so all of
 		// them require proven guarded ownership. Unguarded sessions stay
@@ -2649,6 +2651,9 @@ export class SessionManager {
 	_persist(entry: SessionEntry): void {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
+		// Publish gate first: even the no-op shapes refuse typed while a
+		// guarded publish is active (uniform contract for every boundary).
+		this.#refuseIfPublishActive("persist");
 		if (!this.persist || !this.sessionFile) return;
 		// Write-boundary invariant (W6-2): the write-failed latch is enforced
 		// here too, not only at _appendEntry callers.
@@ -2658,7 +2663,6 @@ export class SessionManager {
 				"transcript write previously failed; resync required before further writes",
 			);
 		}
-		this.#refuseIfPublishActive("persist");
 
 		// Startup-buffer ordering lock (C5/V5 Cách 2): while buffered startup
 		// metadata is pending, unguarded non-metadata appends refuse typed.

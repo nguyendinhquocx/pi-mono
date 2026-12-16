@@ -1676,6 +1676,11 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			expect(() => manager.setSessionFile(file)).toThrow(
 				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
 			);
+			expect(() => manager.setSessionFile(join(dir, "missing-at-rewrite.jsonl"))).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(manager.getSessionFile()).toBe(file);
+			expect(existsSync(join(dir, "missing-at-rewrite.jsonl"))).toBe(false);
 			expect(() => (manager as unknown as { _persist: (e: unknown) => void })._persist(directEntry)).toThrow(
 				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
 			);
@@ -1696,6 +1701,9 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(false);
 			const published = parseSessionTranscriptStrict(readFileSync(file, "utf8"));
 			expect(published.entries.map((e) => e.type)).toEqual(["message", "thinking_level_change"]);
+			// Candidate was not overwritten by anything during the window:
+			// disk entries equal the manager RAM entries exactly.
+			expect(published.entries).toEqual(manager.getEntries());
 			// Append after the transaction flows again, on top of published state.
 			manager.appendMessage(userMsg("after publish"));
 			const reopened = SessionManager.open(file, dir);
@@ -1755,10 +1763,12 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			}) as typeof realSnapshot;
 			(session as unknown as { _sessionAccessGuard: unknown })._sessionAccessGuard = guard;
 			(session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded = false;
+			const entriesBeforeSnapshot = manager.getEntries();
+			const leafBeforeSnapshot = manager.getLeafId();
 			const publishPromise = (
 				session as unknown as { _applyDeferredStartupRepairsGuarded: () => Promise<void> }
 			)._applyDeferredStartupRepairsGuarded();
-			await entered; // fingerprint done, publish paused BEFORE rewrite
+			await entered; // snapshot done, publish paused BEFORE rewrite
 			const generationBefore = manager.getGeneration();
 			const anchorBefore = manager.getContentAnchor();
 			// Valid existing target: refused before any assignment.
@@ -1774,11 +1784,33 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			expect(manager.getContentAnchor()).toBe(anchorBefore);
 			expect(manager.getGeneration()).toBe(generationBefore);
 			expect(existsSync(join(dir, "missing.jsonl"))).toBe(false);
+			expect(manager.getEntries()).toEqual(entriesBeforeSnapshot);
+			expect(manager.getLeafId()).toBe(leafBeforeSnapshot);
+			// W7-2: direct write boundaries also refuse at THIS pause (pre-rewrite).
+			const directEntry = {
+				type: "message",
+				id: "w71direct",
+				parentId: leafBeforeSnapshot,
+				timestamp: "2026-01-01T00:00:09.000Z",
+				message: { role: "user", content: "direct", timestamp: 9 },
+			} as never;
+			expect(() => (manager as unknown as { _persist: (e: unknown) => void })._persist(directEntry)).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => manager.applyDeferredStartupRepairs()).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(() => (manager as unknown as { _rewriteFile: () => void })._rewriteFile()).toThrow(
+				expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+			);
+			expect(manager.getEntries()).toEqual(entriesBeforeSnapshot);
+			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
 			releaseResolve();
 			await publishPromise;
 			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(false);
 			expect(manager.getSessionFile()).toBe(file);
-			expect(() => parseSessionTranscriptStrict(readFileSync(file, "utf8"))).not.toThrow();
+			// Candidate landed intact: disk entries equal RAM entries exactly.
+			expect(parseSessionTranscriptStrict(readFileSync(file, "utf8")).entries).toEqual(manager.getEntries());
 		} finally {
 			await heldGuard?.release().catch(() => undefined);
 			session.dispose();
