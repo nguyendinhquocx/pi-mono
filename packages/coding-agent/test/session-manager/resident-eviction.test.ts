@@ -1897,8 +1897,11 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			const diskAfter = parseSessionTranscriptStrict(readFileSync(file, "utf8"));
 			const diskUser = diskAfter.entries.find((e) => e.type === "message")!;
 			expect(diskUser.type === "message" && (diskUser.message as { content?: unknown }).content).toBe("legacy");
-			// Resync adopts the landed candidate; tampered RAM content gone.
-			manager.resyncAfterGuardReacquired();
+			// Next guarded open detects the anchor mismatch and resyncs
+			// through the production _sync path (not a direct resync call).
+			(
+				session as unknown as { _syncManagerOwnershipAfterGuard: (o?: { revalidateAnchor?: boolean }) => void }
+			)._syncManagerOwnershipAfterGuard({ revalidateAnchor: true });
 			const adopted = manager.getEntries().find((e) => e.type === "message")!;
 			expect(adopted.type === "message" && (adopted.message as { content?: unknown }).content).toBe("legacy");
 			// Candidate already carried the buffered entry: adoption drops it
@@ -1907,6 +1910,40 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		} finally {
 			await heldGuard?.release().catch(() => undefined);
 			session.dispose();
+		}
+	});
+
+	it("W8-1 unserializable resident state (circular reference) refuses publish completion typed with no stamp", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w8circ-"));
+		roots.push(dir);
+		const file = join(dir, "circ.jsonl");
+		const header = { type: "session", version: 3, id: "w8circ", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa340001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}\n`;
+		writeFileSync(file, body);
+		const manager = SessionManager.open(file, dir);
+		const candidatePath = join(dir, "circ-candidate.jsonl");
+		manager.serializeEntriesToTempFile(candidatePath);
+		writeFileSync(file, readFileSync(candidatePath));
+		const anchorBefore = manager.getContentAnchor();
+		const held = manager.getEntries()[0]!;
+		if (held.type === "message") {
+			const circular: Record<string, unknown> = {};
+			circular.self = circular;
+			(held.message as { content: unknown }).content = circular;
+		}
+		const token = manager.beginGuardedPublish();
+		try {
+			let caught: unknown;
+			try {
+				manager.noteDeferredTruncateRepairsPublished(candidatePath, token);
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+			expect((caught as Error).message).toMatch(/not serializable/);
+			expect(manager.getContentAnchor()).toBe(anchorBefore);
+		} finally {
+			manager.endGuardedPublish();
 		}
 	});
 

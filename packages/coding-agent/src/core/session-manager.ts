@@ -2145,7 +2145,17 @@ export class SessionManager {
 		}
 		const candidateBytes = readFileSync(candidatePath, "utf8");
 		const candidateHash = createHash("sha256").update(candidateBytes).digest("hex");
-		const currentHash = createHash("sha256").update(this.#serializeResidentBytes()).digest("hex");
+		let currentHash: string;
+		try {
+			currentHash = createHash("sha256").update(this.#serializeResidentBytes()).digest("hex");
+		} catch (error) {
+			// Unserializable resident state (e.g. circular/BigInt content
+			// mutated through a handed-out reference): typed refusal, no stamp.
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				`publish completion refused: resident state is not serializable (${error instanceof Error ? error.message : String(error)})`,
+			);
+		}
 		if (candidateHash !== currentHash) {
 			throw new SessionResidentRefusalError(
 				"rewriteRequiresOwnership",
