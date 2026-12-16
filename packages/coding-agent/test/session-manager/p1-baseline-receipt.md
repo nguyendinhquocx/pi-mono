@@ -110,20 +110,26 @@ stale wrapper lock if present: `/tmp/p1-e2r3/wrapper.lock` holding
 a dead pid (check the `owner` file's pid with `kill -0`) may be
 deleted manually ONLY after confirming no wrapper process lives;
 the wrapper itself never removes a foreign lock. (2) Process this
-run's temps by MANIFEST ownership: every temp this run created
-exclusively was recorded in `temps.txt` AFTER successful creation
-(creation is the ownership point; a crash between exclusive
-create and manifest append leaves an unrecorded leftover — accepted
-rac, recovery never deletes it). Delete every temp listed in
-`temps.txt` (ownership proven by manifest-after-create, regardless
-of destination state); a temp NOT in the manifest is never touched
-— stop and report if the restore below needs its path. (3) For
-each path in that dir's `files.txt`, restore via same-filesystem
-temp (`$f.restore-tmp.$RUN_ID`): if the temp path already exists,
-STOP and report; otherwise create it exclusively (`set -C`
-noclobber empty create — successful creation is the ownership
-point), then record it in `temps.txt`, write the backup content,
-`cmp` temp vs backup, `mv` over the target. (4) Capture scoped
+run's temps by MANIFEST ownership: `temps.txt` holds `(path,
+sha256)` pairs recorded after each temp's content was written and
+verified, before its `mv` (the manifest line is removed right
+after a successful `mv`, freeing the pathname). For each pair:
+if the temp path no longer exists, skip it (normal after `mv`);
+if it exists and its current sha256 matches the recorded hash,
+delete it (provably the file this run created — even if a foreign
+process recreated the same pathname, differing content will not
+match); if the hash differs, STOP and report that path — never
+delete it. A temp NOT in the manifest is never touched (a crash
+between exclusive create and manifest append leaves such an
+unrecorded leftover — accepted rac, recovery leaves it alone).
+(3) For each path in that dir's `files.txt`, restore via same-
+filesystem temp (`$f.restore-tmp.$RUN_ID`): if the temp path
+already exists, STOP and report; otherwise create it exclusively
+(`set -C` noclobber empty create — successful creation is the
+ownership point), write the backup content, `cmp` temp vs backup,
+record `(path, sha256(temp))` in `temps.txt`, `mv` over the
+target, then remove its manifest line. Record manual-recovery
+temps in the same manifest the same way. (4) Capture scoped
 `git status` into that same backup dir and `cmp` it against its
 `status-before.txt`; on match write `RECOVERED` there — only then
 may the backup dir be deleted. A new wrapper run refuses to start
@@ -169,18 +175,28 @@ restore_all() {
     while IFS= read -r f; do
       local tmp="$f.restore-tmp.$RUN_ID"
       if [ -e "$tmp" ]; then echo "restore temp already exists, refusing to overwrite: $tmp" >&2; failed=1; break; fi
-      # Exclusive create FIRST (ownership point), manifest record after:
-      # a crash between them leaves an unrecorded leftover that cleanup
-      # never touches (accepted rac, not a wrong deletion).
+      # Exclusive create FIRST (ownership point); manifest (path,hash)
+      # recorded only after content is written+verified, before mv; the
+      # manifest line is removed right after mv frees the pathname.
       ( set -C; : > "$tmp" ) || { failed=1; break; }
-      printf '%s\n' "$tmp" >> "$TEMPS_MANIFEST" || { failed=1; rm -f "$tmp"; break; }
-      cat "$BACKUP_DIR/$f" > "$tmp" && cmp "$tmp" "$BACKUP_DIR/$f" && mv "$tmp" "$f" || failed=1
+      cat "$BACKUP_DIR/$f" > "$tmp" && cmp "$tmp" "$BACKUP_DIR/$f" || { failed=1; break; }
+      local tmphash
+      tmphash=$(sha256sum "$tmp" | cut -d' ' -f1) || { failed=1; break; }
+      printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { failed=1; rm -f "$tmp"; break; }
+      mv "$tmp" "$f" || failed=1
+      awk -v t="$tmp" '$1 != t' "$TEMPS_MANIFEST" > "$TEMPS_MANIFEST.tmp" && mv "$TEMPS_MANIFEST.tmp" "$TEMPS_MANIFEST" || failed=1
     done < "$list_file" || failed=1
   fi
   if [ "$failed" -eq 0 ]; then
-    # Drop only temps recorded in THIS run's manifest (ownership proven by
-    # exclusive-create-then-record); unlisted temps are never touched.
-    while IFS= read -r t; do rm -f "$t" || failed=1; done < "$TEMPS_MANIFEST" || failed=1
+    # Drop only manifest-recorded temps whose CURRENT sha256 still matches
+    # the hash recorded at creation (same file this run made; a recreated
+    # pathname with different content is reported, never deleted).
+    while IFS="$(printf '\t')" read -r t expected_hash; do
+      [ -e "$t" ] || continue
+      local actual_hash
+      actual_hash=$(sha256sum "$t" | cut -d' ' -f1) || { failed=1; continue; }
+      if [ "$actual_hash" = "$expected_hash" ]; then rm -f "$t" || failed=1; else echo "temp hash mismatch, refusing to delete: $t" >&2; failed=1; fi
+    done < "$TEMPS_MANIFEST" || failed=1
   fi
   git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
   cmp -s "$STATUS_BEFORE_FILE" "$STATUS_AFTER_FILE" || { echo "scoped status differs before/after restore" >&2; failed=1; }
@@ -193,12 +209,16 @@ trap restore_all EXIT
 while IFS= read -r f; do
   tmp="$f.tmp-swap.$RUN_ID"
   [ ! -e "$tmp" ] || { echo "swap temp already exists, refusing to overwrite: $tmp" >&2; exit 1; }
-  # Exclusive create FIRST (ownership point), manifest record after.
+  # Exclusive create FIRST (ownership point); manifest (path,hash) only
+  # after content is written+verified, before mv; line removed after mv.
   ( set -C; : > "$tmp" ) || exit 1
-  printf '%s\n' "$tmp" >> "$TEMPS_MANIFEST" || { rm -f "$tmp"; exit 1; }
   git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" || exit 1
   git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" | cmp - "$tmp" || exit 1
+  tmphash=$(sha256sum "$tmp" | cut -d' ' -f1) || exit 1
+  printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { rm -f "$tmp"; exit 1; }
   mv "$tmp" "$f" || exit 1
+  awk -v t="$tmp" '$1 != t' "$TEMPS_MANIFEST" > "$TEMPS_MANIFEST.tmp" || exit 1
+  mv "$TEMPS_MANIFEST.tmp" "$TEMPS_MANIFEST" || exit 1
 done < "$BACKUP_DIR/files.txt"
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"; TEST_RC=$?
 # EXIT trap restores all files here and re-exits with $TEST_RC (the test's
