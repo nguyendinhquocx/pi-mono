@@ -95,40 +95,42 @@ LIMITATION (same claim, read together): an EXIT trap CANNOT run
 after SIGKILL, a hard process/machine death, or if the restore
 itself is interrupted — those leave swapped files in place. Manual
 recovery then (all artifacts live INSIDE the interrupted run's own
-backup dir, never shared fixed paths): (1) the interrupted run is
-the `/tmp/p1-e2r3/backup-*` directory with the HIGHEST epoch
-suffix in its NAME (select by numeric epoch suffix, never by
-mtime — an older backup touched recently must not win); if the
-wrapper's creation-time `BACKUP_DIR=... RUN_ID=...` log line
-survives, that printed path is authoritative. Verify ITS
-`BACKUP-COMPLETE` marker (written only after backup + pre-swap
-status snapshot completed) — if the newest dir lacks the marker,
-its backup is incomplete: report that, never fall back to an older
-backup (its snapshot belongs to a different run). Let RUN_ID be
-the epoch suffix of that dir's name. (2) For each path in that
-dir's `files.txt`, restore via same-filesystem temp
-(`$f.restore-tmp.$RUN_ID`): copy backup -> temp, `cmp` temp vs
-backup (destination matches backup by construction once the
-verified temp is `mv`ed over it). (3) Remove THIS run's own temp
-leftovers per listed path, each gated individually: for
-`$f.tmp-swap.$RUN_ID` (swap phase) and `$f.restore-tmp.$RUN_ID`
-(restore phase) leftovers from a mid-step death, delete only if
-that path's destination currently `cmp`-matches its backup — the
-run-id suffix ties the temp to this run (a foreign same-named
-temp without the suffix is never touched). (4) Capture scoped
-`git status` into that same backup
-dir and `cmp` it against its `status-before.txt`; only after that
-matches may the backup dir be deleted.
-(The recorded historical runs used the equivalent explicit
-swap/run/restore commands above plus post-hoc status verification;
-this wrapper is the hardened reproduction form.)
-
+backup dir, never shared fixed paths): (1) Identify the run by the
+`BACKUP_DIR=... RUN_ID=...` line the wrapper prints at creation —
+that printed path is authoritative; epoch/mtime heuristics are
+never selection criteria. If that line is unavailable, enumerate
+dirs with `BACKUP-COMPLETE` but no `RECOVERED` marker: exactly one
+-> that is the run (its epoch suffix is then only its identifier);
+zero -> nothing unresolved, report; more than one -> STOP, list
+the candidates, do not choose. The chosen dir must contain its
+own `BACKUP-COMPLETE` marker (written only after backup + pre-swap
+status snapshot completed); never substitute another run's backup.
+Let RUN_ID be the epoch suffix of that dir's name. (2) For each
+path in that dir's `files.txt`, restore via same-filesystem temp
+(`$f.restore-tmp.$RUN_ID`): if the temp path already exists, STOP
+and report (foreign leftover — never overwrite); otherwise create
+it exclusively (`set -C` noclobber), record it in the run's
+`temps.txt` manifest, `cmp` temp vs backup, `mv` over the target.
+Record manual-recovery temps in the same manifest as you create
+them. (3) ONLY after a listed destination byte-matches its backup,
+remove temps recorded in THIS run's `temps.txt` (each gated on its
+own destination `cmp`-matching the backup); a temp not in the
+manifest is never touched, whatever its name looks like. (4)
+Capture scoped `git status` into that same backup dir and `cmp`
+it against its `status-before.txt`; on match write `RECOVERED`
+there — only then may the backup dir be deleted. A new wrapper run
+refuses to start while any backup dir has `BACKUP-COMPLETE`
+without `RECOVERED` (unresolved recovery blocks new runs, so a
+fresh run can never snapshot an already-swapped tree).
 ```
+for d in /tmp/p1-e2r3/backup-*; do [ -d "$d" ] || continue; if [ -e "$d/BACKUP-COMPLETE" ] && [ ! -e "$d/RECOVERED" ]; then echo "unresolved backup from an interrupted run: $d — run manual recovery first" >&2; exit 1; fi; done
 BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
 test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
 mkdir -p "$BACKUP_DIR" || exit 1
 RUN_ID=$(basename "$BACKUP_DIR" | sed 's/^backup-//')
 echo "BACKUP_DIR=$BACKUP_DIR RUN_ID=$RUN_ID"
+TEMPS_MANIFEST="$BACKUP_DIR/temps.txt"
+: > "$TEMPS_MANIFEST" || exit 1
 cp /tmp/p1-e2r3/files-6175.txt "$BACKUP_DIR/files.txt" || exit 1
 while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < "$BACKUP_DIR/files.txt" || exit 1
 STATUS_BEFORE_FILE="$BACKUP_DIR/status-before.txt"
@@ -141,27 +143,44 @@ restore_all() {
   local failed=0
   local list_file="$BACKUP_DIR/files.txt"
   [ -r "$list_file" ] || failed=1
+  [ -r "$TEMPS_MANIFEST" ] || failed=1
   if [ "$failed" -eq 0 ]; then
-    while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp.$RUN_ID" && cmp "$f.restore-tmp.$RUN_ID" "$BACKUP_DIR/$f" && mv "$f.restore-tmp.$RUN_ID" "$f" || failed=1; done < "$list_file" || failed=1
+    while IFS= read -r f; do
+      local tmp="$f.restore-tmp.$RUN_ID"
+      if [ -e "$tmp" ]; then echo "restore temp already exists, refusing to overwrite: $tmp" >&2; failed=1; break; fi
+      ( set -C; cat "$BACKUP_DIR/$f" > "$tmp" ) && printf '%s
+' "$tmp" >> "$TEMPS_MANIFEST" && cmp "$tmp" "$BACKUP_DIR/$f" && mv "$tmp" "$f" || failed=1
+    done < "$list_file" || failed=1
   fi
   if [ "$failed" -eq 0 ]; then
-    # Drop only THIS run's temp leftovers (run-id-suffixed temps of listed
-    # paths), each gated on its own destination cmp-matching the backup
-    # (restored destinations match by construction via the cmp-verified
-    # mv above); foreign temps without this run's suffix stay untouched.
-    while IFS= read -r f; do for t in "$f.tmp-swap.$RUN_ID" "$f.restore-tmp.$RUN_ID"; do if [ -e "$t" ] && cmp -s "$f" "$BACKUP_DIR/$f"; then rm -f "$t" || failed=1; fi; done; done < "$list_file" || failed=1
+    # Drop only temps recorded in THIS run's manifest, each gated on its
+    # own destination cmp-matching the backup; unlisted temps stay.
+    while IFS= read -r t; do
+      local dest
+      dest=$(printf '%s' "$t" | sed -E 's/\.(tmp-swap|restore-tmp)\.[0-9]+$//')
+      if [ -e "$t" ] && cmp -s "$dest" "$BACKUP_DIR/$dest"; then rm -f "$t" || failed=1; fi
+    done < "$TEMPS_MANIFEST" || failed=1
   fi
   git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
   cmp -s "$STATUS_BEFORE_FILE" "$STATUS_AFTER_FILE" || { echo "scoped status differs before/after restore" >&2; failed=1; }
   if [ "$failed" -ne 0 ]; then echo "RESTORE FAILED — backups intact at $BACKUP_DIR" >&2; exit 99; fi
+  : > "$BACKUP_DIR/RECOVERED" || { echo "RESTORE OK but RECOVERED marker write failed — backups intact at $BACKUP_DIR" >&2; exit 99; }
   exit $rc
 }
 trap restore_all EXIT
-while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f.tmp-swap.$RUN_ID" && mv "$f.tmp-swap.$RUN_ID" "$f" || exit 1; done < "$BACKUP_DIR/files.txt"
+while IFS= read -r f; do
+  tmp="$f.tmp-swap.$RUN_ID"
+  [ ! -e "$tmp" ] || { echo "swap temp already exists, refusing to overwrite: $tmp" >&2; exit 1; }
+  ( set -C; git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" ) || exit 1
+  printf '%s
+' "$tmp" >> "$TEMPS_MANIFEST" || exit 1
+  mv "$tmp" "$f" || exit 1
+done < "$BACKUP_DIR/files.txt"
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"; TEST_RC=$?
 # EXIT trap restores all files here and re-exits with $TEST_RC (the test's
 # own status), so a failing test still fails the wrapper after restore.
-# (49dc run: same wrapper with files-49dc.txt and rev 49dc3f6c2e.)
+# (49dc run: same wrapper with files-49dc.txt, rev 49dc3f6c2e, and its
+# list copied into that run's BACKUP_DIR/files.txt the same way.)
 exit $TEST_RC
 ```
 
