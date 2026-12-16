@@ -81,6 +81,16 @@ Entry mới trong `approved_builds` PHẢI đủ 4 field `runtime`/`launcher_pat
 (copy nguyên shape từ entry cũ): thiếu field → `parseRegistryFile` trả null → mọi session chạy unguarded,
 `/trim` refuse `write_guard_unavailable` (vụ 2026-12-10, hai artifact `f22bf726`/`ce55426b`).
 
+### Snapshot laptop trước promote (profile lớn không snapshot toàn bộ)
+
+Profile `~/.pi` phình rất lớn trên laptop (hàng trăm nghìn file trong sessions/cache): copy toàn bộ đã timeout 2×1800s ở promote 2026-12-15 — không dùng snapshot toàn bộ cho laptop. Trước mỗi promote:
+
+1. Copy bề mặt cấu hình `~/.pi/agent/` sang `%USERPROFILE%\.pi-snapshot-<YYYY-MM-DD>-pre-<tên đợt>` (tên thư mục = đúng `LI_PROFILE_SNAPSHOT_ID` dùng khi rebuild), LOẠI các thư mục bulk tái sinh được: `agent-view`, `sessions`, `subagent-tab`, `surf-jobs`, `terminal-relay`, `npm`, `cache`, `worktrees`.
+2. Verify sha256 các file sống còn khớp nguồn: `auth.json`, `settings.json`, `mcp.json`, `models.json`, `session-open-leases/registry.json`, `session-open-leases/t20-canary-receipt.json`.
+3. Ghi rõ phạm vi thu hẹp trong maintenance receipt của đợt (không tuyên bố snapshot toàn bộ).
+
+Mẫu đã áp dụng: `docs/maintenance-receipts/2026-12-15-fffdd421b8.md`, `2026-12-16-6df871a316.md`. (Snapshot toàn bộ private cho ProDesk vẫn theo mục ProDesk bên dưới.)
+
 ## Bundle resilience: journal, recovery, audit SACL (P3), source-wipe (M2)
 
 Từ SPEC-2026-11-28, build Li là fail-closed: build fail/interrupt ở bước nào cũng giữ bundle cũ
