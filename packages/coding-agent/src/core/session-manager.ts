@@ -2113,6 +2113,24 @@ export class SessionManager {
 	 * onto the adopted leaf in buffer order; entries already adopted are
 	 * dropped from the buffer (their disk lines exist).
 	 */
+	/**
+	 * Pre-adoption collision gate: every buffered entry whose id already
+	 * exists in the adopted index must have identical content. Checked
+	 * BEFORE any state is replaced so a refusal leaves the manager
+	 * untouched (atomic fail-closed adoption).
+	 */
+	#assertBufferedMetadataAdoptable(adoptedById: ReadonlyMap<string, SessionEntry>): void {
+		for (const entry of this.startupMetadataBuffer) {
+			const adopted = adoptedById.get(entry.id);
+			if (adopted !== undefined && JSON.stringify(adopted) !== JSON.stringify(entry)) {
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"buffered startup metadata id collides with different adopted disk content",
+				);
+			}
+		}
+	}
+
 	#reappendBufferedStartupMetadata(): void {
 		if (this.startupMetadataBuffer.length === 0) return;
 		const remaining: SessionEntry[] = [];
@@ -2288,6 +2306,9 @@ export class SessionManager {
 		// Fresh session identity: a previous file's write failure does not
 		// carry over (recovery for first-flush failures with no resync target).
 		this.transcriptWriteFailed = false;
+		this.startupMetadataBuffer = [];
+		this.truncateRepairPublishRefused = false;
+		this.deferredStartupRepair = { trailingNewline: false, migrationRewrite: false, initializeEmptyFile: false };
 		this.#resetResidentState();
 		this.#bumpGeneration();
 
@@ -2514,16 +2535,27 @@ export class SessionManager {
 		const lines: string[] = [];
 		for (const entry of this.fileEntries) lines.push(`${JSON.stringify(entry)}\n`);
 		let fd: number | undefined;
+		let writeFailure: unknown;
 		try {
 			fd = openSync(this.sessionFile, "w");
 			for (const line of lines) {
 				writeFileSync(fd, line);
 			}
 		} catch (error) {
+			writeFailure = error;
+		}
+		if (fd !== undefined) {
+			try {
+				closeSync(fd);
+			} catch (error) {
+				// Close failure after bytes landed is still a write failure:
+				// disk may differ from RAM in ways a retry must not append onto.
+				writeFailure ??= error;
+			}
+		}
+		if (writeFailure !== undefined) {
 			this.#markTranscriptWriteFailed();
-			throw error;
-		} finally {
-			if (fd !== undefined) closeSync(fd);
+			throw writeFailure;
 		}
 		this.#resetAnchorFromBytes(lines.join(""));
 		// The rewrite serialized all of fileEntries, buffered ones included.
@@ -2625,16 +2657,25 @@ export class SessionManager {
 			}
 			const firstFlushLines = this.fileEntries.map((e) => `${JSON.stringify(e)}\n`);
 			let fd: number | undefined;
+			let writeFailure: unknown;
 			try {
 				fd = openSync(this.sessionFile, "wx");
 				for (const line of firstFlushLines) {
 					writeFileSync(fd, line);
 				}
 			} catch (error) {
+				writeFailure = error;
+			}
+			if (fd !== undefined) {
+				try {
+					closeSync(fd);
+				} catch (error) {
+					writeFailure ??= error;
+				}
+			}
+			if (writeFailure !== undefined) {
 				this.#markTranscriptWriteFailed();
-				throw error;
-			} finally {
-				if (fd !== undefined) closeSync(fd);
+				throw writeFailure;
 			}
 			this.#resetAnchorFromBytes(firstFlushLines.join(""));
 			this.deferredStartupRepair.trailingNewline = false;
@@ -3182,6 +3223,7 @@ export class SessionManager {
 		const snapshotAggregates = this.usageAggregates;
 		const snapshotWriteFailed = this.transcriptWriteFailed;
 		try {
+			this.#assertBufferedMetadataAdoptable(stage.byId);
 			this.fileEntries = stage.entries;
 			this.byId = stage.byId;
 			this.labelsById = stage.labelsById;
@@ -3209,6 +3251,9 @@ export class SessionManager {
 				this.metadataById.set(entry.id, metadataOf(entry));
 				addEntryToUsageAggregates(this.usageAggregates, entry);
 			}
+			// Buffered startup metadata survives staged adoption: re-chain
+			// entries the committed disk revision does not yet carry.
+			this.#reappendBufferedStartupMetadata();
 			this.residentSettings = this.#computeSettingsFromResidentPath();
 			if (stage.raw) {
 				this.#resetAnchorFromBytes(stage.raw);
@@ -3474,6 +3519,7 @@ export class SessionManager {
 		if (this.isFullyResident()) return false;
 		this.#assertFullAccessAllowed();
 		const stage = this.#readFullSnapshot();
+		this.#assertBufferedMetadataAdoptable(stage.byId);
 		const preservedLeafId = this.leafId;
 		this.fileEntries = [...stage.entries];
 		this.byId = stage.byId;
@@ -3535,6 +3581,7 @@ export class SessionManager {
 			if (preservedLeafId) preservedLeafId = newIdByOldId.get(preservedLeafId) ?? preservedLeafId;
 		}
 		const stage = buildStagedReload(header, entries, raw);
+		this.#assertBufferedMetadataAdoptable(stage.byId);
 		this.fileEntries = [...stage.entries];
 		// Recompute deferred-repair flags from the ADOPTED revision: flags
 		// describing the superseded preload must not survive adoption (a

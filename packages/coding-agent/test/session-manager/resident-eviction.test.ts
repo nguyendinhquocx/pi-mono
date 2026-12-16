@@ -1281,9 +1281,13 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		// Competitor appends a valid line externally.
 		const competitorLine = `${JSON.stringify({ type: "session_info", id: "v42competitor", parentId: "aa260001", timestamp: "2026-01-01T00:00:02.000Z", name: "competitor" })}\n`;
 		appendFileSync(file, `\n${competitorLine}`);
-		// Resync adopts the competitor revision and re-chains the buffer.
+		// Resync adopts the competitor revision and re-chains the buffer:
+		// first buffered entry now chains onto the competitor entry.
 		manager.resyncAfterGuardReacquired();
 		expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIdsBefore);
+		const rechained = manager.getEntries().filter((e) => bufferedIdsBefore.includes(e.id));
+		expect(rechained[0]!.parentId).toBe("v42competitor");
+		expect(rechained[1]!.parentId).toBe(rechained[0]!.id);
 		// Whole-tree publish (simulated guarded publish landing) serializes
 		// RAM — competitor included — and clears the buffer.
 		const candidatePath = join(dir, "v42-candidate.jsonl");
@@ -1333,8 +1337,11 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect(readFileSync(file2).equals(tornBytes)).toBe(true);
 		expect(manager2.hasBufferedStartupMetadata()).toBe(true);
-		// Resync strict-parse refuses the torn transcript honestly (no repair).
+		// Resync strict-parse refuses the torn transcript honestly (no repair);
+		// buffer survives the refused adoption untouched.
+		const bufferedBeforeResync = manager2.getBufferedStartupMetadataIds();
 		expect(() => manager2.resyncAfterGuardReacquired()).toThrow();
+		expect(manager2.getBufferedStartupMetadataIds()).toEqual(bufferedBeforeResync);
 		expect(readFileSync(file2).equals(tornBytes)).toBe(true);
 	});
 
@@ -1349,6 +1356,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		manager.appendThinkingLevelChange("high");
 		manager.appendModelChange("anthropic", "m2");
 		const bufferedIds = manager.getBufferedStartupMetadataIds();
+		expect(bufferedIds).toHaveLength(2);
 		const buffered0 = manager.getEntries().find((e) => e.id === bufferedIds[0])!;
 		markGuarded(manager);
 		appendFileSync(file, `\n${JSON.stringify({ ...buffered0, thinkingLevel: "low" })}\n`);
@@ -1383,6 +1391,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			const manager = SessionManager.open(file, dir);
 			manager.appendThinkingLevelChange("high");
 			const bufferedIds = manager.getBufferedStartupMetadataIds();
+			expect(bufferedIds).toHaveLength(1);
 			const buffered0 = manager.getEntries().find((e) => e.id === bufferedIds[0])!;
 			markGuarded(manager);
 			if (variant === "duplicate-identical") {
@@ -1454,6 +1463,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			caught = error;
 		}
 		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect((caught as Error).message).toMatch(/write previously failed/);
 		expect(readFileSync(file, "utf8")).toBe(body);
 		expect(manager.verifyAnchorAgainstDisk()).toBe(false);
@@ -1476,7 +1486,16 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		// for the owner on Windows).
 		const blockedPath = manager.getSessionFile()!;
 		writeFileSync(blockedPath, "");
-		expect(() => manager.appendMessage(userMsg("first flush fails"))).toThrow();
+		let firstError: unknown;
+		try {
+			manager.appendMessage(userMsg("first flush fails"));
+		} catch (error) {
+			firstError = error;
+		}
+		expect((firstError as { code?: string }).code).toBe("EEXIST");
+		// Remove the blocker BEFORE retry: retry must still refuse typed and
+		// must not create the target file.
+		rmSync(blockedPath);
 		// Write-failed state: retry refuses typed and creates no file.
 		let caught: unknown;
 		try {
@@ -1485,9 +1504,9 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			caught = error;
 		}
 		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect((caught as Error).message).toMatch(/write previously failed/);
-		// Remove the blocker: still no new file from the refused retry.
-		rmSync(blockedPath);
+		expect(existsSync(blockedPath)).toBe(false);
 		expect(readdirSync(dir).filter((n) => n.endsWith(".jsonl"))).toEqual([]);
 		// Fresh session identity clears the failure; appends flow again.
 		manager.newSession();
