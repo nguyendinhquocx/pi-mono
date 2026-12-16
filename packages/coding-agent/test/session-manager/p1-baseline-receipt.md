@@ -9,7 +9,12 @@ whose failure mode is unrelated compatibility breakage, not the
 settle assertion), back them up, swap EACH to the baseline revision,
 run the single test capturing full output, restore the backups, and
 verify with `git status` that none of the swapped files shows as
-modified afterwards. Untracked/inert files (this receipt, the
+modified afterwards. This is a scoped full-diff swap, NOT a pristine
+independent checkout: surrounding repo state and `node_modules`
+remain at HEAD (package manifests/lockfiles do not differ between
+the revisions — verified via `git diff --name-only <rev> HEAD --
+packages/coding-agent/package.json package.json package-lock.json`
+printing nothing). Untracked/inert files (this receipt, the
 resident-eviction suite) are not imported by the runtime suite.
 
 File set for 617512824e (`git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts`):
@@ -27,7 +32,7 @@ packages/coding-agent/src/modes/interactive/interactive-mode.ts
 packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
 
-File set for 49dc3f6c2e (same command with `49dc3f6c2e`):
+File set for 49dc3f6c2e (`git diff --name-only 49dc3f6c2e HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts`):
 
 ```
 packages/coding-agent/src/core/agent-session-runtime.ts
@@ -125,20 +130,25 @@ Output tail (verbatim):
    Duration  13.12s (transform 3.01s, setup 0ms, import 4.70s, tests 8.23s, environment 0ms)
 ```
 
-Conclusion: `settles the active response before session replacement`
-fails with the identical assertion on pristine-baseline checkouts
-(full-diff swap) at both revisions; excluded from the P1 regression
-gate as documented pre-existing.
+Key assertion line (verbatim from both captured logs):
+`AssertionError: expected [ 'system', 'user', 'assistant', …(1) ] to deeply equal [ 'system', 'user', 'assistant', …(2) ]`
 
-## interactive resume "continues the original" — also pre-existing
+Conclusion: `settles the active response before session replacement`
+fails with the identical assertion in scoped full-diff-swap baseline
+checkouts at both revisions (environment at HEAD, per limitation
+above); excluded from the P1 regression gate as documented
+pre-existing within that scope.
+
+## interactive resume "continues the original" — reported/unverified
 
 `test/interactive-mode-resume-missing-cwd.test.ts` case "continues the
-original session in the current cwd without writing a file" fails with
-`TypeError: this.bumpPromptEditorGeneration is not a function` at HEAD
-(post-C2) and with `interactive-mode.ts` swapped to `49dc3f6c2e`
-(single-test run `-t "continues the original"`, 1 failed | 3 skipped).
-The continue path does not call forkFrom; the fake context lacks the
-prototype helper. Pre-existing, excluded from the P1 gate.
+original session in the current cwd without writing a file" was
+observed failing with `TypeError: this.bumpPromptEditorGeneration is
+not a function` at HEAD (post-C2) and in a single-baseline partial
+swap (`interactive-mode.ts` to `49dc3f6c2e`, single-test run
+`-t "continues the original"`, 1 failed | 3 skipped) — but that run
+captured no full output and used a partial swap, so this receipt does
+NOT prove it pre-existing. Downgraded to reported/unverified.
 
 ## Not re-proven by this receipt (explicitly downgraded)
 
