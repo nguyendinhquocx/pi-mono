@@ -6574,10 +6574,12 @@ export class AgentSession {
 			}
 		}
 		// Replay buffered startup metadata (C5) only after repairs, so its
-		// lines land after the repaired transcript in fixed order. Failure
-		// keeps the buffer (appends stay typed-locked) and degrades the
-		// session instead of failing open.
-		if (this.sessionManager.hasBufferedStartupMetadata()) {
+		// lines land after the repaired transcript in fixed order. While
+		// truncate-class repairs are still pending (publish refused), skip
+		// replay entirely: the buffer stays locked and a later _ensure
+		// retries after a successful publish. Failure keeps the buffer
+		// (appends stay typed-locked) and degrades instead of failing open.
+		if (this.sessionManager.hasBufferedStartupMetadata() && !this.sessionManager.hasTruncateClassDeferredRepairs()) {
 			try {
 				this.sessionManager.replayStartupMetadataBuffer();
 			} catch {

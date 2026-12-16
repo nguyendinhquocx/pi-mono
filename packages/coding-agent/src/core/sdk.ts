@@ -444,23 +444,30 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	// This stream resolves auth through modelRuntime, so summaries must not pre-resolve it (#11520).
 	markRuntimeStreamFunction(agent.streamFunction, modelRuntime);
 
-	const appendStartupMetadata = (): void => {
+	// Degraded startup (C5): a typed refusal is only acceptable when THIS
+	// append actually landed in the startup buffer (new buffered id);
+	// any other failure (e.g. guard-lost rollback) must surface.
+	const appendStartupMetadataEntry = (append: () => string): void => {
+		const bufferedBefore = new Set(sessionManager.getBufferedStartupMetadataIds());
 		try {
-			if (hasExistingSession) {
-				if (!hasThinkingEntry) sessionManager.appendThinkingLevelChange(thinkingLevel);
-			} else {
-				if (model) sessionManager.appendModelChange(model.provider, model.id);
-				sessionManager.appendThinkingLevelChange(thinkingLevel);
-			}
+			append();
 		} catch (error) {
-			// Degraded startup (C5): pending repairs without guarded ownership
-			// buffer the metadata in fixed order instead of throwing; it
-			// replays after guard acquisition. Only swallow the refusal when
-			// the entry actually landed in the buffer — never hide failures.
-			if (error instanceof SessionResidentRefusalError && sessionManager.hasBufferedStartupMetadata()) {
+			if (
+				error instanceof SessionResidentRefusalError &&
+				sessionManager.getBufferedStartupMetadataIds().some((id) => !bufferedBefore.has(id))
+			) {
 				return;
 			}
 			throw error;
+		}
+	};
+	const appendStartupMetadata = (): void => {
+		if (hasExistingSession) {
+			if (!hasThinkingEntry)
+				appendStartupMetadataEntry(() => sessionManager.appendThinkingLevelChange(thinkingLevel));
+		} else {
+			if (model) appendStartupMetadataEntry(() => sessionManager.appendModelChange(model.provider, model.id));
+			appendStartupMetadataEntry(() => sessionManager.appendThinkingLevelChange(thinkingLevel));
 		}
 	};
 	const ownerStrict = resolveOwnerStrictMode(options.writerEnforcement);

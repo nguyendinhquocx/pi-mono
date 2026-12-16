@@ -147,15 +147,25 @@ describe("createAgentSession session manager defaults", () => {
 			const entries = reopened.getEntries();
 			expect(entries.filter((e) => e.type === "thinking_level_change")).toHaveLength(1);
 			const thinking = entries.find((e) => e.type === "thinking_level_change")!;
-			// Order fixed at buffer time: thinking is the leaf, chained to the
-			// migrated assistant entry; every parentId resolves.
+			// Order fixed at buffer time: [user, assistant, thinking] chain —
+			// thinking's parent is exactly the migrated assistant entry.
+			const assistant = entries.find((e) => e.type === "message" && e.message.role === "assistant")!;
+			expect(thinking.parentId).toBe(assistant.id);
 			expect(reopened.getLeafId()).toBe(thinking.id);
-			expect(reopened.getEntry(thinking.parentId!)).toBeDefined();
+			expect(entries.map((e) => e.type)).toEqual(["message", "message", "thinking_level_change"]);
 			for (const entry of entries) {
 				if (entry.parentId) expect(reopened.getEntry(entry.parentId)).toBeDefined();
 			}
+			// Buffer-time parentIds survive on disk verbatim (no re-chaining):
+			const diskEntries = parseSessionTranscriptStrict(readFileSync(sessionFile, "utf8")).entries;
+			const diskThinking = diskEntries.find((e) => e.type === "thinking_level_change")!;
+			expect(diskThinking.id).toBe(thinking.id);
+			expect(diskThinking.parentId).toBe(assistant.id);
 			expect(() => parseSessionTranscriptStrict(readFileSync(sessionFile, "utf8"))).not.toThrow();
 		} finally {
+			await (session as unknown as { _sessionAccessGuard?: { release: () => Promise<void> } })._sessionAccessGuard
+				?.release()
+				.catch(() => undefined);
 			session.dispose();
 		}
 	});

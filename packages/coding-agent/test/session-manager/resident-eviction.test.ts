@@ -9,6 +9,7 @@ import {
 	readdirSync,
 	readFileSync,
 	rmSync,
+	statSync,
 	writeFileSync,
 } from "node:fs";
 import { tmpdir } from "node:os";
@@ -60,17 +61,18 @@ import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, use
  *   Detached snapshot with typed lookup error: NOT implemented — full
  *   restore before navigate instead.
  * - Fork conversed branch guarded protocol (A4): IMPLEMENTED (guarded fork
- *   tests + runtime fork suite). Direct sync fork residual: NOT fenced
- *   (refuses only when evicted).
+ *   tests + runtime fork suite). Direct sync fork: REFUSES typed for every
+ *   persisted manager (C1); in-memory only.
  * - Fork pending-initialization transaction (no-conversation branch):
- *   NOT IMPLEMENTED (gap). Empty-branch test locks only undefined/no-file.
+ *   NOT IMPLEMENTED (gap, PARTIAL for dot 2). Guarded fork returns
+ *   undefined; runtime fork refuses typed before publish (C6).
  * - Journal-before-rewrite primitive in helper: NOT IMPLEMENTED (OS-level
  *   spike receipt only; no replay path).
  * - Token propagation: FALLBACK branch chosen (suite locks baseline
  *   surface). Internal pending transaction/backoff/pendingFailed/lazy
  *   trigger: NOT IMPLEMENTED (gap, see fallback suite header).
- * - Startup metadata hoist buffer: NOT IMPLEMENTED (repairs refuse
- *   unguarded per A2; no hoist).
+ * - Startup metadata buffer (C5): IMPLEMENTED (buffer + ordered replay
+ *   after guard; SDK catches typed only when the entry buffered).
  * - RPC dist-spawn e2e: NOT run (needs dist + API key; rpc.test.ts skips).
  *   Session-layer RPC contract test below mirrors rpc-mode handlers.
  * - Retained/Latency ABBA measurement: NOT MEASURED (INCONCLUSIVE).
@@ -1654,6 +1656,9 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		const bytesBefore = readFileSync(file);
 		const sessionIdBefore = manager.getSessionId();
 		const leafBefore = manager.getLeafId();
+		const entriesBefore = manager.getEntries();
+		const branchBefore = manager.getBranch();
+		const droppedBefore = manager.getDroppedEntryIds();
 		let caught: unknown;
 		try {
 			manager.createBranchedSession(leafBefore!);
@@ -1664,6 +1669,9 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		expect((caught as SessionResidentRefusalError).code).toBe("forkRequiresGuard");
 		expect(manager.getSessionId()).toBe(sessionIdBefore);
 		expect(manager.getLeafId()).toBe(leafBefore);
+		expect(manager.getEntries()).toEqual(entriesBefore);
+		expect(manager.getBranch()).toEqual(branchBefore);
+		expect(manager.getDroppedEntryIds()).toEqual(droppedBefore);
 		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 	});
 
@@ -1673,6 +1681,7 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		const fixture = buildFixture();
 		const { manager } = fixture;
 		const realAcquire = TranscriptWriteGuard.acquire.bind(TranscriptWriteGuard);
+		let competitorStat: { ino: bigint; birthtimeMs: bigint } | undefined;
 		const spy = vi.spyOn(TranscriptWriteGuard, "acquire").mockImplementation(async (...args) => {
 			const path = args[0] as string;
 			// Competitor: delete our wx reservation and leave a NEW empty file
@@ -1680,6 +1689,8 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 			rmSync(path, { force: true });
 			await new Promise((resolve) => setTimeout(resolve, 15));
 			writeFileSync(path, "");
+			const st = statSync(path, { bigint: true });
+			competitorStat = { ino: st.ino, birthtimeMs: st.birthtimeMs };
 			return realAcquire(...args);
 		});
 		let caught: unknown;
@@ -1692,13 +1703,21 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		}
 		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
 		expect((caught as SessionResidentRefusalError).code).toBe("forkRequiresGuard");
-		// Competitor's replacement file survives untouched (still empty).
+		// Refusal came from the held-handle identity gate specifically (its
+		// message is distinct from the fingerprint-gate message), proving the
+		// replacement was detected as a different file, not by content.
+		expect((caught as Error).message).toMatch(/replaced before ownership acquisition/);
+		expect(competitorStat).toBeDefined();
+		// Competitor's replacement file survives untouched (still empty, same identity).
 		const sessionsDir = join(fixture.root, "sessions");
 		const destName = readdirSync(sessionsDir).find(
 			(n) => n.endsWith(".jsonl") && join(sessionsDir, n) !== fixture.file,
 		);
 		expect(destName).toBeDefined();
 		expect(readFileSync(join(sessionsDir, destName!), "utf8")).toBe("");
+		const destStat = statSync(join(sessionsDir, destName!), { bigint: true });
+		expect(destStat.ino).toBe(competitorStat!.ino);
+		expect(destStat.birthtimeMs).toBe(competitorStat!.birthtimeMs);
 	});
 
 	it("FAULT-INJECTION C2 competitor writes between forkFrom reserve and acquire: typed refusal, competitor bytes survive", async () => {

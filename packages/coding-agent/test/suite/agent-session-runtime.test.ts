@@ -467,11 +467,18 @@ describe("AgentSessionRuntime characterization", () => {
 		// First entry after the header is setup-only (no conversation on its path).
 		const firstEntry = runtime.session.sessionManager.getEntries()[0]!;
 		expect(firstEntry.type).toBe("model_change");
+		const entriesBefore = runtime.session.sessionManager.getEntries();
+		const leafBefore = runtime.session.sessionManager.getLeafId();
+		const bytesBefore = readFileSync(previousSessionFile!, "utf8");
 		await expect(runtime.fork(firstEntry.id, { position: "at" })).rejects.toMatchObject({
 			code: "forkRequiresGuard",
 		});
 		expect(runtime.session.sessionFile).toBe(previousSessionFile);
 		expect(readdirSync(sessionDir).filter((n) => n.endsWith(".jsonl"))).toEqual(filesBefore);
+		// Full source state unchanged by the refusal: entries, leaf, bytes.
+		expect(runtime.session.sessionManager.getEntries()).toEqual(entriesBefore);
+		expect(runtime.session.sessionManager.getLeafId()).toBe(leafBefore);
+		expect(readFileSync(previousSessionFile!, "utf8")).toBe(bytesBefore);
 	});
 
 	it("duplicates the current active branch in-memory when forking at the current position", async () => {

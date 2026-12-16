@@ -23,6 +23,7 @@ import {
 	closeSync,
 	createReadStream,
 	existsSync,
+	fstatSync,
 	mkdirSync,
 	openSync,
 	readdirSync,
@@ -31,6 +32,7 @@ import {
 	rmSync,
 	type Stats,
 	statSync,
+	truncateSync,
 	writeFileSync,
 } from "fs";
 import { readdir, stat } from "fs/promises";
@@ -1879,24 +1881,29 @@ async function listSessionsFromDir(
  */
 /**
  * Prove the guard's held handle is the exact file captured by `reservedStat`
- * (Node statSync at reservation time): creation-time (FILETIME ticks vs
- * birthtimeMs, 2ms tolerance for ms truncation), file index vs Node `ino`
- * when it is a safe integer, and byte length. Catches a pathname replaced
- * between reservation and guard acquisition.
+ * (Node bigint fstat of the reservation fd, taken before close): volume
+ * serial vs `dev`, exact 64-bit file index vs bigint `ino`, creation time
+ * (FILETIME ticks vs birthtimeMs, 2ms tolerance for ms truncation), and
+ * byte length. Catches a pathname replaced between reservation and guard
+ * acquisition — including a same-millisecond empty replacement, whose
+ * file index differs.
  */
 async function heldIdentityMatchesReserved(
 	guard: TranscriptWriteGuard,
-	reservedStat: { ino: number; birthtimeMs: number; size: number },
+	reservedStat: { ino: bigint; dev: bigint; birthtimeMs: bigint; size: bigint },
 ): Promise<boolean> {
 	const stat = await guard.statHeld();
 	if (!stat.ok) return false;
-	if (stat.byteLength !== reservedStat.size) return false;
-	const creationMs = Number(BigInt(stat.creationTimeTicks) / 10000n) - 11644473600000;
-	if (Math.abs(creationMs - reservedStat.birthtimeMs) > 2) return false;
-	if (Number.isSafeInteger(reservedStat.ino)) {
-		const combined = (BigInt(stat.fileIndexHigh) << 32n) | BigInt(stat.fileIndexLow);
-		if (combined !== BigInt(reservedStat.ino)) return false;
-	}
+	if (BigInt(stat.byteLength) !== reservedStat.size) return false;
+	if (BigInt(stat.volumeSerial) !== reservedStat.dev) return false;
+	const creationMs = BigInt(stat.creationTimeTicks) / 10000n - 11644473600000n;
+	const creationDiff =
+		creationMs > reservedStat.birthtimeMs
+			? creationMs - reservedStat.birthtimeMs
+			: reservedStat.birthtimeMs - creationMs;
+	if (creationDiff > 2n) return false;
+	const combined = (BigInt(stat.fileIndexHigh) << 32n) | BigInt(stat.fileIndexLow);
+	if (combined !== reservedStat.ino) return false;
 	return true;
 }
 
@@ -1983,6 +1990,8 @@ export class SessionManager {
 	 */
 	private startupMetadataBuffer: SessionEntry[] = [];
 	private replayingStartupBuffer = false;
+	/** Set after a partial replay write: retrying would duplicate the torn line. Cleared on disk adoption. */
+	private startupReplayPoisoned = false;
 
 	private constructor(
 		cwd: string,
@@ -2099,16 +2108,51 @@ export class SessionManager {
 	replayStartupMetadataBuffer(): number {
 		if (this.startupMetadataBuffer.length === 0) return 0;
 		if (!this.persist || !this.sessionFile || !this.flushed) return 0;
+		// Replay is a guarded, post-repair write: never append buffered lines
+		// onto an unrepaired transcript (newline glue) or without ownership.
+		if (this.startupReplayPoisoned) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"startup metadata replay poisoned by a partial write; resync required before retrying",
+			);
+		}
+		if (this.ownership !== "guarded") {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"startup metadata replay requires guarded ownership",
+			);
+		}
+		if (this.deferredStartupRepair.migrationRewrite || this.deferredStartupRepair.initializeEmptyFile) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"startup metadata replay refused while truncate-class repairs are pending",
+			);
+		}
 		let replayed = 0;
 		this.replayingStartupBuffer = true;
 		try {
+			// A pending newline repair is folded into the first replayed line
+			// (same rule as _persist) so buffered lines never glue.
+			const newlinePrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
+			this.deferredStartupRepair.trailingNewline = false;
+			let pendingPrefix = newlinePrefix;
 			while (this.startupMetadataBuffer.length > 0) {
 				const entry = this.startupMetadataBuffer[0]!;
-				const line = `${JSON.stringify(entry)}
-`;
+				const line = `${pendingPrefix}${JSON.stringify(entry)}\n`;
+				pendingPrefix = "";
+				const sizeBefore = statSync(this.sessionFile).size;
 				try {
 					appendFileSync(this.sessionFile, line);
 				} catch (error) {
+					// Partial write: roll the file back to the pre-append size
+					// best-effort and poison replay so a retry cannot duplicate
+					// a torn line. Disk adoption (resync) clears the poison.
+					try {
+						truncateSync(this.sessionFile, sizeBefore);
+					} catch {
+						// Anchor invalidation below still fails closed.
+					}
+					this.startupReplayPoisoned = true;
 					this.#invalidateAnchor();
 					throw error;
 				}
@@ -2122,6 +2166,11 @@ export class SessionManager {
 		return replayed;
 	}
 
+	/** Ids of buffered startup metadata entries in replay order (copy). */
+	getBufferedStartupMetadataIds(): string[] {
+		return this.startupMetadataBuffer.map((e) => e.id);
+	}
+
 	/**
 	 * Preserve buffered startup metadata across a wholesale disk adoption
 	 * (resync/restore): entries absent from the adopted index are re-chained
@@ -2130,6 +2179,9 @@ export class SessionManager {
 	 */
 	#reappendBufferedStartupMetadata(): void {
 		if (this.startupMetadataBuffer.length === 0) return;
+		// Adoption reset the disk basis: a poisoned partial replay can be
+		// retried from the re-chained buffer once repairs complete.
+		this.startupReplayPoisoned = false;
 		const remaining: SessionEntry[] = [];
 		for (const entry of this.startupMetadataBuffer) {
 			if (this.byId.has(entry.id)) continue;
@@ -2564,7 +2616,15 @@ export class SessionManager {
 		const isStartupMetadata = entry.type === "model_change" || entry.type === "thinking_level_change";
 		if (!this.replayingStartupBuffer && this.startupMetadataBuffer.length > 0) {
 			if (this.ownership === "guarded") {
-				this.replayStartupMetadataBuffer();
+				try {
+					this.replayStartupMetadataBuffer();
+				} catch (error) {
+					// Gate refusal (repairs still pending): fall through to the
+					// normal persist branches, whose rewrite publishes buffered
+					// entries with the whole tree. Poisoned replay must not fall
+					// through — that would overtake buffered entries on disk.
+					if (this.startupReplayPoisoned || !(error instanceof SessionResidentRefusalError)) throw error;
+				}
 			} else if (!isStartupMetadata) {
 				throw new SessionResidentRefusalError(
 					"rewriteRequiresOwnership",
@@ -4208,10 +4268,10 @@ export class SessionManager {
 		const dir = dirname(destPath);
 		mkdirSync(dir, { recursive: true });
 		const reservationFd = openSync(destPath, "wx");
+		// Identity from the reservation fd itself, before close: a pathname
+		// stat after close could describe a competitor's replacement file.
+		const reservedStat = fstatSync(reservationFd, { bigint: true });
 		closeSync(reservationFd);
-		// File identity of OUR reservation: rollback may only delete a path
-		// that is still this exact file (ino + birthtime), never a successor's.
-		const reservedStat = statSync(destPath);
 		const emptyFingerprint = createHash("sha256").update("").digest("hex");
 		let candidateFingerprint: string | undefined;
 		let guard: TranscriptWriteGuard | undefined;
@@ -4332,7 +4392,7 @@ export class SessionManager {
 			// unlink-if-identity primitive).
 			try {
 				if (existsSync(destPath)) {
-					const currentStat = statSync(destPath);
+					const currentStat = statSync(destPath, { bigint: true });
 					if (currentStat.ino === reservedStat.ino && currentStat.birthtimeMs === reservedStat.birthtimeMs) {
 						const current = createHash("sha256").update(readFileSync(destPath)).digest("hex");
 						if (current === emptyFingerprint || current === candidateFingerprint) {
@@ -4491,8 +4551,8 @@ export class SessionManager {
 		// destination is our reservation; otherwise the artifact is kept
 		// fail-closed and the typed refusal propagates.
 		const reservationFd = openSync(newSessionFile, "wx");
+		const reservedStat = fstatSync(reservationFd, { bigint: true });
 		closeSync(reservationFd);
-		const reservedStat = statSync(newSessionFile);
 		let guard: TranscriptWriteGuard | undefined;
 		let identityVerified = false;
 		let failure: unknown;
@@ -4583,7 +4643,7 @@ export class SessionManager {
 		if (failure !== undefined) {
 			try {
 				if (existsSync(newSessionFile)) {
-					const currentStat = statSync(newSessionFile);
+					const currentStat = statSync(newSessionFile, { bigint: true });
 					if (currentStat.ino === reservedStat.ino && currentStat.birthtimeMs === reservedStat.birthtimeMs) {
 						const current = createHash("sha256").update(readFileSync(newSessionFile)).digest("hex");
 						if (current === emptyFingerprint || current === candidateFingerprint) {
