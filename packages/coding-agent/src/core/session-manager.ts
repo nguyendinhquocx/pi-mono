@@ -1946,8 +1946,13 @@ export class SessionManager {
 	 * check for mutation paths that do not funnel through _appendEntry.
 	 */
 	private publishTransactionActive = false;
-	/** Capability token of the active publish transaction (W8-2): only its holder may complete the publish. */
-	private activePublishToken: { generation: number } | null = null;
+	/**
+	 * Capability token of the active publish transaction (W8-2): only its
+	 * holder may complete/end the publish. A JS #private field (W9-1) so
+	 * even `any`-typed callers cannot read the token identity off the
+	 * manager instance to forge completion.
+	 */
+	#activePublishToken: { generation: number } | null = null;
 	/** Incremental hasher mirroring `contentAnchor` for append-only updates; null when the anchor is unknown/invalidated. */
 	private anchorHashState: Hash | null = null;
 	/** Ownership state reported by AgentSession's OS guard: eviction requires `guarded`. */
@@ -2083,14 +2088,24 @@ export class SessionManager {
 			throw new SessionResidentRefusalError("rewriteRequiresOwnership", "guarded publish already in progress");
 		}
 		this.publishTransactionActive = true;
-		this.activePublishToken = { generation: this.generation };
-		return this.activePublishToken;
+		this.#activePublishToken = { generation: this.generation };
+		return this.#activePublishToken;
 	}
 
-	/** End a guarded publish transaction (success, refusal, or abort). */
-	endGuardedPublish(): void {
+	/**
+	 * End a guarded publish transaction (success, refusal, or abort).
+	 * Requires the active token (W9-2): a wrong/missing token refuses
+	 * typed BEFORE any state change — the gate stays active.
+	 */
+	endGuardedPublish(token: { generation: number }): void {
+		if (!this.publishTransactionActive || token !== this.#activePublishToken) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"publish end refused: not the active guarded publish transaction holder",
+			);
+		}
 		this.publishTransactionActive = false;
-		this.activePublishToken = null;
+		this.#activePublishToken = null;
 	}
 
 	/** Refuse commit-class mutations while a guarded publish transaction is open. */
@@ -2108,9 +2123,21 @@ export class SessionManager {
 		return token.generation !== this.generation;
 	}
 
-	/** Exact serialized bytes of the current resident tree (single source for candidate + divergence checks). */
+	/**
+	 * Exact serialized bytes of the current resident tree (single source for
+	 * candidate creation and the completion divergence check). Serialization
+	 * failures (circular/BigInt content mutated through handed-out
+	 * references) become typed refusals on BOTH paths (W9-3).
+	 */
 	#serializeResidentBytes(): string {
-		return this.fileEntries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+		try {
+			return this.fileEntries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
+		} catch (error) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				`resident state is not serializable (${error instanceof Error ? error.message : String(error)})`,
+			);
+		}
 	}
 
 	serializeEntriesToTempFile(tempPath: string): string {
@@ -2137,7 +2164,7 @@ export class SessionManager {
 	 * candidate bytes and clears truncate-class (and newline) flags.
 	 */
 	noteDeferredTruncateRepairsPublished(candidatePath: string, token: { generation: number }): void {
-		if (!this.publishTransactionActive || token !== this.activePublishToken) {
+		if (!this.publishTransactionActive || token !== this.#activePublishToken) {
 			throw new SessionResidentRefusalError(
 				"rewriteRequiresOwnership",
 				"publish completion refused: not the active guarded publish transaction holder",
@@ -2145,17 +2172,7 @@ export class SessionManager {
 		}
 		const candidateBytes = readFileSync(candidatePath, "utf8");
 		const candidateHash = createHash("sha256").update(candidateBytes).digest("hex");
-		let currentHash: string;
-		try {
-			currentHash = createHash("sha256").update(this.#serializeResidentBytes()).digest("hex");
-		} catch (error) {
-			// Unserializable resident state (e.g. circular/BigInt content
-			// mutated through a handed-out reference): typed refusal, no stamp.
-			throw new SessionResidentRefusalError(
-				"rewriteRequiresOwnership",
-				`publish completion refused: resident state is not serializable (${error instanceof Error ? error.message : String(error)})`,
-			);
-		}
+		const currentHash = createHash("sha256").update(this.#serializeResidentBytes()).digest("hex");
 		if (candidateHash !== currentHash) {
 			throw new SessionResidentRefusalError(
 				"rewriteRequiresOwnership",

@@ -91,6 +91,14 @@ runs under a `trap ... EXIT` wrapper so an interruption at any step
 failure is reported loudly on stderr and exits 99 instead of being
 masked by the interrupted step's status. Refusing to overwrite an
 existing backup dir guards against clobbering the only good copies.
+LIMITATION (same claim, read together): an EXIT trap CANNOT run
+after SIGKILL, a hard process/machine death, or if the restore
+itself is interrupted — those leave swapped files in place. Manual
+recovery then: the backup dir path is printed in the wrapper
+(`BACKUP_DIR=/tmp/p1-e2r3/backup-<epoch>`); for each path in the
+tag's file list, copy the backup copy back, `cmp` it against the
+backup, then verify the scoped `git status` matches the pre-swap
+snapshot file (`$STATUS_BEFORE_FILE`) before deleting the backup.
 (The recorded historical runs used the equivalent explicit
 swap/run/restore commands above plus post-hoc status verification;
 this wrapper is the hardened reproduction form.)
@@ -100,7 +108,9 @@ BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
 test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
 mkdir -p "$BACKUP_DIR" || exit 1
 while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt || exit 1
-STATUS_BEFORE=$(git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts) || exit 1
+STATUS_BEFORE_FILE="/tmp/p1-e2r3/status-before.txt"
+STATUS_AFTER_FILE="/tmp/p1-e2r3/status-after.txt"
+git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_BEFORE_FILE" || exit 1
 restore_all() {
   local rc=$?
   trap - EXIT
@@ -110,9 +120,8 @@ restore_all() {
   if [ "$failed" -eq 0 ]; then
     while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || failed=1; done < "$list_file" || failed=1
   fi
-  local status_after
-  status_after=$(git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts) || failed=1
-  if [ "$status_after" != "$STATUS_BEFORE" ]; then echo "scoped status differs before/after restore" >&2; failed=1; fi
+  git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
+  cmp -s "$STATUS_BEFORE_FILE" "$STATUS_AFTER_FILE" || { echo "scoped status differs before/after restore" >&2; failed=1; }
   if [ "$failed" -ne 0 ]; then echo "RESTORE FAILED — backups intact at $BACKUP_DIR" >&2; exit 99; fi
   exit $rc
 }

@@ -84,13 +84,17 @@ vi.mock("fs", async (importOriginal) => {
 /**
  * P1 resident-eviction matrix (SPEC-2026-12-15-li-session-history-resident).
  *
- * Every case labelled "after evict" first proves the fixture really entered the
- * evicted state through the production trigger path (persisted + flushed,
- * certificate-issued eviction, >=200 dropped active-path entries, dropped set
- * exactly the keep-set complement, a pre-boundary target with no resident
- * payload). A case that passes on a fully resident manager is a failure of the
- * test itself. (Scoped claim: the buildSystemVariant case below proves only the
- * evicted flag, not the exact set — see the Fallback matrix.) Cases prefixed
+ * Scoped proof claim (W9-E4): cases calling assertReallyEvicted prove the
+ * full precondition immediately after eviction (production trigger path,
+ * >=200 dropped, exact keep-set complement, dropped target non-resident).
+ * Remaining eviction cases prove eviction inline (exact dropped-set asserts
+ * in _recordSelection/reload cases; refused-eviction cases assert
+ * non-eviction). The bytes/parity inventory cases additionally capture full
+ * getter snapshots BEFORE eviction and compare them AFTER (post-evict
+ * getters exercise snapshot/restore paths, not per-getter preconditions).
+ * Sole weaker case: buildSystemVariant proves only the evicted flag.
+ * A case passing on a fully resident manager is a failure of the test
+ * itself. Cases prefixed
  * FAULT-INJECTION set up states that normal runtime
  * flow cannot reach (guarded ownership without AgentSession, gate-counted
  * refusals, external file edits) and assert the fail-closed contract for them.
@@ -1350,7 +1354,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		try {
 			manager.noteDeferredTruncateRepairsPublished(candidatePath, publishToken);
 		} finally {
-			manager.endGuardedPublish();
+			manager.endGuardedPublish(publishToken);
 		}
 		expect(manager.hasBufferedStartupMetadata()).toBe(false);
 		manager.appendMessage(userMsg("after publish"));
@@ -1919,15 +1923,27 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w8circ-"));
 		roots.push(dir);
 		const file = join(dir, "circ.jsonl");
-		const header = { type: "session", version: 3, id: "w8circ", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
-		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa340001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}\n`;
-		writeFileSync(file, body);
+		// Legacy v1 transcript: migration repair pending at open.
+		const legacy = [
+			JSON.stringify({ type: "session", id: "w8circ", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "first", timestamp: 1 },
+			}),
+		];
+		writeFileSync(file, `${legacy.join("\n")}\n`);
 		const manager = SessionManager.open(file, dir);
+		expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
+		manager.appendThinkingLevelChange("high"); // buffered while migration pendings
+		const bufferedIds = manager.getBufferedStartupMetadataIds();
+		expect(bufferedIds).toHaveLength(1);
 		const candidatePath = join(dir, "circ-candidate.jsonl");
 		manager.serializeEntriesToTempFile(candidatePath);
 		writeFileSync(file, readFileSync(candidatePath));
 		const anchorBefore = manager.getContentAnchor();
-		const held = manager.getEntries()[0]!;
+		const flagsBefore = manager.getDeferredRepairKinds();
+		const held = manager.getEntries().find((e) => e.type === "message")!;
 		if (held.type === "message") {
 			const circular: Record<string, unknown> = {};
 			circular.self = circular;
@@ -1943,10 +1959,51 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			}
 			expect(caught).toBeInstanceOf(SessionResidentRefusalError);
 			expect((caught as Error).message).toMatch(/not serializable/);
+			// No stamp at all: anchor, repair flags and buffer unchanged.
 			expect(manager.getContentAnchor()).toBe(anchorBefore);
+			expect(manager.getDeferredRepairKinds()).toEqual(flagsBefore);
+			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
 		} finally {
-			manager.endGuardedPublish();
+			manager.endGuardedPublish(token);
 		}
+	});
+
+	it("W9-1/W9-2 token is unreachable via any and end requires the active token", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w9tok-"));
+		roots.push(dir);
+		const file = join(dir, "w9tok.jsonl");
+		const header = { type: "session", version: 3, id: "w9tok", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa350001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}\n`;
+		writeFileSync(file, body);
+		const manager = SessionManager.open(file, dir);
+		const anchorBefore = manager.getContentAnchor();
+		const token = manager.beginGuardedPublish();
+		// W9-1: JS #private token is not reachable through any-typed access.
+		const anyManager = manager as unknown as Record<string, unknown>;
+		expect(anyManager.activePublishToken).toBeUndefined();
+		expect(anyManager["#activePublishToken"]).toBeUndefined();
+		// Completion with guessed/absent tokens refuses typed, no stamp.
+		for (const guess of [undefined, {}, { generation: token.generation }]) {
+			let caught: unknown;
+			try {
+				manager.noteDeferredTruncateRepairsPublished(file, guess as never);
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+			expect(manager.getContentAnchor()).toBe(anchorBefore);
+		}
+		// W9-2: end with wrong/missing token refuses BEFORE mutation — gate stays.
+		expect(() => manager.endGuardedPublish(undefined as never)).toThrow(SessionResidentRefusalError);
+		expect(() => manager.endGuardedPublish({ generation: token.generation })).toThrow(SessionResidentRefusalError);
+		expect(() => manager.appendMessage(userMsg("still gated"))).toThrow(
+			expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+		);
+		// Correct end releases the gate; appends flow again.
+		manager.endGuardedPublish(token);
+		manager.appendMessage(userMsg("after end"));
+		// Completion after end still refuses (token no longer active).
+		expect(() => manager.noteDeferredTruncateRepairsPublished(file, token)).toThrow(SessionResidentRefusalError);
 	});
 
 	it("W6-2 direct _persist call after a write failure refuses typed and writes nothing", () => {
@@ -2178,7 +2235,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		try {
 			manager.noteDeferredTruncateRepairsPublished(candidatePath, publishToken);
 		} finally {
-			manager.endGuardedPublish();
+			manager.endGuardedPublish(publishToken);
 		}
 		expect(manager.hasBufferedStartupMetadata()).toBe(false);
 		manager.appendMessage(userMsg("after publish"));

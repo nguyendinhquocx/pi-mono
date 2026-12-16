@@ -6627,7 +6627,7 @@ export class AgentSession {
 			// fallback is blocked, and writes refuse typed.
 			this.sessionManager.noteTruncateRepairPublishRefused();
 		} finally {
-			this.sessionManager.endGuardedPublish();
+			this.sessionManager.endGuardedPublish(pin);
 			rmSync(snapshotPath, { force: true });
 			rmSync(candidatePath, { force: true });
 			// Downgrade failure means ownership state is uncertain (the guard
