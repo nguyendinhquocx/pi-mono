@@ -187,7 +187,7 @@ restore_all() {
       cat "$BACKUP_DIR/$f" > "$tmp" && cmp "$tmp" "$BACKUP_DIR/$f" || { failed=1; break; }
       local tmphash
       tmphash=$(sha256sum "$tmp" | cut -d' ' -f1) || { failed=1; break; }
-      printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { h=$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1); [ "$h" = "$tmphash" ] && rm -f "$tmp"; failed=1; break; }
+      printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { h=$(sha256sum "$tmp" | cut -d' ' -f1) && [ "$h" = "$tmphash" ] && rm -f "$tmp"; failed=1; break; }
       if mv "$tmp" "$f"; then
         awk -v t="$tmp" '$1 != t' "$TEMPS_MANIFEST" > "$TEMPS_MANIFEST.tmp" && mv "$TEMPS_MANIFEST.tmp" "$TEMPS_MANIFEST" || failed=1
       else
@@ -224,7 +224,7 @@ while IFS= read -r f; do
   git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" || exit 1
   git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" | cmp - "$tmp" || exit 1
   tmphash=$(sha256sum "$tmp" | cut -d' ' -f1) || exit 1
-  printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { h=$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1); [ "$h" = "$tmphash" ] && rm -f "$tmp"; exit 1; }
+  printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { h=$(sha256sum "$tmp" | cut -d' ' -f1) && [ "$h" = "$tmphash" ] && rm -f "$tmp"; exit 1; }
   mv "$tmp" "$f" || exit 1
   awk -v t="$tmp" '$1 != t' "$TEMPS_MANIFEST" > "$TEMPS_MANIFEST.tmp" || exit 1
   mv "$TEMPS_MANIFEST.tmp" "$TEMPS_MANIFEST" || exit 1
