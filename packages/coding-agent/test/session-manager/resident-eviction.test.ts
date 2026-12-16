@@ -3074,9 +3074,10 @@ describe("reload previousStage pin and re-evict through real lock callers", () =
 			// guard (onLost registered by AgentSession at acquire), then recover
 			// through the production _ensureSessionAccessGuard reacquire path.
 			expect(
-				sessionManager.evictSummarizedPrefix(mintEvictionCertificate(sessionManager, issuerFor(sessionManager)))
-					.evicted,
-			).toBe(true);
+				sessionManager.evictSummarizedPrefix(mintEvictionCertificate(sessionManager, issuerFor(sessionManager))),
+			).toEqual(expect.objectContaining({ evicted: true }));
+			// W9-E4: this eviction also proves the exact dropped set, not only the flag.
+			expect(sessionManager.getDroppedEntryIds().sort()).toEqual([...expectedReloadDropped].sort());
 			const productionGuard = (session as unknown as { _sessionAccessGuard: TranscriptWriteGuard })
 				._sessionAccessGuard;
 			expect(productionGuard).toBeDefined();
