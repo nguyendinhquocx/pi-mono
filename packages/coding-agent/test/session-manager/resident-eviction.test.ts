@@ -1270,6 +1270,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		manager.appendThinkingLevelChange("high"); // buffered
 		manager.appendModelChange("anthropic", "m2"); // buffered
 		expect(manager.getBufferedStartupMetadataIds().length).toBe(2);
+		const bufferedIdsBefore = manager.getBufferedStartupMetadataIds();
 		markGuarded(manager);
 		chmodSync(file, 0o444);
 		try {
@@ -1285,9 +1286,15 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.replayStartupMetadataBuffer()).toBe(2);
 		expect(manager.hasBufferedStartupMetadata()).toBe(false);
 		const raw = readFileSync(file, "utf8");
-		expect(raw).toContain(competitorLine.trim());
-		expect(raw.match(/thinking_level_change/g)?.length).toBe(1);
-		expect(raw.match(/"model_change"/g)?.length).toBe(1);
+		const diskLines = raw.split("\n");
+		// Competitor line survives byte-for-byte as its own line (incl. position).
+		expect(diskLines).toContain(competitorLine.trim());
+		// Each buffered id lands exactly once (no duplicate replay, no loss).
+		const diskIds = diskLines.filter(Boolean).map((line) => (JSON.parse(line) as { id?: string }).id);
+		for (const bufferedId of bufferedIdsBefore) {
+			expect(diskIds.filter((id) => id === bufferedId)).toHaveLength(1);
+		}
+		expect(diskIds.filter((id) => id === "v42competitor")).toHaveLength(1);
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 	});
 

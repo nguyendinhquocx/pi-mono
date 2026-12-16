@@ -518,16 +518,19 @@ describe("AgentSessionRuntime characterization", () => {
 		writeFileSync(rootFile, `${JSON.stringify(header)}\n${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`);
 		await runtime.switchSession(rootFile);
 		const sessionDir = runtime.session.sessionManager.getSessionDir();
-		const filesBefore = readdirSync(sessionDir).filter((n) => n.endsWith(".jsonl"));
+		const filesBefore = readdirSync(sessionDir);
 		const entriesBefore = runtime.session.sessionManager.getEntries();
 		const leafBefore = runtime.session.sessionManager.getLeafId();
+		const sessionBefore = runtime.session;
 		await expect(runtime.fork("rootuser1")).rejects.toMatchObject({ code: "forkRequiresGuard" });
-		// No teardown happened: same live session, same file, no destination created.
+		// No teardown happened: identical live session object, same file, no
+		// destination created anywhere in the session directory.
+		expect(runtime.session).toBe(sessionBefore);
 		expect(runtime.session.sessionFile).toBe(rootFile);
 		expect(runtime.session.sessionManager.getEntries()).toEqual(entriesBefore);
 		expect(runtime.session.sessionManager.getLeafId()).toBe(leafBefore);
 		expect(readFileSync(rootFile, "utf8")).toContain("rootuser1");
-		expect(readdirSync(sessionDir).filter((n) => n.endsWith(".jsonl"))).toEqual(filesBefore);
+		expect(readdirSync(sessionDir)).toEqual(filesBefore);
 	});
 
 	it("duplicates the current active branch in-memory when forking at the current position", async () => {

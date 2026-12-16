@@ -45,18 +45,29 @@ packages/coding-agent/src/modes/interactive/interactive-mode.ts
 packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
 
+Tag mapping: `6175` = `617512824e384d36d437b28cf9ae6060b1df556a`,
+`49dc` = `49dc3f6c2e`. File lists were generated with BOTH commands
+(each must succeed before any file is touched — the swap loops below
+only ran after the backup `cp` loop completed and `ls` showed every
+listed file present in the backup dir):
+
+```
+git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-6175.txt
+git diff --name-only 49dc3f6c2e HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-49dc.txt
+```
+
 Backup command (once, before any swap; files-6175.txt is the superset):
 
 ```
 mkdir -p /tmp/p1-e2r3
-git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-6175.txt
-while IFS= read -r f; do mkdir -p "/tmp/p1-e2r3/backup/$(dirname "$f")"; cp "$f" "/tmp/p1-e2r3/backup/$f"; done < /tmp/p1-e2r3/files-6175.txt
+while IFS= read -r f; do mkdir -p "/tmp/p1-e2r3/backup/$(dirname "$f")"; cp "$f" "/tmp/p1-e2r3/backup/$f"; done < /tmp/p1-e2r3/files-6175.txt && ls /tmp/p1-e2r3/backup
 ```
 
-Swap-in command (per baseline `<REV>`, file list per baseline above):
+Swap-in commands (concrete per tag):
 
 ```
-while IFS= read -r f; do git show <REV>:"$f" > "$f"; done < /tmp/p1-e2r3/files-<tag>.txt
+while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f"; done < /tmp/p1-e2r3/files-6175.txt
+while IFS= read -r f; do git show 49dc3f6c2e:"$f" > "$f"; done < /tmp/p1-e2r3/files-49dc.txt
 ```
 
 Test command (both baselines):
@@ -65,10 +76,11 @@ Test command (both baselines):
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"
 ```
 
-Restore command (both baselines):
+Restore commands (concrete per tag):
 
 ```
-while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f"; done < /tmp/p1-e2r3/files-<tag>.txt
+while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f"; done < /tmp/p1-e2r3/files-6175.txt
+while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f"; done < /tmp/p1-e2r3/files-49dc.txt
 git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
 

@@ -2177,15 +2177,22 @@ export class SessionManager {
 		const lines = text.split("\n");
 		while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
 		const diskIds: string[] = [];
+		const diskLines: string[] = [];
 		let tornTail = false;
 		for (let i = 0; i < lines.length; i++) {
 			try {
 				const parsed = JSON.parse(lines[i]!) as { id?: unknown };
-				if (typeof parsed.id === "string") diskIds.push(parsed.id);
+				if (typeof parsed.id === "string") {
+					diskIds.push(parsed.id);
+					diskLines.push(lines[i]!);
+				}
 			} catch {
 				if (i === lines.length - 1) {
 					tornTail = true;
 				} else {
+					// Interior corruption is poison-class, not a gate refusal:
+					// _persist must not fall through and append past it.
+					this.startupReplayPoisoned = true;
 					throw new SessionResidentRefusalError(
 						"rewriteRequiresOwnership",
 						"startup metadata replay refused: transcript has an unparseable interior line",
@@ -2209,6 +2216,16 @@ export class SessionManager {
 					landed < this.startupMetadataBuffer.length &&
 					diskIds[firstAt + landed] === this.startupMetadataBuffer[landed]!.id
 				) {
+					// Content must match too: a foreign line reusing our id is
+					// not a landed buffered entry, and appending ours would
+					// duplicate the id on disk. Poisoned refusal, no write.
+					if (diskLines[firstAt + landed] !== JSON.stringify(this.startupMetadataBuffer[landed])) {
+						this.startupReplayPoisoned = true;
+						throw new SessionResidentRefusalError(
+							"rewriteRequiresOwnership",
+							"startup metadata replay refused: buffered id collides with different disk content",
+						);
+					}
 					landed++;
 				}
 			}
@@ -4443,11 +4460,14 @@ export class SessionManager {
 			// lose their file. The reservation artifact (emptied while held
 			// when provably ours) stays fail-closed for manual cleanup, and
 			// the retained path is traced in the propagated error.
-			if (failure instanceof SessionResidentRefusalError && existsSync(destPath)) {
-				throw new SessionResidentRefusalError(
-					failure.code,
-					`${failure.message} (destination retained at ${destPath} for manual cleanup)`,
-				);
+			if (existsSync(destPath)) {
+				const retained = ` (destination retained at ${destPath} for manual cleanup)`;
+				if (failure instanceof SessionResidentRefusalError) {
+					throw new SessionResidentRefusalError(failure.code, `${failure.message}${retained}`);
+				}
+				throw new Error(`${failure instanceof Error ? failure.message : String(failure)}${retained}`, {
+					cause: failure,
+				});
 			}
 			throw failure;
 		}
@@ -4689,11 +4709,14 @@ export class SessionManager {
 		if (failure !== undefined) {
 			// NEVER unlink by pathname after releasing the guard (V4-3):
 			// keep the reservation artifact fail-closed and trace its path.
-			if (failure instanceof SessionResidentRefusalError && existsSync(newSessionFile)) {
-				throw new SessionResidentRefusalError(
-					failure.code,
-					`${failure.message} (destination retained at ${newSessionFile} for manual cleanup)`,
-				);
+			if (existsSync(newSessionFile)) {
+				const retained = ` (destination retained at ${newSessionFile} for manual cleanup)`;
+				if (failure instanceof SessionResidentRefusalError) {
+					throw new SessionResidentRefusalError(failure.code, `${failure.message}${retained}`);
+				}
+				throw new Error(`${failure instanceof Error ? failure.message : String(failure)}${retained}`, {
+					cause: failure,
+				});
 			}
 			throw failure;
 		}
