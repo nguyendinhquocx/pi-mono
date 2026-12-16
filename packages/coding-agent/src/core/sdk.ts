@@ -16,7 +16,7 @@ import { findInitialModel } from "./model-resolver.ts";
 import { ModelRuntime } from "./model-runtime.ts";
 import type { ResourceLoader } from "./resource-loader.ts";
 import { DefaultResourceLoader } from "./resource-loader.ts";
-import { getDefaultSessionDir, SessionManager } from "./session-manager.ts";
+import { getDefaultSessionDir, SessionManager, SessionResidentRefusalError } from "./session-manager.ts";
 import { type OwnerKind, resolveOwnerStrictMode } from "./session-owner-protocol.ts";
 import {
 	applyToolModifiers,
@@ -445,11 +445,22 @@ export async function createAgentSession(options: CreateAgentSessionOptions = {}
 	markRuntimeStreamFunction(agent.streamFunction, modelRuntime);
 
 	const appendStartupMetadata = (): void => {
-		if (hasExistingSession) {
-			if (!hasThinkingEntry) sessionManager.appendThinkingLevelChange(thinkingLevel);
-		} else {
-			if (model) sessionManager.appendModelChange(model.provider, model.id);
-			sessionManager.appendThinkingLevelChange(thinkingLevel);
+		try {
+			if (hasExistingSession) {
+				if (!hasThinkingEntry) sessionManager.appendThinkingLevelChange(thinkingLevel);
+			} else {
+				if (model) sessionManager.appendModelChange(model.provider, model.id);
+				sessionManager.appendThinkingLevelChange(thinkingLevel);
+			}
+		} catch (error) {
+			// Degraded startup (C5): pending repairs without guarded ownership
+			// buffer the metadata in fixed order instead of throwing; it
+			// replays after guard acquisition. Only swallow the refusal when
+			// the entry actually landed in the buffer — never hide failures.
+			if (error instanceof SessionResidentRefusalError && sessionManager.hasBufferedStartupMetadata()) {
+				return;
+			}
+			throw error;
 		}
 	};
 	const ownerStrict = resolveOwnerStrictMode(options.writerEnforcement);

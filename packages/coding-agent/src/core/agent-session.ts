@@ -6573,6 +6573,18 @@ export class AgentSession {
 				if (!(error instanceof SessionResidentRefusalError)) throw error;
 			}
 		}
+		// Replay buffered startup metadata (C5) only after repairs, so its
+		// lines land after the repaired transcript in fixed order. Failure
+		// keeps the buffer (appends stay typed-locked) and degrades the
+		// session instead of failing open.
+		if (this.sessionManager.hasBufferedStartupMetadata()) {
+			try {
+				this.sessionManager.replayStartupMetadataBuffer();
+			} catch {
+				this._sessionAccessUnguarded = true;
+				this.sessionManager.noteGuardLost();
+			}
+		}
 	}
 
 	/** Publish pending truncate-class startup repairs while holding exclusive ownership. */

@@ -1,10 +1,10 @@
-import { existsSync, mkdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, sep } from "node:path";
 import { getModel } from "@earendil-works/pi-ai/compat";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { createAgentSession } from "../src/core/sdk.ts";
-import { SessionManager } from "../src/core/session-manager.ts";
+import { parseSessionTranscriptStrict, SessionManager } from "../src/core/session-manager.ts";
 
 describe("createAgentSession session manager defaults", () => {
 	let tempDir: string;
@@ -99,6 +99,65 @@ describe("createAgentSession session manager defaults", () => {
 		expect(realpathSync(output.trim())).toBe(realpathSync(sessionCwd));
 
 		session.dispose();
+	});
+
+	it("C5 startup metadata buffers instead of throwing on pending migration+newline, then replays in order after guard", async () => {
+		const model = getModel("anthropic", "claude-sonnet-4-6");
+		expect(model).toBeTruthy();
+		// Legacy v1 transcript: no ids, no thinking entry, NO trailing newline
+		// -> migration rewrite + newline repair both pending at open.
+		const sessionFile = join(tempDir, "legacy.jsonl");
+		const legacyLines = [
+			JSON.stringify({ type: "session", id: "c5legacy", timestamp: "2026-01-01T00:00:00.000Z", cwd }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "hello", timestamp: 1 },
+			}),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:02.000Z",
+				message: {
+					role: "assistant",
+					content: [{ type: "text", text: "hi" }],
+					timestamp: 2,
+					api: "anthropic-messages",
+					provider: "anthropic",
+					model: "claude-sonnet-4-6",
+					stopReason: "stop",
+				},
+			}),
+		];
+		writeFileSync(sessionFile, legacyLines.join("\n")); // no trailing newline
+		const sessionManager = SessionManager.open(sessionFile, agentDir);
+		expect(sessionManager.getDeferredRepairKinds()).toMatchObject({ migrationRewrite: true, trailingNewline: true });
+
+		// Non-strict create must not throw: thinking metadata buffers in order.
+		const { session } = await createAgentSession({ cwd, agentDir, model: model!, sessionManager });
+		try {
+			expect(sessionManager.hasBufferedStartupMetadata()).toBe(true);
+			const buffered = sessionManager.getEntries().filter((e) => e.type === "thinking_level_change");
+			expect(buffered).toHaveLength(1);
+
+			// Guard acquisition at bind publishes repairs and lands the buffer.
+			await session.bindExtensions({});
+			expect(sessionManager.hasBufferedStartupMetadata()).toBe(false);
+
+			const reopened = SessionManager.open(sessionFile, agentDir);
+			const entries = reopened.getEntries();
+			expect(entries.filter((e) => e.type === "thinking_level_change")).toHaveLength(1);
+			const thinking = entries.find((e) => e.type === "thinking_level_change")!;
+			// Order fixed at buffer time: thinking is the leaf, chained to the
+			// migrated assistant entry; every parentId resolves.
+			expect(reopened.getLeafId()).toBe(thinking.id);
+			expect(reopened.getEntry(thinking.parentId!)).toBeDefined();
+			for (const entry of entries) {
+				if (entry.parentId) expect(reopened.getEntry(entry.parentId)).toBeDefined();
+			}
+			expect(() => parseSessionTranscriptStrict(readFileSync(sessionFile, "utf8"))).not.toThrow();
+		} finally {
+			session.dispose();
+		}
 	});
 
 	it("exposes current session state to the built-in bash tool", async () => {

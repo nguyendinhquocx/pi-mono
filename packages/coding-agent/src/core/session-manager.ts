@@ -1973,6 +1973,17 @@ export class SessionManager {
 	 */
 	private truncateRepairPublishRefused = false;
 
+	/**
+	 * Startup metadata (model/thinking changes) appended before guarded
+	 * ownership existed while startup repairs were pending (C5): entries are
+	 * already in the RAM tree with fixed ids/parentIds/order, but their disk
+	 * lines are deferred. Replay (in order) happens after guard acquisition
+	 * and repairs; while pending, non-metadata appends refuse typed so no
+	 * entry can overtake them on disk.
+	 */
+	private startupMetadataBuffer: SessionEntry[] = [];
+	private replayingStartupBuffer = false;
+
 	private constructor(
 		cwd: string,
 		sessionDir: string,
@@ -2064,12 +2075,73 @@ export class SessionManager {
 		this.deferredStartupRepair.migrationRewrite = false;
 		this.deferredStartupRepair.trailingNewline = false;
 		this.truncateRepairPublishRefused = false;
+		// Candidate serialized from fileEntries already includes buffered entries.
+		this.startupMetadataBuffer = [];
 		this.flushed = true;
 	}
 
 	/** Record a refused exclusive publish of truncate-class repairs (blocks the sync rewrite fallback). */
 	noteTruncateRepairPublishRefused(): void {
 		this.truncateRepairPublishRefused = true;
+	}
+
+	/** True when startup metadata entries are buffered awaiting replay to disk. */
+	hasBufferedStartupMetadata(): boolean {
+		return this.startupMetadataBuffer.length > 0;
+	}
+
+	/**
+	 * Replay buffered startup metadata entries to disk in buffer order.
+	 * Entries already live in the RAM tree (ids/parentIds were fixed when
+	 * buffered); this only appends their lines and folds the anchor. Stops
+	 * at the first disk failure with the remainder still buffered.
+	 */
+	replayStartupMetadataBuffer(): number {
+		if (this.startupMetadataBuffer.length === 0) return 0;
+		if (!this.persist || !this.sessionFile || !this.flushed) return 0;
+		let replayed = 0;
+		this.replayingStartupBuffer = true;
+		try {
+			while (this.startupMetadataBuffer.length > 0) {
+				const entry = this.startupMetadataBuffer[0]!;
+				const line = `${JSON.stringify(entry)}
+`;
+				try {
+					appendFileSync(this.sessionFile, line);
+				} catch (error) {
+					this.#invalidateAnchor();
+					throw error;
+				}
+				this.#appendToAnchor(line);
+				this.startupMetadataBuffer.shift();
+				replayed++;
+			}
+		} finally {
+			this.replayingStartupBuffer = false;
+		}
+		return replayed;
+	}
+
+	/**
+	 * Preserve buffered startup metadata across a wholesale disk adoption
+	 * (resync/restore): entries absent from the adopted index are re-chained
+	 * onto the adopted leaf in buffer order; entries already adopted are
+	 * dropped from the buffer (their disk lines exist).
+	 */
+	#reappendBufferedStartupMetadata(): void {
+		if (this.startupMetadataBuffer.length === 0) return;
+		const remaining: SessionEntry[] = [];
+		for (const entry of this.startupMetadataBuffer) {
+			if (this.byId.has(entry.id)) continue;
+			entry.parentId = this.leafId;
+			this.fileEntries.push(entry);
+			this.byId.set(entry.id, entry);
+			this.leafId = entry.id;
+			this.metadataById.set(entry.id, metadataOf(entry));
+			addEntryToUsageAggregates(this.usageAggregates, entry);
+			remaining.push(entry);
+		}
+		this.startupMetadataBuffer = remaining;
 	}
 
 	/**
@@ -2436,6 +2508,8 @@ export class SessionManager {
 			closeSync(fd);
 		}
 		this.#resetAnchorFromBytes(lines.join(""));
+		// The rewrite serialized all of fileEntries, buffered ones included.
+		this.startupMetadataBuffer = [];
 		// A full rewrite always ends with a trailing newline, which subsumes any
 		// pending newline repair. Keeping the flag pending here would fold a
 		// leading "\n" into the next append and produce a blank line that the
@@ -2484,6 +2558,35 @@ export class SessionManager {
 		this.#refuseIfGuardLost();
 		if (!this.persist || !this.sessionFile) return;
 
+		// Startup-buffer ordering lock (C5): buffered metadata must reach
+		// disk before any later entry. Guarded appends replay it first;
+		// unguarded non-metadata appends refuse typed until replay.
+		const isStartupMetadata = entry.type === "model_change" || entry.type === "thinking_level_change";
+		if (!this.replayingStartupBuffer && this.startupMetadataBuffer.length > 0) {
+			if (this.ownership === "guarded") {
+				this.replayStartupMetadataBuffer();
+			} else if (!isStartupMetadata) {
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"startup metadata replay pending; appends are locked until guarded replay lands",
+				);
+			}
+		}
+		// Buffer startup metadata instead of throwing when startup repairs are
+		// pending without guarded ownership: ids/parentIds/order are already
+		// fixed in the RAM tree; disk lines replay after guard acquisition.
+		if (
+			!this.replayingStartupBuffer &&
+			isStartupMetadata &&
+			this.ownership !== "guarded" &&
+			(this.deferredStartupRepair.migrationRewrite ||
+				this.deferredStartupRepair.trailingNewline ||
+				this.deferredStartupRepair.initializeEmptyFile)
+		) {
+			this.startupMetadataBuffer.push(entry);
+			return;
+		}
+
 		if (!this.flushed) {
 			if (!this._hasConversation()) return;
 			if (this.deferredStartupRepair.initializeEmptyFile) {
@@ -2513,6 +2616,8 @@ export class SessionManager {
 			this.#resetAnchorFromBytes(firstFlushLines.join(""));
 			this.deferredStartupRepair.trailingNewline = false;
 			this.deferredStartupRepair.migrationRewrite = false;
+			// First flush serialized all of fileEntries, buffered ones included.
+			this.startupMetadataBuffer = [];
 			this.flushed = true;
 		} else {
 			// A deferred startup migration means the in-memory tree is newer than
@@ -3329,6 +3434,9 @@ export class SessionManager {
 		for (const entry of stage.entries) {
 			if (entry.type !== "session") this.metadataById.set(entry.id, metadataOf(entry));
 		}
+		// Buffered startup metadata is not on disk yet: re-chain it onto the
+		// adopted tree so adoption never silently drops it.
+		this.#reappendBufferedStartupMetadata();
 		this.droppedIds.clear();
 		this.toolStateSummary = undefined;
 		this.codemodeSnapshot = undefined;
@@ -3409,6 +3517,9 @@ export class SessionManager {
 			this.metadataById.set(entry.id, metadataOf(entry));
 			addEntryToUsageAggregates(this.usageAggregates, entry);
 		}
+		// Buffered startup metadata is not on disk yet: re-chain it onto the
+		// adopted tree so adoption never silently drops it.
+		this.#reappendBufferedStartupMetadata();
 		this.droppedIds.clear();
 		this.toolStateSummary = undefined;
 		this.codemodeSnapshot = undefined;
@@ -3564,6 +3675,7 @@ export class SessionManager {
 		if (!this.persist) return fail("not-persisted");
 		if (!this.flushed) return fail("not-flushed");
 		if (this.hasDeferredStartupRepairs()) return fail("deferred-repairs-pending");
+		if (this.startupMetadataBuffer.length > 0) return fail("startup-buffer-pending");
 		if (this.ownership !== "guarded") return fail("unguarded");
 		if (!certificate) return fail("no-certificate");
 		if (!issuedEvictionCertificates.has(certificate)) return fail("invalid-certificate");
