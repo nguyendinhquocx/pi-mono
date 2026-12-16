@@ -1332,6 +1332,53 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager2.hasBufferedStartupMetadata()).toBe(true);
 	});
 
+	it("V4-2 reconcile refuses foreign buffered-id collisions (different content / duplicate / out-of-order) without writing", () => {
+		const scenarios: Array<"different-content" | "duplicate-identical" | "out-of-order-identical"> = [
+			"different-content",
+			"duplicate-identical",
+			"out-of-order-identical",
+		];
+		for (const scenario of scenarios) {
+			const dir = mkdtempSync(join(tmpdir(), `pi-p1-v42c-${scenario}-`));
+			roots.push(dir);
+			const file = join(dir, "v42c.jsonl");
+			const header = {
+				type: "session",
+				version: 3,
+				id: `v42c-${scenario}`,
+				timestamp: "2026-01-01T00:00:00.000Z",
+				cwd: dir,
+			};
+			const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa280001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+			writeFileSync(file, body); // no trailing newline -> metadata buffers
+			const manager = SessionManager.open(file, dir);
+			manager.appendThinkingLevelChange("high");
+			manager.appendModelChange("anthropic", "m2");
+			const bufferedIds = manager.getBufferedStartupMetadataIds();
+			expect(bufferedIds).toHaveLength(2);
+			const bufferedEntries = manager.getEntries().filter((e) => bufferedIds.includes(e.id));
+			markGuarded(manager);
+			if (scenario === "different-content") {
+				const foreign = { ...bufferedEntries[0], thinkingLevel: "low" };
+				appendFileSync(file, `\n${JSON.stringify(foreign)}\n`);
+			} else if (scenario === "duplicate-identical") {
+				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(bufferedEntries[0])}\n`);
+			} else {
+				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[1])}\n`);
+			}
+			const bytesBefore = readFileSync(file);
+			let caught: unknown;
+			try {
+				manager.replayStartupMetadataBuffer();
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught, scenario).toBeInstanceOf(SessionResidentRefusalError);
+			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+			expect(readFileSync(file).equals(bytesBefore)).toBe(true);
+		}
+	});
+
 	it("V4-4 newline fold append failure keeps the flag and invalidates the anchor; resync+retry lands exactly once", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v44-"));
 		roots.push(dir);

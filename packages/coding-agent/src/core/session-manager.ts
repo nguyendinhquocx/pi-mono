@@ -2208,12 +2208,19 @@ export class SessionManager {
 			);
 		}
 		this.startupReplayPoisoned = false;
-		// Collision scan over ALL buffered ids before dropping/writing
-		// anything: a disk line reusing a buffered id with different content
-		// is not a landed entry, and appending ours would duplicate the id.
+		// Collision scan over ALL buffered ids and ALL their disk occurrences
+		// before dropping/writing anything: any occurrence whose content
+		// differs from the buffered entry, or a duplicated id on disk, is a
+		// poisoned refusal — appending ours would duplicate a corrupt id.
+		const occurrencesById = new Map<string, string[]>();
+		diskIds.forEach((id, index) => {
+			const lines = occurrencesById.get(id) ?? [];
+			lines.push(diskLines[index]!);
+			occurrencesById.set(id, lines);
+		});
 		for (const buffered of this.startupMetadataBuffer) {
-			const at = diskIds.indexOf(buffered.id);
-			if (at >= 0 && diskLines[at] !== JSON.stringify(buffered)) {
+			const occurrences = occurrencesById.get(buffered.id) ?? [];
+			if (occurrences.length > 1 || occurrences.some((line) => line !== JSON.stringify(buffered))) {
 				this.startupReplayPoisoned = true;
 				throw new SessionResidentRefusalError(
 					"rewriteRequiresOwnership",
@@ -2233,10 +2240,10 @@ export class SessionManager {
 				}
 			}
 		}
-		if (landed > 0) this.startupMetadataBuffer.splice(0, landed);
-		// Any remaining buffered id already on disk (identical foreign copy
-		// outside the landed prefix) would duplicate if appended: refuse.
-		for (const buffered of this.startupMetadataBuffer) {
+		// Any remaining buffered id already on disk outside the landed prefix
+		// (identical foreign copy) would duplicate if appended: refuse BEFORE
+		// mutating the buffer.
+		for (const buffered of this.startupMetadataBuffer.slice(landed)) {
 			if (diskIds.includes(buffered.id)) {
 				this.startupReplayPoisoned = true;
 				throw new SessionResidentRefusalError(
@@ -2245,6 +2252,7 @@ export class SessionManager {
 				);
 			}
 		}
+		if (landed > 0) this.startupMetadataBuffer.splice(0, landed);
 		this.#resetAnchorFromBytes(text);
 		this.deferredStartupRepair.trailingNewline = text.length > 0 && !text.endsWith("\n");
 	}
