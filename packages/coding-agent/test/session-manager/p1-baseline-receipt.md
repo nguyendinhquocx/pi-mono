@@ -152,7 +152,7 @@ restore_all() {
       # Manifest FIRST: a temp whose content write then fails is still
       # recorded, so cleanup below owns it (never orphaned).
       printf '%s
-' "$tmp" >> "$TEMPS_MANIFEST" || failed=1
+' "$tmp" >> "$TEMPS_MANIFEST" || { failed=1; break; }
       ( set -C; cat "$BACKUP_DIR/$f" > "$tmp" ) && cmp "$tmp" "$BACKUP_DIR/$f" && mv "$tmp" "$f" || failed=1
     done < "$list_file" || failed=1
   fi
