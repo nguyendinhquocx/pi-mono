@@ -117,10 +117,12 @@ after a successful `mv`, freeing the pathname). For each pair:
 if the temp path no longer exists, skip it (normal after `mv`);
 if it exists and its current sha256 matches the recorded hash,
 delete it (hash equality proves CONTENT identity with the temp
-this run recorded — a foreign recreation with identical bytes is
-indistinguishable and deleting it is harmless, while differing
-content will not match; provenance against a concurrent foreign
-writer racing between the hash check and the delete is NOT
+this run recorded, NOT provenance: a foreign recreation with
+identical bytes is indistinguishable by hash, and deleting it
+still loses that pathname/file even though its bytes equal this
+run's artifact — an accepted limitation of the hash gate, stated
+plainly here; provenance against a concurrent foreign writer
+racing between the hash check and the delete is likewise NOT
 proven and remains a documented residual race); if the hash
 differs, STOP and report that path — never
 delete it. A temp NOT in the manifest is never touched (a crash
@@ -203,8 +205,8 @@ restore_all() {
     while IFS="$(printf '\t')" read -r t expected_hash; do
       [ -e "$t" ] || continue
       local actual_hash
-      actual_hash=$(sha256sum "$t" | cut -d' ' -f1) || { failed=1; continue; }
-      if [ "$actual_hash" = "$expected_hash" ]; then rm -f "$t" || failed=1; else echo "temp hash mismatch, refusing to delete: $t" >&2; failed=1; fi
+      actual_hash=$(sha256sum "$t" | cut -d' ' -f1) || { failed=1; break; }
+      if [ "$actual_hash" = "$expected_hash" ]; then rm -f "$t" || failed=1; else echo "temp hash mismatch, refusing to delete: $t" >&2; failed=1; break; fi
     done < "$TEMPS_MANIFEST" || failed=1
   fi
   git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
