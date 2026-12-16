@@ -529,6 +529,8 @@ describe("resident eviction after compaction (production trigger path)", () => {
 		const fullBeforeSecondEvict = buildFreeProjection(manager.getEntries(), manager.getLeafId());
 		expect(evict(manager).evicted).toBe(true);
 		expect(manager.isFullyResident()).toBe(false);
+		// W9-E4: second eviction provably dropped exactly the new segment.
+		expect(manager.getDroppedEntryIds().sort()).toEqual([...droppedBeforeShort, ...newlyExpected].sort());
 		const residentAfterSecond = manager.buildSessionProjection();
 		expect(residentAfterSecond.entries.map((e) => e.sourceEntry.id)).toEqual(
 			fullBeforeSecondEvict.entries.map((e) => e.sourceEntry.id),
@@ -2475,7 +2477,11 @@ describe("tool-state and settings variants after evict", () => {
 		const firstKept = path[path.length - 15]!.id;
 		manager.appendCompaction("variant", firstKept, 100, undefined, false, undefined);
 		markGuarded(manager);
+		// Full precondition proof (W9-E4): exact dropped complement, >=200.
+		const expectedDropped = expectedDroppedFor(path, firstKept);
+		expect(expectedDropped.length).toBeGreaterThanOrEqual(200);
 		expect(evict(manager).evicted).toBe(true);
+		expect(manager.getDroppedEntryIds().sort()).toEqual([...expectedDropped].sort());
 		expect(manager.getResidentSettings()?.model).toEqual({ provider: "virt-prov", modelId: "virt-model" });
 		expect(manager.getResidentSettings()?.thinkingLevel).toBe("high");
 		expect(manager.buildSessionProjection().model).toEqual({ provider: "virt-prov", modelId: "virt-model" });

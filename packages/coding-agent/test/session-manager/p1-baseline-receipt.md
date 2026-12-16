@@ -94,8 +94,11 @@ existing backup dir guards against clobbering the only good copies.
 LIMITATION (same claim, read together): an EXIT trap CANNOT run
 after SIGKILL, a hard process/machine death, or if the restore
 itself is interrupted — those leave swapped files in place. Manual
-recovery then: the backup dir path is printed in the wrapper
-(`BACKUP_DIR=/tmp/p1-e2r3/backup-<epoch>`); for each path in the
+recovery then: the backup dir follows the fixed pattern
+`/tmp/p1-e2r3/backup-<epoch>` (locate it with
+`ls -d /tmp/p1-e2r3/backup-*` and use the newest complete one;
+the wrapper itself only prints the path on restore failure);
+for each path in the
 tag's file list, copy the backup copy back, `cmp` it against the
 backup, then verify the scoped `git status` matches the pre-swap
 snapshot file (`$STATUS_BEFORE_FILE`) before deleting the backup.
