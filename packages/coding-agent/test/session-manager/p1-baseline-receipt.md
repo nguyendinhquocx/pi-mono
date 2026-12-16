@@ -94,14 +94,23 @@ existing backup dir guards against clobbering the only good copies.
 LIMITATION (same claim, read together): an EXIT trap CANNOT run
 after SIGKILL, a hard process/machine death, or if the restore
 itself is interrupted — those leave swapped files in place. Manual
-recovery then: the backup dir follows the fixed pattern
-`/tmp/p1-e2r3/backup-<epoch>` (locate it with
-`ls -d /tmp/p1-e2r3/backup-*` and use the newest complete one;
-the wrapper itself only prints the path on restore failure);
-for each path in the
-tag's file list, copy the backup copy back, `cmp` it against the
-backup, then verify the scoped `git status` matches the pre-swap
-snapshot file (`$STATUS_BEFORE_FILE`) before deleting the backup.
+recovery then (all artifacts live INSIDE the interrupted run's own
+backup dir, never shared fixed paths): (1) identify the run as the
+newest `/tmp/p1-e2r3/backup-*` directory CONTAINING the
+`BACKUP-COMPLETE` marker (written only after backup + pre-swap
+status snapshot completed); if none has the marker, the newest
+backup is incomplete — do not recover from partial copies, report
+instead. (2) For each path in that dir's `files.txt`, restore via
+same-filesystem temp (`$f.restore-tmp`): copy backup -> temp,
+`cmp` temp vs backup, `mv` over the target. (3) ONLY after every
+listed destination byte-matches its backup, remove THIS run's own
+temp leftovers: for each listed path, `$f.tmp-swap` (swap phase)
+and `$f.restore-tmp` (restore phase) may remain if the run died
+mid-step — delete those exact paths (they derive from the run's
+`files.txt`); never delete same-named temps of files NOT in this
+run's list. (4) Capture scoped `git status` and `cmp` it against
+`$BACKUP_DIR/status-before.txt` from the SAME backup dir; only
+after that matches may the backup dir be deleted.
 (The recorded historical runs used the equivalent explicit
 swap/run/restore commands above plus post-hoc status verification;
 this wrapper is the hardened reproduction form.)
@@ -110,18 +119,25 @@ this wrapper is the hardened reproduction form.)
 BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
 test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
 mkdir -p "$BACKUP_DIR" || exit 1
-while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt || exit 1
-STATUS_BEFORE_FILE="/tmp/p1-e2r3/status-before.txt"
-STATUS_AFTER_FILE="/tmp/p1-e2r3/status-after.txt"
+cp /tmp/p1-e2r3/files-6175.txt "$BACKUP_DIR/files.txt" || exit 1
+while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < "$BACKUP_DIR/files.txt" || exit 1
+STATUS_BEFORE_FILE="$BACKUP_DIR/status-before.txt"
+STATUS_AFTER_FILE="$BACKUP_DIR/status-after.txt"
 git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_BEFORE_FILE" || exit 1
+: > "$BACKUP_DIR/BACKUP-COMPLETE" || exit 1
 restore_all() {
   local rc=$?
   trap - EXIT
   local failed=0
-  local list_file=/tmp/p1-e2r3/files-6175.txt
+  local list_file="$BACKUP_DIR/files.txt"
   [ -r "$list_file" ] || failed=1
   if [ "$failed" -eq 0 ]; then
     while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || failed=1; done < "$list_file" || failed=1
+  fi
+  if [ "$failed" -eq 0 ]; then
+    # Drop only THIS run's temp leftovers (listed paths), now that every
+    # destination byte-matches its backup; foreign same-named temps stay.
+    while IFS= read -r f; do for t in "$f.tmp-swap" "$f.restore-tmp"; do if [ -e "$t" ] && cmp -s "$f" "$BACKUP_DIR/$f"; then rm -f "$t" || failed=1; fi; done; done < "$list_file" || failed=1
   fi
   git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
   cmp -s "$STATUS_BEFORE_FILE" "$STATUS_AFTER_FILE" || { echo "scoped status differs before/after restore" >&2; failed=1; }
