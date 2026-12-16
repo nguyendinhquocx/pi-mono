@@ -787,6 +787,13 @@ describe("SessionManager session file creation", () => {
 		expect(session.getEntries().map((entry) => entry.id)).toEqual([firstId]);
 
 		chmodSync(file, 0o644);
+		// V5-1: the failed write latches write-failed state — retry refuses
+		// typed (disk untouched) until a strict resync adopts the revision.
+		expect(() => session.appendMessage(assistantMsg("second answer"))).toThrow(
+			expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+		);
+		expect(session.getLeafId()).toBe(firstId);
+		session.resyncAfterGuardReacquired();
 		const secondId = session.appendMessage(assistantMsg("second answer"));
 		expect(session.getEntry(secondId)?.parentId).toBe(firstId);
 

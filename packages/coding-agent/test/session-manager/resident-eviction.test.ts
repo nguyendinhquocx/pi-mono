@@ -1507,7 +1507,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect((caught as Error).message).toMatch(/write previously failed/);
 		expect(existsSync(blockedPath)).toBe(false);
-		expect(readdirSync(dir).filter((n) => n.endsWith(".jsonl"))).toEqual([]);
+		expect(readdirSync(dir)).toEqual([]);
 		// Fresh session identity clears the failure; appends flow again.
 		manager.newSession();
 		manager.appendMessage(userMsg("recovered"));
