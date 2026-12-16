@@ -481,6 +481,55 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(readFileSync(previousSessionFile!, "utf8")).toBe(bytesBefore);
 	});
 
+	it("V4-1 refuses root fork (before first entry) typed before teardown, leaving the live session untouched", async () => {
+		const { runtime, tempDir } = await createRuntimeForTest(() => {});
+		// Persisted transcript whose FIRST entry is a user message (parentId null):
+		// forking before it reaches the !targetLeafId root branch.
+		const rootFile = join(tempDir, "root-fork.jsonl");
+		const header = {
+			type: "session",
+			version: 3,
+			id: "root-fork-session",
+			timestamp: "2026-01-01T00:00:00.000Z",
+			cwd: tempDir,
+		};
+		const user = {
+			type: "message",
+			id: "rootuser1",
+			parentId: null,
+			timestamp: "2026-01-01T00:00:01.000Z",
+			message: { role: "user", content: "first", timestamp: 1 },
+		};
+		const assistant = {
+			type: "message",
+			id: "rootasst1",
+			parentId: "rootuser1",
+			timestamp: "2026-01-01T00:00:02.000Z",
+			message: {
+				role: "assistant",
+				content: [{ type: "text", text: "reply" }],
+				timestamp: 2,
+				api: "anthropic-messages",
+				provider: "anthropic",
+				model: "claude-sonnet-4-6",
+				stopReason: "stop",
+			},
+		};
+		writeFileSync(rootFile, `${JSON.stringify(header)}\n${JSON.stringify(user)}\n${JSON.stringify(assistant)}\n`);
+		await runtime.switchSession(rootFile);
+		const sessionDir = runtime.session.sessionManager.getSessionDir();
+		const filesBefore = readdirSync(sessionDir).filter((n) => n.endsWith(".jsonl"));
+		const entriesBefore = runtime.session.sessionManager.getEntries();
+		const leafBefore = runtime.session.sessionManager.getLeafId();
+		await expect(runtime.fork("rootuser1")).rejects.toMatchObject({ code: "forkRequiresGuard" });
+		// No teardown happened: same live session, same file, no destination created.
+		expect(runtime.session.sessionFile).toBe(rootFile);
+		expect(runtime.session.sessionManager.getEntries()).toEqual(entriesBefore);
+		expect(runtime.session.sessionManager.getLeafId()).toBe(leafBefore);
+		expect(readFileSync(rootFile, "utf8")).toContain("rootuser1");
+		expect(readdirSync(sessionDir).filter((n) => n.endsWith(".jsonl"))).toEqual(filesBefore);
+	});
+
 	it("duplicates the current active branch in-memory when forking at the current position", async () => {
 		const tempDir = join(tmpdir(), `pi-runtime-suite-in-memory-${Date.now()}-${Math.random().toString(36).slice(2)}`);
 		mkdirSync(tempDir, { recursive: true });

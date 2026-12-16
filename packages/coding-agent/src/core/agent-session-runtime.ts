@@ -314,19 +314,15 @@ export class AgentSessionRuntime {
 			}
 			const sessionDir = this.session.sessionManager.getSessionDir();
 			if (!targetLeafId) {
-				const sessionManager = SessionManager.create(this.cwd, sessionDir);
-				sessionManager.newSession({ parentSession: currentSessionFile });
-				await this.teardownCurrent("fork", sessionManager.getSessionFile());
-				this.apply(
-					await this.createRuntime({
-						cwd: this.cwd,
-						agentDir: this.services.agentDir,
-						sessionManager,
-						sessionStartEvent: { type: "session_start", reason: "fork", previousSessionFile },
-					}),
+				// Root fork (before the first entry): same PARTIAL pending-init
+				// boundary as the no-conversation branch below (C6/V4-1). Refuse
+				// typed BEFORE any teardown/publish — the old path tore down the
+				// live session and published a fresh runtime whose first flush
+				// wrote directly to the destination file.
+				throw new SessionResidentRefusalError(
+					"forkRequiresGuard",
+					"fork before the first message requires the pending-initialization transaction (not yet implemented)",
 				);
-				await this.finishSessionReplacement(options?.withSession);
-				return { cancelled: false, selectedText };
 			}
 
 			if (!existsSync(currentSessionFile)) {

@@ -32,7 +32,6 @@ import {
 	rmSync,
 	type Stats,
 	statSync,
-	truncateSync,
 	writeFileSync,
 } from "fs";
 import { readdir, stat } from "fs/promises";
@@ -2102,20 +2101,19 @@ export class SessionManager {
 	/**
 	 * Replay buffered startup metadata entries to disk in buffer order.
 	 * Entries already live in the RAM tree (ids/parentIds were fixed when
-	 * buffered); this only appends their lines and folds the anchor. Stops
-	 * at the first disk failure with the remainder still buffered.
+	 * buffered); this only appends their lines and folds the anchor.
+	 *
+	 * Failure handling (V4-2): the transcript is NEVER truncated back under
+	 * a merely shared guard — a competitor append racing the rollback would
+	 * be destroyed. Instead a failed append stops replay (buffer kept,
+	 * poison set, anchor invalidated) and any retry first reconciles
+	 * against re-readable disk evidence: already-landed buffered prefixes
+	 * are dropped from the buffer, a torn tail line stays poisoned
+	 * (fail-closed to resync), and only never-landed entries are appended.
 	 */
 	replayStartupMetadataBuffer(): number {
 		if (this.startupMetadataBuffer.length === 0) return 0;
 		if (!this.persist || !this.sessionFile || !this.flushed) return 0;
-		// Replay is a guarded, post-repair write: never append buffered lines
-		// onto an unrepaired transcript (newline glue) or without ownership.
-		if (this.startupReplayPoisoned) {
-			throw new SessionResidentRefusalError(
-				"rewriteRequiresOwnership",
-				"startup metadata replay poisoned by a partial write; resync required before retrying",
-			);
-		}
 		if (this.ownership !== "guarded") {
 			throw new SessionResidentRefusalError(
 				"rewriteRequiresOwnership",
@@ -2128,36 +2126,28 @@ export class SessionManager {
 				"startup metadata replay refused while truncate-class repairs are pending",
 			);
 		}
+		// Reconcile against disk evidence before writing anything: drop the
+		// landed buffer prefix, detect a torn tail, reset the anchor to the
+		// exact disk bytes, and recompute the trailing-newline flag from them.
+		this.#reconcileStartupReplayFromDisk();
 		let replayed = 0;
 		this.replayingStartupBuffer = true;
 		try {
 			// A pending newline repair is folded into the first replayed line
 			// (same rule as _persist) so buffered lines never glue. The flag
-			// clears only after the first append actually lands: a failure
-			// before/during it (e.g. stat) must leave the repair pending.
+			// clears only after the first append actually lands.
 			let pendingPrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
 			while (this.startupMetadataBuffer.length > 0) {
 				const entry = this.startupMetadataBuffer[0]!;
 				const line = `${pendingPrefix}${JSON.stringify(entry)}\n`;
-				let sizeBefore: number | undefined;
 				try {
-					sizeBefore = statSync(this.sessionFile).size;
 					appendFileSync(this.sessionFile, line);
 				} catch (error) {
-					if (sizeBefore !== undefined) {
-						// Append may have partially landed: roll back to the
-						// pre-append size best-effort and poison replay so a
-						// retry cannot duplicate a torn line. Disk adoption
-						// (resync) clears the poison. A stat failure before any
-						// write attempt (sizeBefore undefined) poisons nothing.
-						try {
-							truncateSync(this.sessionFile, sizeBefore);
-						} catch {
-							// Anchor invalidation below still fails closed.
-						}
-						this.startupReplayPoisoned = true;
-						this.#invalidateAnchor();
-					}
+					// Stop fail-closed: no truncate rollback under shared guard,
+					// no blind retry. Landed lines stay landed; the reconcile
+					// step on retry resumes from the first unlanded entry.
+					this.startupReplayPoisoned = true;
+					this.#invalidateAnchor();
 					throw error;
 				}
 				if (pendingPrefix) {
@@ -2172,6 +2162,60 @@ export class SessionManager {
 			this.replayingStartupBuffer = false;
 		}
 		return replayed;
+	}
+
+	/**
+	 * Reconcile the startup buffer against current disk bytes before replay:
+	 * drop buffered entries whose lines already landed as a contiguous
+	 * prefix, refuse typed on a torn tail (partial line), reset the anchor
+	 * to the exact disk bytes, and recompute the trailing-newline flag.
+	 * Clears replay poison when the disk tail is clean (retry may proceed
+	 * from the first unlanded entry); a torn tail keeps the poison.
+	 */
+	#reconcileStartupReplayFromDisk(): void {
+		const text = readFileSync(this.sessionFile!, "utf8");
+		const lines = text.split("\n");
+		while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
+		const diskIds: string[] = [];
+		let tornTail = false;
+		for (let i = 0; i < lines.length; i++) {
+			try {
+				const parsed = JSON.parse(lines[i]!) as { id?: unknown };
+				if (typeof parsed.id === "string") diskIds.push(parsed.id);
+			} catch {
+				if (i === lines.length - 1) {
+					tornTail = true;
+				} else {
+					throw new SessionResidentRefusalError(
+						"rewriteRequiresOwnership",
+						"startup metadata replay refused: transcript has an unparseable interior line",
+					);
+				}
+			}
+		}
+		if (tornTail) {
+			this.startupReplayPoisoned = true;
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"startup metadata replay poisoned by a torn tail line; resync required before retrying",
+			);
+		}
+		this.startupReplayPoisoned = false;
+		let landed = 0;
+		if (this.startupMetadataBuffer.length > 0) {
+			const firstAt = diskIds.indexOf(this.startupMetadataBuffer[0]!.id);
+			if (firstAt >= 0) {
+				while (
+					landed < this.startupMetadataBuffer.length &&
+					diskIds[firstAt + landed] === this.startupMetadataBuffer[landed]!.id
+				) {
+					landed++;
+				}
+			}
+		}
+		if (landed > 0) this.startupMetadataBuffer.splice(0, landed);
+		this.#resetAnchorFromBytes(text);
+		this.deferredStartupRepair.trailingNewline = text.length > 0 && !text.endsWith("\n");
 	}
 
 	/** Ids of buffered startup metadata entries in replay order (copy). */
@@ -2716,14 +2760,18 @@ export class SessionManager {
 				);
 			}
 			const newlinePrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
-			this.deferredStartupRepair.trailingNewline = false;
 			const chunk = `${newlinePrefix}${JSON.stringify(entry)}\n`;
 			try {
 				appendFileSync(this.sessionFile, chunk);
 			} catch (error) {
+				// Flag stays set and the anchor is invalidated: a retry must
+				// fail closed (resync) rather than glue JSON onto the old
+				// unterminated line or fold the newline twice.
 				this.#invalidateAnchor();
 				throw error;
 			}
+			// Clear only after the append landed (V4-4, symmetric with replay).
+			this.deferredStartupRepair.trailingNewline = false;
 			this.#appendToAnchor(chunk);
 		}
 	}
@@ -4379,7 +4427,8 @@ export class SessionManager {
 						await guard.rewrite(rollbackPath);
 					}
 				} catch {
-					// Best effort: fingerprint+identity check below still gates deletion.
+					// Best effort: the while-held emptying above is fingerprint+identity gated;
+					// on failure the artifact is retained fail-closed (V4-3).
 				} finally {
 					rmSync(rollbackPath, { force: true });
 					rmSync(rollbackFpPath, { force: true });
@@ -4389,27 +4438,16 @@ export class SessionManager {
 			await guard?.release();
 		}
 		if (failure !== undefined) {
-			// Roll back only our own reservation: same file identity (ino +
-			// birthtime from the wx creation) and exactly the empty or
-			// candidate bytes this call left behind. A successor file (new
-			// identity or written content) is never deleted. Residual: the
-			// final unlink is pathname-based, so a writer racing between the
-			// fingerprint read and rmSync could lose in-place writes; the
-			// identity+fingerprint gates bound this to a file that is still
-			// observably our reservation at check time (Node/Win32 expose no
-			// unlink-if-identity primitive).
-			try {
-				if (existsSync(destPath)) {
-					const currentStat = statSync(destPath, { bigint: true });
-					if (currentStat.ino === reservedStat.ino && currentStat.birthtimeMs === reservedStat.birthtimeMs) {
-						const current = createHash("sha256").update(readFileSync(destPath)).digest("hex");
-						if (current === emptyFingerprint || current === candidateFingerprint) {
-							rmSync(destPath, { force: true });
-						}
-					}
-				}
-			} catch {
-				// Best-effort reservation cleanup; the typed refusal still propagates.
+			// NEVER unlink by pathname after releasing the guard (V4-3): a
+			// competitor replacing the path between check and rmSync would
+			// lose their file. The reservation artifact (emptied while held
+			// when provably ours) stays fail-closed for manual cleanup, and
+			// the retained path is traced in the propagated error.
+			if (failure instanceof SessionResidentRefusalError && existsSync(destPath)) {
+				throw new SessionResidentRefusalError(
+					failure.code,
+					`${failure.message} (destination retained at ${destPath} for manual cleanup)`,
+				);
 			}
 			throw failure;
 		}
@@ -4649,18 +4687,13 @@ export class SessionManager {
 			await guard?.release();
 		}
 		if (failure !== undefined) {
-			try {
-				if (existsSync(newSessionFile)) {
-					const currentStat = statSync(newSessionFile, { bigint: true });
-					if (currentStat.ino === reservedStat.ino && currentStat.birthtimeMs === reservedStat.birthtimeMs) {
-						const current = createHash("sha256").update(readFileSync(newSessionFile)).digest("hex");
-						if (current === emptyFingerprint || current === candidateFingerprint) {
-							rmSync(newSessionFile, { force: true });
-						}
-					}
-				}
-			} catch {
-				// Keep the artifact fail-closed; the typed refusal propagates.
+			// NEVER unlink by pathname after releasing the guard (V4-3):
+			// keep the reservation artifact fail-closed and trace its path.
+			if (failure instanceof SessionResidentRefusalError && existsSync(newSessionFile)) {
+				throw new SessionResidentRefusalError(
+					failure.code,
+					`${failure.message} (destination retained at ${newSessionFile} for manual cleanup)`,
+				);
 			}
 			throw failure;
 		}

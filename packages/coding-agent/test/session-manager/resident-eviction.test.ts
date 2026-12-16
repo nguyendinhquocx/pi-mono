@@ -1259,6 +1259,102 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.getBranch().map((e) => e.id)).toEqual(entries.map((e) => e.id));
 	});
 
+	it("V4-2 replay failure never truncates: competitor append survives, retry lands buffered lines exactly once", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v42-"));
+		roots.push(dir);
+		const file = join(dir, "v42.jsonl");
+		const header = { type: "session", version: 3, id: "v42session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa260001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body); // no trailing newline -> pending
+		const manager = SessionManager.open(file, dir); // unguarded
+		manager.appendThinkingLevelChange("high"); // buffered
+		manager.appendModelChange("anthropic", "m2"); // buffered
+		expect(manager.getBufferedStartupMetadataIds().length).toBe(2);
+		markGuarded(manager);
+		chmodSync(file, 0o444);
+		try {
+			expect(() => manager.replayStartupMetadataBuffer()).toThrow();
+		} finally {
+			chmodSync(file, 0o644);
+		}
+		// Competitor appends a valid line while replay is poisoned.
+		const competitorLine = `${JSON.stringify({ type: "session_info", id: "v42competitor", parentId: "aa260001", timestamp: "2026-01-01T00:00:02.000Z", name: "competitor" })}\n`;
+		appendFileSync(file, `\n${competitorLine}`);
+		// Retry reconciles from disk evidence: competitor bytes intact, buffered
+		// lines land after them exactly once (no truncate, no duplicate).
+		expect(manager.replayStartupMetadataBuffer()).toBe(2);
+		expect(manager.hasBufferedStartupMetadata()).toBe(false);
+		const raw = readFileSync(file, "utf8");
+		expect(raw).toContain(competitorLine.trim());
+		expect(raw.match(/thinking_level_change/g)?.length).toBe(1);
+		expect(raw.match(/"model_change"/g)?.length).toBe(1);
+		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
+	});
+
+	it("V4-2 torn tail after replay failure stays poisoned: retry refuses typed and writes nothing", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v42torn-"));
+		roots.push(dir);
+		const header = { type: "session", version: 3, id: "v42torn", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa270001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		const file2 = join(dir, "v42torn2.jsonl");
+		writeFileSync(file2, body); // no trailing newline -> thinking append buffers
+		const manager2 = SessionManager.open(file2, dir);
+		manager2.appendThinkingLevelChange("high");
+		expect(manager2.hasBufferedStartupMetadata()).toBe(true);
+		markGuarded(manager2);
+		chmodSync(file2, 0o444);
+		try {
+			expect(() => manager2.replayStartupMetadataBuffer()).toThrow();
+		} finally {
+			chmodSync(file2, 0o644);
+		}
+		// Torn partial line at tail (simulating a partial append crash).
+		appendFileSync(file2, `{"type":"thinking_level_change","id":"torn`);
+		const tornBytes = readFileSync(file2);
+		let caught: unknown;
+		try {
+			manager2.replayStartupMetadataBuffer();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect((caught as Error).message).toMatch(/torn tail/);
+		// Nothing written or truncated on the poisoned retry.
+		expect(readFileSync(file2).equals(tornBytes)).toBe(true);
+		expect(manager2.hasBufferedStartupMetadata()).toBe(true);
+	});
+
+	it("V4-4 newline fold append failure keeps the flag and invalidates the anchor; resync+retry lands exactly once", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v44-"));
+		roots.push(dir);
+		const file = join(dir, "v44.jsonl");
+		const header = { type: "session", version: 3, id: "v44session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa250001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body); // no trailing newline
+		const manager = SessionManager.open(file, dir);
+		markGuarded(manager);
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
+		chmodSync(file, 0o444);
+		try {
+			expect(() => manager.appendMessage(userMsg("second"))).toThrow();
+		} finally {
+			chmodSync(file, 0o644);
+		}
+		// Flag survived the failed append; anchor invalidated fail-closed.
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
+		expect(manager.getContentAnchor()).toBeNull();
+		expect(readFileSync(file, "utf8")).toBe(body);
+		// Resync re-anchors from disk (flags recomputed), retry lands once.
+		manager.resyncAfterGuardReacquired();
+		manager.appendMessage(userMsg("second"));
+		const raw = readFileSync(file, "utf8");
+		expect(raw.startsWith(`${body}\n`)).toBe(true);
+		expect(raw).not.toContain("\n\n");
+		expect(raw.match(/second/g)?.length).toBe(1);
+		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
+	});
+
 	it("FAULT-INJECTION C4 downgrade failure after guarded publish enters guard-lost degraded path", async () => {
 		if (!TranscriptWriteGuard.isPlatformSupported()) return;
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-c4-"));
