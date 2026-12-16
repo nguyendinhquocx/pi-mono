@@ -4251,7 +4251,7 @@ From `research/chord-on-durable-objects.md`, adopted for the Chord v2 kernel bec
   listed folder or a checkout restored), as the stat sweep had before D172. Options: (A) more holds, one per layout
   discovery supports (a listed folder's missing manifest, a dangling target's directory), each with a release rule; (B)
   as D172 did for files, run discovery again in full at every build over the roots but the installed ones (listed once,
-  D26: an installed root changes by an upgrade, which restarts) and take its result. Measured through `heavy.sh bench`:
+  D26: an installed root changes by an upgrade, which restarts) and take its result. Measured pinned to CPUs 0-7:
   about 2 ms for p3's plugin root (19 plugins), 4 ms for p2's built-in root (48), 8 ms for 100 plugins (comparing two
   results 0.01-0.07 ms). Taken: (B): whatever discovery would find, a build finds, for any layout;
   `Discovery.manifests`, `ManifestRead`, the watcher's manifest and missing-manifest holds go, `Plugin.manifest` (the
@@ -5067,6 +5067,32 @@ process the base the first of them built.
 - **Builds under way:** one build per request at a time. A lookup finding one waits, bounded by its own context (a
   closing surface stops waiting; the build goes on), then looks again: a kept base is taken, a failed build (never
   kept) is built again by the first lookup, the others joining it.
+- **Worker bases too** (2026-12-15; the owner: "yeah sure do the memo thing"): every workers component bundled its
+  worker base anew (esbuild over ~280 files, 55 ms idle, ~220 ms under load), a test file's fleets all of the same
+  fixture entry. `createWorkers({ memo })` takes the bundle the memo keeps for the entry and the conditions of its
+  `execArgv` (`workerBase`), under the same rules: no check before a reuse, one build per request at a time, failures
+  never kept, `changedInputs()` covering worker bases too. esbuild gets the entry as the app gave it, with a memo or
+  without, so a server's base is built as before. The memo keeps the build's files in memory; each component writes
+  them into its own directory and removes only that one at its close, and its `built.inputs` are the build's record
+  (what the kit's `base` mark compares). Chord's workers tests pass one memo per test file over the checkout and fail
+  the file when a kept input changed: `workers.test.ts` alone 42.3 and 36.8 s without, 34.4 and 30.2 s with
+  (alternating runs under a load of ~20). Rejected for the same reasons as the page base: a cache inside Chord
+  validated by re-hashing the build's recorded inputs (it misses a resolution that would now pick another file: a
+  changed `package.json`, a new preferred candidate, a swapped link).
+- **Which entries it keeps, one rule for page and worker bases** (2026-12-15, the worker bases' review): an absolute,
+  normalized path naming a file whose real path lies under the memo's directories, so a link out of them (a directory
+  or a file link) is no way in. Any other entry is built every time: a relative one (esbuild resolves it against the
+  working directory it saved when it loaded, which a `chdir` since makes another file than the one the process's
+  working directory names), one not normalized (esbuild drops a `..` after a link lexically while the kernel follows
+  the link: `outside/linked/../main.ts` with `linked` a link into the checkout is the checkout's `main.ts` to the
+  kernel, `outside/main.ts` to esbuild), a package specifier, a directory (esbuild takes its index, or a sibling file
+  it completes with an extension), a path missing its extension. The check is synchronous (a `stat` and a `realpath`
+  per lookup, in a harness only): a lookup takes or joins its build in the turn it was asked, so a close before the
+  owner's build settles fails the closed caller's wait, and a bypassed build starts at once, in the caller's working
+  directory (a lookup that first awaited file system calls answered a closed surface with the owner's kept base, and
+  moved a relative page entry's build to a later working directory). A request is kept by its entry as spelled
+  (`worker` and `worker/` are other entries). Before, page entries were matched lexically, so a page entry linked out
+  of the directories was kept; the harnesses' entries are real absolute files, which keep their reuse.
 - **Rejected:**
   - validating a kept base (the three rounds above);
   - a memo inside Chord for every app (no production gain);
@@ -5682,3 +5708,26 @@ Refines "References share one wire hold".
 - **Rejected:** keeping a representative consumer's contract and handing it to a remaining reference whenever one
   leaves (both deletion paths, `unhold` and the private retry, would have to keep that invariant, and a contract
   would still be kept that none of the object's uses needs).
+
+## The file watcher, exported (ERNDL-1840, 2026-12-15; the owner: all of the configuration work's decisions as recommended, Chord changes included)
+
+- **Problem:** p4's config reader must see edits of its config files live (the Pi's folder, the device policy's
+  folder, drop-in folders, the folders holding a link of a chain) with the read rules the plugins component already
+  has: events that only say "look again", stat-first rescans, a bounded number of open descriptors. The watcher was
+  internal to Chord; a second watcher written in p4 would copy its event, debounce and watch-renewal rules.
+- **Rule:** `src/node/files/` is exported as `@earendil-works/chord/files` (Node only): `FileWatcher` with its options
+  and the types its methods name, and `ContentReads`, the limiter a watcher's `reads` gives, for an app's own calls to
+  share the watcher's descriptor budget. Nothing in the watcher changes; an app makes its own instance (the plugins
+  component's stays its own).
+- **Limits:** the watcher's stamps are device, inode, size and modification time, so a `chmod`, a `chown` or an atomic
+  replacement with the same bytes gives no change, and watching the folder of a file lists the whole folder. A watch of
+  one file's metadata without listing its folder is a later change, asked for separately.
+
+## Selecting plugin folders without changing the root (2026-12-16)
+
+- **Problem:** a p4 test server running some built-ins made a temporary root of links. Each server thus built the
+  same facets again: the run's facet cache rightly serves only plugins rooted in the unchanging checkout.
+- **Options:** keep the links and rebuild; let the cache reuse builds across different roots (but the root decides
+  what a plugin may import); or select folders during discovery in the original root.
+- **Decision:** `PluginRoot.only` selects by plugin folder name before roots are merged (design §21). Excluded folders
+  do not ask for discovery. A file copied from one is still a tracked input. No change to builds or the cache.

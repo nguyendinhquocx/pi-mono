@@ -30,6 +30,7 @@ import {
 	unknown,
 	until,
 	type WithTicks,
+	withCancel,
 	withTicks,
 } from "@earendil-works/p4/v1";
 import { ConversationKey, conversationKey, INPUT_ENTRY } from "@earendil-works/p4/v1/harness";
@@ -152,7 +153,7 @@ describe("admission by the agent thing's ticks", () => {
 			"entries",
 			"image",
 			"read",
-			"returns",
+			"returned",
 			"send",
 			"stop",
 			"submit",
@@ -580,7 +581,7 @@ describe("a Stop", () => {
 				(value) => queuedIds(value as ConversationView | null).length === 4,
 				within("four queued", ctx),
 			);
-			assert.deepEqual(await feed.returns({}, ctx), [], "nothing withdrawn yet");
+			assert.deepEqual(await until(feed.returned, () => true, ctx), [], "nothing withdrawn yet");
 			const stopping = withTicks(feed, "stop")!.abort(ctx);
 			await until(
 				feed.view,
@@ -590,7 +591,7 @@ describe("a Stop", () => {
 			// The run waits for the model, which hears no abort here: it answers, and the stop completes.
 			gate.resolve();
 			await stopping;
-			const mine = await feed.returns({}, ctx);
+			const mine = await until(feed.returned, (rows) => rows.length === 2, within("Ann's returned", ctx));
 			assert.deepEqual(
 				mine.map(({ said, mentions }) => [said, mentions.length]),
 				[
@@ -600,7 +601,7 @@ describe("a Stop", () => {
 				"Ann's, in queue order",
 			);
 			await feeding(bob, async (bobs, bobCtx) => {
-				const his = await bobs.returns({}, bobCtx);
+				const his = await until(bobs.returned, (rows) => rows.length === 1, within("Bob's returned", bobCtx));
 				assert.deepEqual(
 					his.map(({ said }) => said),
 					["Bob's"],
@@ -612,7 +613,7 @@ describe("a Stop", () => {
 			assert.equal(await feed.take({ item: mine[0]!.item }, ctx), true);
 			assert.equal(await feed.take({ item: mine[0]!.item }, ctx), false);
 			assert.deepEqual(
-				(await feed.returns({}, ctx)).map(({ said }) => said),
+				(await until(feed.returned, (rows) => rows.length === 1, within("one taken", ctx))).map(({ said }) => said),
 				["and test"],
 			);
 			// The next input places the kept news before it, and its run answers both.
@@ -624,6 +625,48 @@ describe("a Stop", () => {
 			);
 			const said = inputs.map((entry) => (entry.model?.[0]?.content as { text: string }[])[1]!.text);
 			assert.deepEqual(said, ["first", "CI passed", "again"]);
+		});
+	});
+	// Astra, review round 3: the abort empties the queue in its first commit and answers what it withdrew once the run
+	// stopped; a Stop call cancelled in between lost them.
+	it("keeps the withdrawn messages when the Stop's call is cancelled while the run stops", async () => {
+		const ann = await s.n.person("Ann");
+		const gate = Promise.withResolvers<void>();
+		FAUX.setResponses([
+			async () => {
+				await gate.promise;
+				return fauxAssistantMessage("one");
+			},
+		]);
+		await feeding(ann, async (feed, ctx) => {
+			await feed.submit({ parts: ["first"], whenBusy: "steer", requestId: "r1" }, ctx);
+			await until(
+				feed.view,
+				(value) => (value as ConversationView | null)?.entries.some(({ kind }) => kind === INPUT_ENTRY) === true,
+				within("running", ctx),
+			);
+			await feed.submit({ parts: ["use pnpm"], whenBusy: "steer", requestId: "r2" }, ctx);
+			await until(
+				feed.view,
+				(value) => queuedIds(value as ConversationView | null).length === 1,
+				within("queued", ctx),
+			);
+			const call = withCancel(ctx);
+			const stopping = withTicks(feed, "stop")!.abort(call.context);
+			// The abort's commit emptied the queue; Durable waits for the run, held by the model.
+			await until(
+				feed.view,
+				(value) => queuedIds(value as ConversationView | null).length === 0,
+				within("withdrawn", ctx),
+			);
+			call.cancel();
+			await assert.rejects(stopping);
+			gate.resolve();
+			const mine = await until(feed.returned, (rows) => rows.length === 1, within("returned", ctx));
+			assert.deepEqual(
+				mine.map(({ said }) => said),
+				["use pnpm"],
+			);
 		});
 	});
 });

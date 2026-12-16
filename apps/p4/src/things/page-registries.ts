@@ -17,6 +17,7 @@ import { collectedByKey, collectedByPlugin } from "./collect.ts";
 import { DefaultApp } from "./default-app.ts";
 import { byKind, MakeElsewhere } from "./make-elsewhere.ts";
 import { messages } from "./messages.ts";
+import { serveModalRoutes } from "./modal-routes.ts";
 import { MoveOptions } from "./move-options.ts";
 import { pageHold, servePageHolds } from "./page-holds.ts";
 import { PageHostBinding } from "./page-view.ts";
@@ -42,7 +43,7 @@ export const thingsPageFacet = defineFacet((host, self) => {
 });
 
 /**
- * The install's default app, held for the page's life (home's pick, the switcher's owner item): it reads nothing
+ * The install's default app, held for the page's life (home's pick, This Pi's Start app): it reads nothing
  * itself, so its value's changes render only the components that read it.
  */
 function DefaultAppHold(): null {
@@ -72,6 +73,7 @@ export function servePageRegistries(host: FacetHost<P4Principal>, self: FacetSel
 	});
 	serveViewRegistries(host);
 	serveApps(host);
+	serveModalRoutes(host);
 	servePageHolds(host);
 	host.serve(Recommended, { compose: (table) => byPlace(table.flatMap(({ value }) => value)) });
 	host.serve(MakeElsewhere, { compose: (table) => byKind(table.flatMap(({ value }) => value)) });

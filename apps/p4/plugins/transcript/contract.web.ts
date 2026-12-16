@@ -13,13 +13,12 @@ import type {
 	JsonObject,
 	JsonValue,
 	MessageData,
-	PersonId,
 	SessionId,
 	TableItem,
 	ThingId,
 } from "@earendil-works/p4/v1";
 import { collect } from "@earendil-works/p4/v1";
-import type { ConversationKey, InputAuthor, Location } from "@earendil-works/p4/v1/harness";
+import type { ConversationKey, Location } from "@earendil-works/p4/v1/harness";
 import type { MentionAvailability, MentionScope, MentionTypeName, MentionWhere } from "@earendil-works/p4/v1/mentions";
 import type { ImageReference, SendPart, WhenBusy } from "@earendil-works/p4/v1/sessions";
 import {
@@ -32,6 +31,7 @@ import {
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
 import type { Found, MentionChip } from "@earendil-works/p4/v1/web/mentions";
+import type { EntryId } from "@earendil-works/pi-durable";
 import { type ComponentType, createElement, type ReactNode, type Ref, type RefObject, useContext } from "react";
 import { transcriptPlugin } from "./plugin.ts";
 import { transcriptWeb } from "./web-plugin.ts";
@@ -53,6 +53,8 @@ export type TranscriptProps = {
 	 * The conversation shown; `undefined` while it is not known yet (a session's main one before A answers): loading.
 	 */
 	readonly conversation: ConversationKey | undefined;
+	/** Reveal this committed entry once in the named conversation, or say it is unavailable. */
+	readonly revealEntry?: EntryId | undefined;
 	readonly onShown?: (answeredAt: EpochMs) => void;
 	readonly onQuote?: (quote: Quote) => void;
 	readonly onPickModel?: () => void;
@@ -98,10 +100,11 @@ export const SessionComposer = transcriptWeb.component<SessionComposerProps>("se
  * What the composer is placed with. Layout for the placing view: the composer fills its place, its field's frame on
  * the place's edges, as Elanor's composer lines up with the content around it. `--transcript-composer-hang: 1`
  * (inherited) on a place with room at its sides hangs the field out of it by its text inset (Elanor's `--composer-hang`
- * set to its `--composer-text-inset`, 16px), so its text and the footer's line up with the content around it; a
- * conversation's view places it in `TranscriptDock`, which sets it in a wide view. Attributes for the placing view's
- * own rules: `data-composer` on the panel, `data-composer-field` on the field (the frame around the text and its
- * buttons) and `data-composer-footer` on the row below it. On a device worked by touch alone, the field focused means
+ * set to its `--composer-text-inset`, 16px), so its text and the footer's line up with the content around it; the
+ * conversation's column (`TranscriptColumn`) sets it in a wide view, and a conversation's view places the composer in
+ * `TranscriptDock`, in that column. Attributes for the placing view's own rules: `data-composer` on the panel,
+ * `data-composer-field` on the field (the frame around the text and its buttons) and `data-composer-footer` on the row
+ * below it. On a device worked by touch alone, the field focused means
  * the on-screen keyboard is up: the footer hides (but for the composer's parts' buttons in it, pressed while writing),
  * and `TranscriptDock` leaves out its room below it, so the field stands 6px above the keyboard (the 6px the composer
  * keeps above and below itself). A press of a control inside the composer (a part's button, a notice's ×, Retry or
@@ -236,11 +239,29 @@ export type AttachDropProps = {
  * The conversation's view as a drop zone for files (Max's Composer spec, "Files dragged over the view"): while files
  * are dragged over it and its composer can attach (`ComposerHandle.attach`), a scrim over it with "Drop files to
  * attach" in a dashed outline; dropped, they go to the composer at its caret (dropped on the field, Elanor's own drop
- * takes them). Mentions dragged from this page's origin (`dragMentions`, a file's row in the Files pane) show "Drop to
- * mention" the same way and go in as chips at the caret, also dropped on the field. Dragged text shows nothing. It lays
- * its children out as a column filling its place (`data-attach-drop`).
+ * takes them). Mentions dragged from this page's origin (`dragMentions`, a file's row in the Files pane, a row of the
+ * coding rail) show "Drop to mention" the same way and go in as chips at the caret, also dropped on the field. Dragged
+ * text shows nothing. It lays its children out as a column filling its place (`data-attach-drop`).
  */
 export const AttachDrop = transcriptWeb.component<AttachDropProps>("attach-drop");
+
+/** What stands in the conversation's column. */
+export type TranscriptColumnProps = {
+	readonly children: ReactNode;
+};
+
+/**
+ * The conversation's column (Max's Transcript spec, "Column"): `children` at most the medium content width plus the
+ * column's padding (832px), centred in their place, padded 12px at each side, 32px where the place is wider than 42rem.
+ * The transcript's rows and its dock stand in it; a plugin stands what must line up with them there (the coding app's
+ * start composer, so its composer stands where a session's does). Where wide, it sets `--transcript-composer-hang`, so
+ * a `Composer` in it hangs its field out by its text inset (its text and the footer's on the keylines), and
+ * `--transcript-composer-hang-inset`, the length that field hangs out by: what stands beside the composer and should
+ * line up with the field's edges takes `margin-inline: calc(-1 * var(--transcript-composer-hang-inset, 0px))` (none
+ * where narrow); a place that sets `--transcript-composer-hang` itself hangs the field but not what stands beside it.
+ * It fills its place's width: its host is an inline-size container, so a place sized to its content gives it none.
+ */
+export const TranscriptColumn = transcriptWeb.component<TranscriptColumnProps>("transcript-column");
 
 /** What goes below a conversation's transcript in its dock: its subagents' bar and its composer. */
 export type TranscriptDockProps = {
@@ -248,13 +269,13 @@ export type TranscriptDockProps = {
 };
 
 /**
- * The transcript's dock: the area below the transcript's list that holds `children` (Max's Transcript spec, "Dock"), as
- * wide as the list's column and padded as it is (32px at each side in a view wider than 42rem, 12px in a narrower one),
- * so `children` stand on the rows' keylines; in a wide view the composer's field hangs out of it by its text inset
- * (`--transcript-composer-hang`). Its foot is the room below the composer to the window's bottom edge (16px; 24px in a
- * narrow view on a touch screen; the bottom safe area an app's host gives and 6px where that is more; none with an
- * on-screen keyboard up, the field then 6px above it): it carries the chrome's `data-main-foot`, so the host leaves out
- * its own bottom padding. A conversation's view puts it last, after the transcript.
+ * The transcript's dock: the area below the transcript's list that holds `children` (Max's Transcript spec, "Dock"), in
+ * the conversation's column (`TranscriptColumn`), so `children` stand on the rows' keylines; in a wide view the
+ * composer's field hangs out of it by its text inset (`--transcript-composer-hang`). Its foot is the room below the
+ * composer to the window's bottom edge (16px; 24px in a narrow view on a touch screen; the bottom safe area an app's
+ * host gives and 6px where that is more; none with an on-screen keyboard up, the field then 6px above it): it carries
+ * the chrome's `data-main-foot`, so the host leaves out its own bottom padding. A conversation's view puts it last,
+ * after the transcript.
  */
 export const TranscriptDock = transcriptWeb.component<TranscriptDockProps>("transcript-dock");
 
@@ -296,6 +317,16 @@ export type MessageSender =
 	  }
 	| { readonly kind: "agent"; readonly title: string | undefined }
 	| { readonly kind: "plugin"; readonly name: string };
+
+/** What `WorkingMark` shows: an agent at work (`working`: the comet runs) or at rest (the same cell, still and grey). */
+export type WorkingMarkProps = { readonly working: boolean; readonly className?: string };
+
+/**
+ * The sign of a working agent, as an icon's size: pi's braille comet, a six-dot cell whose head runs clockwise; at rest
+ * the same cell still, so a mark that starts and stops never changes its place or size. The transcript's running line
+ * starts with it; a token, so every place drawing an agent's work draws it alike. Decorative: its words say the state.
+ */
+export const WorkingMark = transcriptWeb.component<WorkingMarkProps>("working-mark");
 
 /** What `SenderLine` is placed with, in a `Message.Bubble` before its pictures and text. */
 export type SenderLineProps = { readonly sender: MessageSender };
@@ -387,11 +418,6 @@ export type CardCall = {
 	readonly status: CallStatus;
 	/** The session's id: `useThing(Kind, call.session, thing)` in a card. */
 	readonly session: SessionId;
-	/**
-	 * Who started the turn the call is in: the author of the input that began it, as the loaded entries show it (absent
-	 * while that input lies above them, after a gap, or for a turn no input began).
-	 */
-	readonly turn?: InputAuthor;
 	/**
 	 * A settled script's call: what it acted on, as its tool's `subject()` kept it from the call's final arguments (a file
 	 * tool's `{ path }`, authoritative over `args`, which are the script's request and may be cut); `null` when the
@@ -518,26 +544,22 @@ export type ToolCard = {
 	/**
 	 * Called once for each call of the tool, top-level or a script's, that ends without error while a transcript of its
 	 * conversation is shown that saw it running: never for calls already over when the transcript came, so a reload
-	 * calls nothing. `reader` is the person reading (none for an agent), `side` the side pane of the session frame
-	 * around the transcript (`useSessionSide`).
+	 * calls nothing. `side` is the side pane of the session frame around the transcript (`useSessionSide`). An extension
+	 * point: no built-in card uses it now (the agents' `open` reaches every page viewing the session by an event).
 	 */
-	arrived?(
-		call: ArrivedCall,
-		at: { readonly reader: PersonId | undefined; readonly side: SessionSide | undefined },
-	): void;
+	arrived?(call: ArrivedCall, at: { readonly side: SessionSide | undefined }): void;
 };
 
 /**
  * A call that ended while its transcript was shown (`ToolCard.arrived`): its arguments, its last `details()` as the
  * transcript saw them (a script's call may end in the same moment as its script, whose result keeps none: then the
- * last ones seen, or none), and who began its turn (`CardCall.turn`).
+ * last ones seen, or none).
  */
 export type ArrivedCall = {
 	readonly name: string;
 	readonly session: SessionId;
 	readonly args: JsonObject;
 	readonly details: JsonValue | undefined;
-	readonly turn: InputAuthor | undefined;
 };
 
 /** One tool's card, as `ToolCards` keeps it. */
@@ -547,7 +569,7 @@ export type ToolCardEntry = { readonly tool: string; readonly card: ToolCard };
 export const ToolCards = transcriptPlugin.registry<
 	readonly ToolCardEntry[],
 	ReadonlyMap<string, TableItem<ToolCardEntry>>
->("tool-cards", { version: 1 });
+>("tool-cards", { version: 2 });
 
 /** Gives tool `tool`'s calls the card `card` in every transcript. */
 export function toolCard(self: FacetSelf, tool: string, card: ToolCard): void {
@@ -608,6 +630,8 @@ export type SessionPart =
 			readonly tabs: SideTabs;
 			/** The title of the entry's tab at `piece`: its own (an open file's name), `undefined` for the entry's `title`. */
 			readonly tabTitle: (piece: readonly string[]) => string | undefined;
+			/** The tab's name from what the page holds, reported as it changes (see `SideEntry`'s `tabName`). */
+			readonly tabName?: ComponentType<SideTabNameHostProps> | undefined;
 			/** The entry's command menu handlers, which a host with a side area mounts (`SessionCommands`). */
 			readonly commands?: ComponentType<SideCommandsHostProps> | undefined;
 	  };
@@ -620,6 +644,20 @@ export type SideCommandsProps<V> = {
 	readonly session: SessionId;
 	readonly conversation: ConversationKey;
 	readonly open: (value?: V, options?: SideOpenOptions) => void;
+};
+
+/** What a side entry's `tabName` gets: the session, the tab's value, and where to report the name it finds. */
+export type SideTabNameProps<V> = {
+	readonly session: SessionId;
+	readonly value: V;
+	readonly onName: (name: string | undefined) => void;
+};
+
+/** What a host renders a side entry's `tabName` with: as `SideTabNameProps`, the tab's piece in place of its value. */
+type SideTabNameHostProps = {
+	readonly session: SessionId;
+	readonly piece: readonly string[];
+	readonly onName: (name: string | undefined) => void;
 };
 
 /** What a host renders a side entry's commands with: as `SideCommandsProps`, the area's opener in place of `open`. */
@@ -665,6 +703,12 @@ type SideEntry<V> = {
 	readonly tabs?: SideTabs;
 	readonly tabTitle?: (value: V) => string | undefined;
 	/**
+	 * A tab's name where it comes from what the page holds (a subagent's, from the session's agent thing), reported to
+	 * `onName` as it changes (`undefined`: none yet, the `tabTitle` or `title` meanwhile): a component drawing nothing,
+	 * mounted beside the tab while it is open. Over `tabTitle` once it reports.
+	 */
+	readonly tabName?: ComponentType<SideTabNameProps<V>>;
+	/**
 	 * Its command menu handlers (Browse files, Open terminal), mounted while a view with a side area shows the session
 	 * (`SessionCommands`): a component drawing nothing, calling `useCommand`.
 	 */
@@ -676,9 +720,11 @@ type SideEntry<V> = {
  * the token's value); with no shape (no segments of its own), a token of `undefined`.
  */
 export function sidePart<V>(entry: SideEntry<V> & { readonly route: RouteShape<V> }): SessionPart;
-export function sidePart(entry: SideEntry<undefined> & { readonly route?: undefined }): SessionPart;
+export function sidePart(
+	entry: Omit<SideEntry<undefined>, "tabName"> & { readonly route?: undefined; readonly tabName?: undefined },
+): SessionPart;
 export function sidePart<V>(entry: SideEntry<V> & { readonly route?: RouteShape<V> }): SessionPart {
-	const { component: Entry, route: shape, commands: Commands, token } = entry;
+	const { component: Entry, route: shape, commands: Commands, tabName: TabName, token } = entry;
 	// The entry's route is parsed here, with its own shape, so its one `V` never leaves this function; an entry has no
 	// shape only where `V` is `undefined` (the overloads).
 	const Hosted = ({ session, conversation, piece, onPiece }: SideHostProps) =>
@@ -715,6 +761,15 @@ export function sidePart<V>(entry: SideEntry<V> & { readonly route?: RouteShape<
 			return parsed === undefined ? undefined : title(parsed.value);
 		},
 		commands: HostedCommands,
+		// Its tab's name over the piece, parsed with the entry's own shape as its component's route is; none for a piece
+		// the shape refuses (the host's title stays).
+		tabName:
+			TabName === undefined || shape === undefined
+				? undefined
+				: ({ session, piece, onName }: SideTabNameHostProps) => {
+						const parsed = shape.parse(piece);
+						return parsed === undefined ? null : createElement(TabName, { session, value: parsed.value, onName });
+					},
 	};
 }
 
@@ -786,11 +841,13 @@ export function useSessionSide(): SessionSide | undefined {
 }
 
 /**
- * Shows one of the session's conversations in place of the one shown, as the host that draws them does (the session's
- * own view, the coding app's frame): a subagent's transcript is a step of the history, the main conversation a step
- * back to it (in place when the entry below it isn't the main conversation's).
+ * Shows one of the session's conversations, as the host that draws them does (the session's own view, the coding app's
+ * frame): in place of the one shown, where a subagent's transcript is a step of the history and the main conversation a
+ * step back to it (in place when the entry below it isn't the main conversation's); `"beside"`, a subagent's beside
+ * the one shown where the host has an area (a tab of it, the subagents plugin's `SubagentPane`), else in place as
+ * without.
  */
-export type OpenConversation = (conversation: ConversationKey) => void;
+export type OpenConversation = (conversation: ConversationKey, where?: "beside") => void;
 
 /** The host's conversation opener around a component; none outside one (named, as `SessionSideContext`). */
 const OpenConversationContext = namedContext<OpenConversation | undefined>(

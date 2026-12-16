@@ -37,10 +37,12 @@ export const messages = thingsPlugin.messages({
 		tickSetHome: "Set the home for everyone",
 		tickChange: "Manage the group",
 		notOffered: "This person can't be added here: give them a role in a place you share first, or invite them.",
+		groupNotOffered: "This roster group is not available for new access. Choose another recipient.",
 		markBelow: "A newer value was already saved here.",
 		groupNotManaged: "This group's members are changed by its manager, not here.",
 		ownersOnly: "Only an owner can do this.",
 		ownerNotRemoved: "Owners can't be removed here.",
+		personPluginManaged: "This person is managed by a plugin.",
 		machineOwnerStays: "This Pi's own owner stays an owner: the owner link signs in as them.",
 		fromAboveOnly: "Only inherited things can be disabled or enabled here.",
 		// Target §11: a workspace whose agents hold a role outside it stays Private until those rows are gone.
@@ -68,6 +70,14 @@ export const messages = thingsPlugin.messages({
 		// A thing server code keeps with a key (`keyed-make.ts`) whose id an archived thing holds.
 		keptArchived: "This is archived. Restore it to use it again.",
 		fixedStays: "This belongs to its workspace: it can't be removed or moved.",
+		// A thing kept from a config file (`kept.ts`): removed or moved only by editing the file, worded by its layer.
+		keptStaysPi: (file: string) => `Set in this Pi's ${file}. Edit the file to change or remove it.`,
+		keptStaysAdmin: (file: string) => `Set by this machine's administrator in ${file}.`,
+		keptStaysOrganization: (file: string) => `Set by your organization in ${file}.`,
+		// A keeper's write decided from a state of its config file that changed meanwhile: the newer state decides.
+		staleConfig: "Its config file changed meanwhile: the newer state applies.",
+		keptOtherwise: "Another thing already has this id: it isn't kept from this file.",
+		keptChanged: "This is no longer kept from this file.",
 		requirementLost: "This could not be made: something it needs is no longer available to you. Try again.",
 		aThing: "A thing",
 		workspaces: "Workspaces",
@@ -77,6 +87,46 @@ export const messages = thingsPlugin.messages({
 		groupOutsideSubtree: "This group belongs to another workspace: it can be used only there and below it.",
 		notHere: "This is not here.",
 		close: "Close",
+		// Device policy (`policy.ts`): `by` is the layer that refuses ("admin", "organization", "pi"; "" none named).
+		policyNoMake: (by: string): string =>
+			by === "organization"
+				? "Your organization's policy doesn't allow making this."
+				: "Device policy doesn't allow making this.",
+		policyNotListed: (by: string): string =>
+			by === "organization"
+				? "Your organization's policy only allows what its files list."
+				: "Device policy only allows what its files list.",
+		policyNotAllowed: (by: string): string =>
+			by === "organization" ? "Not allowed by your organization's policy" : "Not allowed by device policy",
+		policyBeingChecked: "Being checked",
+		policyInvalid: (by: string): string =>
+			by === "organization"
+				? "Your organization's policy for this can't be applied, so it isn't available."
+				: "Device policy for this can't be applied, so it isn't available.",
+		policyGone: "This is gone.",
+		policyUnregistered: "Not available while its plugin isn't loaded.",
+		policyLocked: (by: string): string =>
+			by === "pi"
+				? "Set in pi.json"
+				: by === "organization"
+					? "Set by your organization's policy"
+					: "Set by device policy",
+		policyUnavailable: "The policy isn't applied yet. Try again in a moment.",
+		policyNotAppliedHere: "Not applied here",
+		policyBeingApplied: "Being applied",
+		policyNotApplied: (by: string): string =>
+			by === "pi"
+				? "pi.json can't be applied"
+				: by === "organization"
+					? "Your organization's policy can't be applied"
+					: "Device policy can't be applied",
+		policyLayerUnreadable: (by: string): string =>
+			by === "organization"
+				? "Your organization's policy can't be read: what it restricts isn't available."
+				: "Device policy can't be read: what it restricts isn't available.",
+		policyBadMatcher: "Not a web address with a host: the kind isn't available.",
+		policyWorkspaceKind: "Workspace kinds can't be restricted.",
+		policyNotRestrictable: "This kind can't be restricted.",
 		// A rename refused (the title renamed in place, `thing-title.tsx`).
 		renameFailed: (why: string) => `That didn't work: ${why}`,
 	},

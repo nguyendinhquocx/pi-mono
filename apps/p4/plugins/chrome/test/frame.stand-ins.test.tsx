@@ -1,8 +1,11 @@
 // The frame (`frame.tsx`) on page stand-ins (`chrome-stand-ins.tsx`; the browser's `frame.test.ts`, ERNDL-1768): the bar
-// around the page's view; `/me` and an unknown path drawn by the chrome itself; the install's default app held once
-// from the page's start, whatever the address; with no app registered, home says there is nothing yet, the address as
-// it is; the main area is the main command scope, on its own element, whatever it shows; an app keeping the reader in
-// (`frame: "app"`, the chrome not said shown) switches the page-level commands off, one showing the chrome doesn't.
+// around the page's view; the main area inset (`data-inset`) for a view, the chrome's own pages and home with no app,
+// never for an app (an app whose view failed: `view-boundary.stand-ins.test.tsx`); an unknown path drawn by the chrome
+// itself (the old `/me` among them); the install's default app held once from the page's start, whatever the address;
+// with no app registered, home says there is nothing yet, the address as it is; the main area is the main command
+// scope, on its own element, whatever it shows; an app keeping the reader in (`chrome: "app"`, the chrome not said
+// shown) switches the page-level commands off, one showing the chrome doesn't; a page hold's title-bar item shows in
+// the bar on every page, after the screen's items (the browser's fold: `frame.test.ts`).
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -10,6 +13,7 @@ import { BACKGROUND_CONTEXT as context, defineFacet } from "@earendil-works/p4/v
 import { ids } from "@earendil-works/p4/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/p4/v1/testing/page";
 import { type Command, pageHold, plugin, useCommand } from "@earendil-works/p4/v1/web";
+import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
 import { commandsAt } from "@earendil-works/p4/v1/web/kit";
 import { waitFor } from "@testing-library/dom";
 import { A, C, chromeStandIns, PI, Root } from "./chrome-stand-ins.tsx";
@@ -17,6 +21,9 @@ import { A, C, chromeStandIns, PI, Root } from "./chrome-stand-ins.tsx";
 /** Waits until something matches `selector` (`message` names the wait). */
 const drawn = (selector: string, message = selector) =>
 	waitFor(() => assert.ok(document.querySelector(selector) !== null, message));
+
+/** The frame's `data-inset`: `""` while the main area is inset, `undefined` while it isn't. */
+const inset = () => document.querySelector<HTMLElement>("[data-frame]")?.dataset.inset;
 
 /** A command with no view, handled by a page hold. */
 const PageLevel: Command = {
@@ -34,6 +41,31 @@ function PageLevelHold() {
 
 /** A facet with that page hold. */
 const pageLevelFacet = defineFacet((_host, self) => pageHold(self, PageLevelHold));
+
+/** A page hold with a control in the title bar, as a plugin's control on every page is. */
+function ControlHold() {
+	return (
+		<TitleBarItem>
+			<button data-bar-hold="" type="button">
+				Aa
+			</button>
+		</TitleBarItem>
+	);
+}
+
+/** A facet with that page hold. */
+const controlFacet = defineFacet((_host, self) => pageHold(self, ControlHold));
+
+/** The title bar's items in its row, in order: the test app's by their names, the hold's `hold`. */
+const rowItems = () =>
+	[...document.querySelectorAll<HTMLElement>('[data-title-bar-slot="items"] [data-title-bar-item]')].map(
+		(item) =>
+			item.querySelector<HTMLElement>("[data-bar-item]")?.dataset.barItem ??
+			(item.querySelector("[data-bar-hold]") === null ? "?" : "hold"),
+	);
+
+/** Moves the page to `path` in this document, as the browser cases push an entry. */
+const push = (path: string) => history.pushState({ p4entry: crypto.randomUUID() }, "", path);
 
 let page: PageStandIns | undefined;
 afterEach(async () => {
@@ -53,6 +85,18 @@ describe("the frame on stand-ins", () => {
 		await drawn("[data-top-bar]", "the bar");
 		await drawn("[data-app] [data-items]", "the page's view");
 		assert.equal(document.querySelector<HTMLElement>("[data-frame]")?.dataset.frame, "app");
+	});
+
+	it("insets the main area for a view and the chrome's own page, never for an app", async () => {
+		page = await chromeStandIns({ address: `/w/${PI}/${A}?view=p4-test-app.wide` }, context);
+		await drawn("[data-wide]", "the view");
+		assert.equal(inset(), "", "a view inset");
+		push("/?app=p4-test-app.global");
+		await drawn('[data-app="p4-test-app.global"]', "the app");
+		await waitFor(() => assert.equal(inset(), undefined, "an app not inset"));
+		push("/elsewhere");
+		await drawn("[data-note='notFound']", "the chrome's own page");
+		await waitFor(() => assert.equal(inset(), "", "the chrome's own page inset"));
 	});
 
 	it("makes the main area the main command scope, whatever it shows", async () => {
@@ -86,14 +130,28 @@ describe("the frame on stand-ins", () => {
 		await waitFor(() => assert.ok(!pageLevel(), "off while the app keeps the reader in"));
 	});
 
-	it("draws /me and an unknown path itself", async () => {
-		page = await chromeStandIns({ address: "/me" }, context);
-		await drawn("[data-me]", "the person's own page");
-		assert.deepEqual(page.errors, []);
-		await page.close(context);
-		page = await chromeStandIns({ address: "/me/elsewhere" }, context);
-		await drawn("[data-note='notFound']", "nothing here");
-		assert.equal(page.history.url, "/me/elsewhere", "the address as it is");
+	it("shows a page hold's title-bar item on every page, after the screen's items", async () => {
+		page = await chromeStandIns(
+			{ address: "/-/bar?app=p4-test-app.global", facets: [{ name: "p4-test-control", facet: controlFacet }] },
+			context,
+		);
+		await drawn("[data-title-bar] [data-bar-item='f']", "the screen's items");
+		await drawn("[data-title-bar] [data-bar-hold]", "the hold's control");
+		assert.deepEqual(rowItems(), ["a", "b", "c", "d", "e", "?", "f", "hold"], "after the screen's, in tree order");
+		push("/elsewhere");
+		await drawn("[data-note='notFound']", "the chrome's own page");
+		await waitFor(() => assert.deepEqual(rowItems(), ["hold"], "the hold's alone, still there"));
+	});
+
+	it("draws an unknown path itself, the old /me among them", async () => {
+		for (const address of ["/me", "/me/elsewhere"]) {
+			page = await chromeStandIns({ address }, context);
+			await drawn("[data-note='notFound']", "nothing here");
+			assert.equal(page.history.url, address, "the address as it is");
+			assert.deepEqual(page.errors, []);
+			await page.close(context);
+		}
+		page = undefined;
 	});
 
 	it("holds the install's default app from the page's start, whatever the address", async () => {
@@ -119,6 +177,7 @@ describe("the frame on stand-ins", () => {
 		page.render(<Root />);
 		await drawn("[data-note='nothingToShow']", "nothing to show");
 		assert.equal(document.querySelector<HTMLElement>("[data-frame]")?.dataset.frame, "nothing");
+		assert.equal(inset(), "", "inset with no app");
 		// No app to pin: the address stays as it is.
 		assert.equal(page.history.url, "/");
 	});

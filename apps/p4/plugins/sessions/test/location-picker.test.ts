@@ -1,12 +1,13 @@
 // The folder picker (`location-picker.tsx`, `location-sheet.tsx`) in a browser on the real server, at the phone's and
-// the desktop's widths (a sheet and a popover; one scheme: the looks assert the same): the start screen's pill reads This device's home ("~ on This device"); a press
-// opens the choices (a sheet on a phone, its one history entry; a popover on a desktop, none): This device with its
-// check, Home with the home's full path, the person's recent folders there and Browse…; Browse… is the files plugin's
-// folder picker inline, listing the home's folders a level at a time (crumbs from `~`, a filter over the names), "Use
-// ~/code" picks the folder shown and closes (the sheet's entry traversed back), the pill then reading "This device ·
-// ~/code"; Browse… then opens at that folder, its Back returning to the choices; a recent folder picks at a tap; on a
-// phone Back closes the sheet, the address kept. Screenshots of each state go to `SHOTS`. Skipped without
-// `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// the desktop's widths (a sheet and a popover; one scheme: the looks assert the same): the start screen's pill reads
+// This device's home ("Home on This device"), a folder by its name ("code on This device"), its full path its
+// description and, on a desktop, its tooltip; a press opens the choices (a sheet on a phone, its one history entry; a
+// popover on a desktop, none): This device with its check, Home with the home's full path, the person's recent folders
+// there and Browse…; Browse… is the files plugin's folder picker inline, listing the home's folders a level at a time
+// (crumbs from `~`, a filter over the names), "Use ~/code" picks the folder shown and closes (the sheet's entry
+// traversed back), the pill then reading "code on This device"; Browse… then opens at that folder, its Back returning
+// to the choices; a recent folder picks at a tap; on a phone Back closes the sheet, the address kept. Screenshots of
+// each state go to `SHOTS`. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -67,6 +68,26 @@ async function textOf(page: OpenedPage, selector: string): Promise<string> {
 	return page.browser.evaluate<string>(`document.querySelector(${JSON.stringify(selector)}).textContent`);
 }
 
+/** Waits for the pill's description (a screen reader's and a touch screen's way to it) to be `path`, the full path. */
+async function describedAs(page: OpenedPage, path: string): Promise<void> {
+	await page.browser.wait(
+		`document.getElementById(document.querySelector(${JSON.stringify(PILL)})?.getAttribute("aria-describedby") ?? "")?.textContent === ${JSON.stringify(path)}`,
+	);
+}
+
+/** Rests the pointer on the pill and waits for its tooltip to show `path`, the folder's full path. */
+async function tipShows(page: OpenedPage, path: string): Promise<void> {
+	const box = await page.browser.box(PILL);
+	await page.browser.call("Input.dispatchMouseEvent", {
+		type: "mouseMoved",
+		x: box.x + box.width / 2,
+		y: box.y + box.height / 2,
+	});
+	await page.browser.wait(
+		`document.querySelector("[data-sessions-location-tip]")?.textContent === ${JSON.stringify(path)}`,
+	);
+}
+
 /** A session the owner made in Pi at `folder` of This device: its folder is their recent one there. */
 async function madeAt(page: OpenedPage, folder: string): Promise<void> {
 	const { host, home } = page.server;
@@ -101,8 +122,10 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				const { home } = page.server;
 				await madeAt(page, "code/webshop");
 				const name = `${viewport.phone ? "phone" : "desktop"}-${scheme}`;
-				assert.equal(await textOf(page, PILL), "~ on This device", "the pill reads This device's home");
+				assert.equal(await textOf(page, PILL), "Home on This device", "the pill reads This device's home");
 				await browser.screenshot(join(SHOTS, `location-${name}-1-pill.png`));
+				await describedAs(page, home);
+				if (!viewport.phone) await tipShows(page, home);
 				let seen = (await historyMoves(page)).length;
 				await browser.click(PILL);
 				await browser.wait(`document.querySelector("[data-sessions-location-choose]") !== null`);
@@ -135,7 +158,11 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 					`document.querySelector("[data-sessions-location-choose], [data-files-picker]") === null`,
 				);
 				seen = await moved(page, seen, viewport.phone ? ["traverseTo"] : [], "a pick closes the picker");
-				assert.equal(await textOf(page, PILL), "~/code on This device", "the pill reads the folder picked");
+				assert.equal(
+					await textOf(page, PILL),
+					"code on This device",
+					"the pill reads the folder picked by its name",
+				);
 				await browser.screenshot(join(SHOTS, `location-${name}-4-picked.png`));
 				// Browse… opens the folder picker at the folder shown; its Back returns to the choices.
 				await browser.click(PILL);
@@ -150,7 +177,9 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(`document.querySelector("[data-sessions-location-recent]") !== null`);
 				await browser.click("[data-sessions-location-recent]");
 				await browser.wait(`document.querySelector("[data-sessions-location-choose]") === null`);
-				assert.equal(await textOf(page, PILL), "~/code/webshop on This device", "a recent folder picked at a tap");
+				assert.equal(await textOf(page, PILL), "webshop on This device", "a recent folder picked at a tap");
+				await describedAs(page, join(home, "code", "webshop"));
+				if (!viewport.phone) await tipShows(page, join(home, "code", "webshop"));
 				assert.ok(home.length > 0);
 			});
 		});

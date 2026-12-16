@@ -54,7 +54,7 @@ import {
 	type ViewId,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { NO_KIND, type RowMarks, type RowSummary } from "../../../../things/contract.ts";
+import { type KeptFrom, NO_KIND, NO_WORKSPACE, type RowMarks, type RowSummary } from "../../../../things/contract.ts";
 import type { GroupInfo } from "../../../../things/group.ts";
 import {
 	type AgentPickRow,
@@ -168,7 +168,7 @@ export type StandInLink = LinkRow & { readonly people?: readonly LinkPerson[] };
 
 /**
  * A thing living at a place, as its rows show it (`ThingListRow`'s fields, each left out as a plain thing has it: no
- * interface, no Opens with, shown, available, not fixed, no Share), the person's ticks on it (what its row carries and
+ * interface, no Opens with, shown, available, not fixed, not kept, no Share), the person's ticks on it (what its row carries and
  * what a stand-in of its kind is granted, `standIn`; none: not let in, so the things list leaves it out and the
  * management listing shows it bare, `letIn: false`), its facts and the person's marks.
  */
@@ -181,6 +181,8 @@ export type StandInThing = {
 	readonly hidden?: boolean;
 	readonly available?: boolean;
 	readonly fixed?: boolean;
+	/** Who keeps it from which config file (target §8, "Kept things"); none: nobody. */
+	readonly kept?: KeptFrom | null;
 	readonly shares?: boolean;
 	readonly ticks?: readonly string[];
 	readonly facts?: StandInFacts;
@@ -227,7 +229,12 @@ export type StandInSeed = {
 };
 
 /** A session's agents the agents picker offers (`AgentsPicker`): the session, its name, when it was last active. */
-export type StandInAgent = { readonly session: SessionId; readonly name: string; readonly touchedAt: number };
+export type StandInAgent = {
+	readonly session: SessionId;
+	readonly name: string;
+	readonly touchedAt: number;
+	readonly madeAt?: EpochMs;
+};
 
 /** A person of the Pi as All people lists them, and their role rows as their sheet lists them (`PersonRoles`). */
 export type StandInPiPerson = PiPersonRow & { readonly roles?: readonly PersonRoleRow[] };
@@ -704,17 +711,29 @@ export class StandInModel {
 
 	/**
 	 * The seeded agents the agents picker offers for `query` (`AgentsPicker`, as the server's view orders them): newest
-	 * first, or those whose folded name starts with it, by folded name. The seed never changes: rows made per question,
-	 * kept by nobody here.
+	 * first, or by folded name after matching the session title or its workspace. A parent filter limits the rows to
+	 * sessions in that workspace. The seed never changes: rows made per question, kept by nobody here.
 	 */
-	agents(query: string): AgentPickRow[] {
+	agents(query: string, parent: WorkspaceId): AgentPickRow[] {
 		const prefix = foldName(query.trim());
-		return this.#agents.flatMap(({ session, name, touchedAt }): AgentPickRow[] => {
+		return this.#agents.flatMap(({ session, name, touchedAt, madeAt }): AgentPickRow[] => {
 			const party = { kind: "agent" as const, session };
-			const shown = { partyKey: partyKey(party), party, name, unnamed: false };
+			const container = this.#places.get(session)?.parent;
+			const place = container == null ? undefined : this.#places.get(container);
+			if (parent !== NO_WORKSPACE && place?.workspace !== parent) return [];
+			const placeName = place === undefined || place.parent === null ? "" : place.name;
+			const shown = {
+				partyKey: partyKey(party),
+				party,
+				name,
+				unnamed: false,
+				...(madeAt === undefined ? {} : { madeAt }),
+				...(place === undefined ? {} : { place: { workspace: place.workspace, name: placeName } }),
+			};
 			if (prefix === "") return [{ ...shown, rank: -touchedAt, sort: "" }];
 			const sort = foldName(name);
-			return sort.startsWith(prefix) ? [{ ...shown, rank: 0, sort }] : [];
+			const matchesPlace = parent === NO_WORKSPACE && foldName(placeName).startsWith(prefix);
+			return sort.startsWith(prefix) || matchesPlace ? [{ ...shown, rank: 0, sort }] : [];
 		});
 	}
 
@@ -724,9 +743,15 @@ export class StandInModel {
 	 */
 	picker(purpose: "people" | "inviteGroup"): StandInRows<typeof PickerRowOrder.schema> {
 		return this.#rowsOf(`picker:${purpose}`, PickerRowOrder, () => {
-			const groups = this.#groups.map(({ info: { group, name } }): PickerRow => {
+			const groups = this.#groups.map(({ info: { group, name }, members }): PickerRow => {
 				const party = { kind: "group" as const, group };
-				return { partyKey: partyKey(party), party, name, unnamed: false };
+				return {
+					partyKey: partyKey(party),
+					party,
+					name,
+					unnamed: false,
+					...(purpose === "people" ? { members: new Set(members.map((member) => member.person)).size } : {}),
+				};
 			});
 			if (purpose === "inviteGroup") return groups;
 			return [
@@ -1021,6 +1046,7 @@ export class StandInModel {
 					// Let in by any tick on it (the things layer's rule); a row without one is a manager's bare row.
 					letIn: (thing.ticks ?? NO_TICKS).length > 0,
 					fixed: thing.fixed ?? false,
+					kept: thing.kept ?? null,
 					shares: thing.shares ?? false,
 					ticks: [...(thing.ticks ?? NO_TICKS)].sort(),
 				}),

@@ -6,7 +6,6 @@ import { catalog as chrome } from "./catalogs/chrome.ts";
 import { catalog as coding } from "./catalogs/coding.ts";
 import { catalog as commands } from "./catalogs/commands.ts";
 import { catalog as control } from "./catalogs/control.ts";
-import { catalog as documents } from "./catalogs/documents.ts";
 import { catalog as environments } from "./catalogs/environments.ts";
 import { catalog as files } from "./catalogs/files.ts";
 import { catalog as harness } from "./catalogs/harness.ts";
@@ -14,6 +13,7 @@ import { catalog as home } from "./catalogs/home.ts";
 import { catalog as htmlWidgets } from "./catalogs/html-widgets.ts";
 import { catalog as layout } from "./catalogs/layout.ts";
 import { catalog as loginImport } from "./catalogs/login-import.ts";
+import { catalog as documents } from "./catalogs/markdown-documents.ts";
 import { catalog as mcp } from "./catalogs/mcp.ts";
 import { catalog as mentions } from "./catalogs/mentions.ts";
 import { catalog as notes } from "./catalogs/notes.ts";
@@ -22,6 +22,7 @@ import { catalog as preferences } from "./catalogs/preferences.ts";
 import { catalog as prompt } from "./catalogs/prompt.ts";
 import { catalog as providers } from "./catalogs/providers.ts";
 import { catalog as radius } from "./catalogs/radius.ts";
+import { catalog as search } from "./catalogs/search.ts";
 import { catalog as secrets } from "./catalogs/secrets.ts";
 import { catalog as sessions } from "./catalogs/sessions.ts";
 import { catalog as signIn } from "./catalogs/sign-in.ts";
@@ -56,6 +57,7 @@ export const catalogs = [
 	prompt,
 	providers,
 	radius,
+	search,
 	secrets,
 	sessions,
 	signIn,

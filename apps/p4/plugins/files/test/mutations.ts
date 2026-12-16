@@ -12,7 +12,7 @@
 // nothing, no text tab beside bytes, a preview in place only for a file a viewer lists, the PDF viewer's absence said,
 // a file opened in the File pane). The search's pause in typing has no rule: elapsed time is only a lower bound, so no
 // case can tell a 10 ms pause from none (ERNDL-1768). Its pane cases need `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`. Run
-// by hand (through `heavy.sh test`), not by `npm test`:
+// by hand, not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/files/test/mutations.ts [--rule=<rule>...]
 
 import { type Mutation, mutate } from "../../../test/mutate.ts";
@@ -466,8 +466,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a file mention read on another machine says it lives elsewhere",
 		file: `${F}/file-expansion.ts`,
-		find: 'const attributes = reader.kind === "tools" ? ids : [...ids, ["note", ELSEWHERE] as const];',
-		replace: "const attributes = ids;",
+		find: 'reader.kind === "tools" ? NO_NOTE : READ_ELSEWHERE',
+		replace: "NO_NOTE",
 		tests: EXPANSION,
 		fails: "the block says it lives elsewhere",
 	},
@@ -522,18 +522,34 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-710: a sent chip opens its side pane entry",
 		file: "plugins/transcript/mention-chip.tsx",
-		find: "onClick={() => side !== undefined && at.show(side)}",
-		replace: "onClick={() => undefined}",
+		find: "? open?.()",
+		replace: "? undefined",
 		tests: MENTION_PAGE,
 		fails: "location.pathname",
 	},
 	{
 		rule: "ERNDL-710: a side chip is no button where the session has no side pane",
 		file: "plugins/transcript/mention-chip.tsx",
-		find: 'at.kind === "side" && side === undefined',
-		replace: "false",
+		find: ": side === undefined",
+		replace: ": false",
 		tests: MENTION_PAGE,
 		fails: "the chip opens nothing where there is no side pane",
+	},
+	{
+		rule: "a picture file's sent chip shows the picture full screen",
+		file: `${F}/file-mention-web.tsx`,
+		find: "look: PICTURE_LOOK,",
+		replace: "",
+		tests: MENTION_PAGE,
+		fails: "data-mention-look",
+	},
+	{
+		rule: "a picture file's quick look offers Open in tab where its chip opens",
+		file: `${F}/picture-look.tsx`,
+		find: "openTab={open}",
+		replace: "openTab={undefined}",
+		tests: MENTION_PAGE,
+		fails: "data-files-viewer-open",
 	},
 	{
 		rule: "ERNDL-710: a completion step counts what it reads towards its bound",
@@ -698,8 +714,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the text viewer colors a file in the language its name says",
 		file: "plugins/files/text-viewer.tsx",
-		find: "<NumberedText language={codeLanguage(file.name)} text={text} />",
-		replace: "<NumberedText language={undefined} text={text} />",
+		find: "<NumberedText language={codeLanguage(file.name)} line={line} text={text} />",
+		replace: "<NumberedText language={undefined} line={line} text={text} />",
 		tests: ["plugins/files/test/text-viewer.test.tsx"],
 		// The case's wait on the keywords' color times out: its expression is what the runner prints.
 		fails: "span.style.color.includes(",

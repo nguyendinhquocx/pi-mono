@@ -1,10 +1,11 @@
 // Where a session runs (`session-location.tsx`) on page stand-ins, counting renders: another conversation's activity
-// (a subagent starting, its last activity moving) changes A's `conversations`, which the line reads for its own
-// conversation's running location only; the line keeps its answer, so the picker it draws renders not. It follows a move
+// (a subagent starting, its last activity moving) changes A's `conversations`, which the line doesn't read, so the
+// picker it draws renders not. It follows a move
 // made elsewhere live, and reads a folder outside the home as its full path; on a phone a pick in the picker's sheet
 // moves the session's default and its main conversation, the sheet one entry its pick goes back over; on a desktop a
 // reader without Configure opens it whole in a popover, Escape closing it with no move (the browser's
 // `session-location.test.ts`, ERNDL-1768: it keeps the desktop's pick on the real store and the phone's read-only sheet).
+// As the composer's icon it says where in its tooltip, and its press opens the same picker or read-only popover.
 // Its sheet's Browse… (`location-sheet.tsx`): a folder picked is placed first, and an answer still out after Back or a
 // newer pick picks nothing.
 
@@ -441,19 +442,6 @@ describe("where a session's subagent runs", () => {
 		assert.ok(document.querySelector("[data-error-line]") === null, "no refusal under the sixth");
 		assert.deepEqual(page.errors, []);
 	});
-
-	// P2: a busy run with no folder was read as idle, so the chosen folder showed as where it works now.
-	it("says from the next run while a run under way works nowhere", async () => {
-		conversations.set(
-			ROWS.map((row) =>
-				row.conversation === fifth ? { ...row, run: { kind: "busy" as const }, location: null } : row,
-			),
-		);
-		page.render(<SessionLocationView conversation={fifth} session={sessionOf(session)} />);
-		await page.screen.findByText("/home/a/pi");
-		await waitFor(() => assert.ok(document.querySelector("[data-sessions-where-later]") !== null));
-		assert.deepEqual(page.errors, []);
-	});
 });
 
 /** What the page asked A to move, in order: each call's arguments. */
@@ -533,6 +521,63 @@ describe("where a session runs, in the picker's frame", () => {
 		await page.user.keyboard("{Escape}");
 		await waitFor(() => assert.ok(document.querySelector(whole) === null, "the popover closed"));
 		assert.deepEqual(page.log.moves.slice(before), [], "a popover moves no history");
+		assert.deepEqual(movesAsked(page), [], "nothing moved");
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("as the composer's icon says where in its tooltip and moves at a pick in its popover (desktop)", async () => {
+		page = await opened([componentOf(LocationPicker, LocationPickerView)], { things: true, moves: true });
+		page.render(<SessionLocationView look="icon" session={sessionOf(session)} />);
+		const icon = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>("[data-sessions-location]");
+			assert.equal(found?.getAttribute("aria-label"), "Where it works", "an icon named, no words");
+			assert.equal(found?.textContent, "");
+			return found!;
+		});
+		await page.user.hover(icon);
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector("[data-sessions-location-tip]")?.textContent,
+				"slayer · ~/pi",
+				"the tooltip",
+			),
+		);
+		await page.user.click(icon);
+		const home = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>("[data-sessions-location-home]:not([disabled])");
+			assert.ok(found !== null, "the popover's Home, the home known");
+			return found;
+		});
+		await page.user.click(home);
+		await waitFor(() =>
+			assert.deepEqual(movesAsked(page!), [{ conversation: main, location: { machine, folder: "/home/a" } }]),
+		);
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("as the composer's icon without Configure says where in its tooltip and opens it whole (desktop)", async () => {
+		page = await opened([componentOf(LocationPicker, LocationPickerView)], { things: true, ticks: ["read"] });
+		page.render(<SessionLocationView look="icon" session={sessionOf(session)} />);
+		const icon = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>("[data-sessions-where]");
+			assert.equal(found?.getAttribute("aria-label"), "Where it runs");
+			return found!;
+		});
+		await page.user.hover(icon);
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector("[data-sessions-location-tip]")?.textContent,
+				"slayer · ~/pi",
+				"the tooltip",
+			),
+		);
+		await page.user.click(icon);
+		await waitFor(() =>
+			assert.equal(
+				document.querySelector("[data-sessions-where-popup] [data-sessions-where-folder]")?.textContent,
+				"/home/a/pi",
+			),
+		);
 		assert.deepEqual(movesAsked(page), [], "nothing moved");
 		assert.deepEqual(page.errors, []);
 	});

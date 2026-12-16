@@ -19,8 +19,9 @@ import type {
 	ViewId,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { WorkspaceMention } from "@earendil-works/p4/v1/mentions";
 import { NotesKind } from "@earendil-works/p4/v1/notes";
-import { AgentKind, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { AgentKind, SessionDefaultsKind, SessionMention, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { CodingToolsKind } from "@earendil-works/p4/v1/tools";
 import {
 	type Destination,
@@ -94,7 +95,7 @@ const registeredApp = (app: ViewId): RegisteredApp => ({
 	route: undefined,
 	settingsPiece: undefined,
 	listed: true,
-	frame: undefined,
+	chrome: undefined,
 });
 
 const CODING_APP = registeredApp(APPS.coding);
@@ -107,7 +108,7 @@ const FIXTURE_APPS: RegisteredApps = {
 
 /**
  * A recorded call of the rail's (`RailActs`, and a level's granted calls by the rail's name for them), by name and its
- * first argument.
+ * first argument (`leave`'s both, as `{ session, next }`).
  */
 export type Call = {
 	readonly act: keyof RailActs | "open" | "rename" | "hide" | "archive" | "remove";
@@ -216,6 +217,20 @@ export const railFixtures = {
 			switches: { showThings: true },
 			things: { [RAIL.project]: ready([thing(RAIL.plan, KINDS.notes, "Release plan", null, { letIn: false })]) },
 		}),
+	/** Things on, a thing kept from a config file (Move here: none offered on it). */
+	keptRow: () =>
+		fixture({
+			levels: treeLevels(),
+			expanded: [RAIL.project],
+			switches: { showThings: true },
+			things: {
+				[RAIL.project]: ready([
+					thing(RAIL.plan, KINDS.notes, "Release plan", null, {
+						kept: { keeper: "pi.mcp" as PluginName, layer: "pi", file: "mcp.json" },
+					}),
+				]),
+			},
+		}),
 	/** Things on, the level's listing still loading. */
 	thingsLoading: () =>
 		fixture({
@@ -298,6 +313,11 @@ export const PINNED: CodingRailSection = {
 	order: 20,
 	section: Stub,
 };
+
+/** The mention types on the fixtures' page: workspaces, sessions and notes (no other thing kind is mentionable). */
+const MENTION_TYPES: ReadonlyMap<string, unknown> = new Map(
+	[WorkspaceMention.name, SessionMention.name, NotesKind.name].map((name) => [name, undefined]),
+);
 
 /** The coding plugin's session rows' look (stand-ins). */
 const BUILT_IN_ROWS: readonly CodingRailRow[] = [{ kind: KINDS.session, icon: Stub, line: Stub }];
@@ -432,6 +452,7 @@ function thing(
 		available: true,
 		letIn: true,
 		fixed: false,
+		kept: null,
 		shares: false,
 		ticks: [],
 		...over,
@@ -487,6 +508,9 @@ function fixture(state: State): RailFixture {
 		setSwitches: record("setSwitches"),
 		toggle: record("toggle"),
 		copyLink: record("copyLink"),
+		leave: (session, next) => {
+			calls.push({ act: "leave", arg: { session, next } });
+		},
 	};
 	// The state's levels as the views would hold them: answered at once (one answer per level), nothing held.
 	const answers = new Map<WorkspaceId, LevelAnswer<FixtureLevel>>([
@@ -520,6 +544,7 @@ function fixture(state: State): RailFixture {
 		// As composed: by order.
 		sections: [...(state.sections ?? BUILT_IN_SECTIONS)].sort((a, b) => a.order - b.order),
 		iconOf: () => Stub,
+		mentionTypes: MENTION_TYPES,
 		thingName: (_kind, name) => name,
 		switches: state.switches ?? { showThings: false },
 		// The state as named: nothing selected, the named levels open as the address opened them.

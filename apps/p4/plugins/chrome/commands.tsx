@@ -1,16 +1,17 @@
 // The chrome's commands beside the text size's (target §21, "Commands and keys"): the person's Theme and Language (each
-// a menu page of the choices their editors on `/me` offer, the current one checked, a pick writing the preference), the
-// way to the person's own page (`/me`), Home, Sign out (the account menu's), and Switch app: a menu page of the apps
-// the app switcher offers (every listed app, in plugin order, by its title and icon), a pick moving to the shown page's
-// target in that app, or home in it where the page shows none (where the switcher's entries go). None has default keys:
-// each is a press of the menu's key away. All of them act on the page, not on a view, so they are handled at the page
-// level, where they run from every app that shows the chrome: the first five in the chrome's page hold
-// (`ChromeCommandsHold`), Switch app by the frame (`PageCommands`), which knows the page it shows. Your page and Sign
-// out only for a signed-in person, as the account menu offers them. A menu page draws inside the menu, not where its
-// handler is mounted, so whatever a page needs from its handler's place (the shown page) it gets as props. Sign out
-// and a page's pick answer their call's promise, so a refusal is said in the base's failure notice: the menu that
-// picked it has closed by then. The owner's plugin commands are `plugins-commands.tsx`'s; Copy link and Share… are
-// the things plugin's, handled by each hosted view with its target.
+// a menu page of the choices their rows in the person's settings offer, the current one checked, a pick writing the
+// preference), the way to the person's own settings (`MeModalRoute`, opened over the page shown), Home, Sign out (the
+// one at the foot of the person's settings), and Switch app: a menu page of the apps the page offers (every listed
+// app, in plugin order, by its title and icon), a pick moving to the shown page's target in that app, or home in it
+// where the page shows none (where the corner button's entries go). None has default keys: each is a press of the menu's
+// key away. All of them act on the page, not on a view, so they are handled at the page level, where they run from
+// every app that shows the chrome: the first five in the chrome's page hold (`ChromeCommandsHold`), Switch app by the
+// frame (`PageCommands`), which knows the page it shows. Your settings and Sign out only for a signed-in person, as the
+// account offers them, and Sign out not where the page's host keeps its sign-in (`useSignOutOffered`). A menu page draws inside the menu, not where its handler is mounted, so whatever a page needs
+// from its handler's place (the shown page) it gets as props. Sign out and a page's pick answer their call's promise,
+// so a refusal is said in the base's failure notice: the menu that picked it has closed by then. The owner's plugin
+// commands are `plugins-commands.tsx`'s; Copy link and Share… are the things plugin's, handled by each hosted view with
+// its target.
 
 import { type FacetSelf, Translations, type ViewId } from "@earendil-works/p4/v1";
 import { rankLabel } from "@earendil-works/p4/v1/mentions";
@@ -35,15 +36,16 @@ import {
 	useRegistry,
 } from "@earendil-works/p4/v1/web";
 import { CommandGroup, CommandItem, useCommandMenuQuery } from "@earendil-works/p4/v1/web/commands";
-import type { PageShown } from "@earendil-works/p4/v1/web/kit";
+import { openModalRoute, type PageShown } from "@earendil-works/p4/v1/web/kit";
 import { usePreference } from "@earendil-works/p4/v1/web/preferences";
 import { type ComponentType, useMemo } from "react";
+import { MeModalRoute } from "./contract.web.ts";
 import { offeredLanguages } from "./language.tsx";
 import { Language } from "./language-preference.ts";
 import { messages } from "./messages.ts";
 import { chromePlugin } from "./plugin.ts";
 import { Theme } from "./preferences.ts";
-import { signingOut } from "./sign-out.ts";
+import { signingOut, useSignOutOffered } from "./sign-out.ts";
 import { THEMES } from "./theme.tsx";
 
 /** Theme: a menu page of System, Light and Dark; a pick writes the person's Theme. */
@@ -52,20 +54,20 @@ export const ChangeTheme: Command = { id: chromePlugin.id("theme"), title: messa
 /** Language: a menu page of the browser's language and each offered one; a pick writes the person's Language. */
 export const ChangeLanguage: Command = { id: chromePlugin.id("language"), title: messages.message("language") };
 
-/** Open your page: goes to `/me`. */
+/** Your settings: opens the person's own modal route (`MeModalRoute`) over the page shown. */
 export const OpenMe: Command = { id: chromePlugin.id("me"), title: messages.message("openMe"), icon: PersonIcon };
 
 /** Home: goes to the install's home, no app named. */
 export const GoHome: Command = { id: chromePlugin.id("home"), title: messages.message("home"), icon: HomeIcon };
 
-/** Sign out: the account menu's. */
+/** Sign out: the one at the foot of the person's settings. */
 export const SignOut: Command = {
 	id: chromePlugin.id("sign-out"),
 	title: messages.message("signOut"),
 	icon: LogoutIcon,
 };
 
-/** Switch app…: a menu page of the apps the switcher offers; a pick moves to the shown target in that app. */
+/** Switch app…: a menu page of the listed apps; a pick moves to the shown target in that app. */
 export const SwitchApp: Command = {
 	id: chromePlugin.id("switch-app"),
 	title: messages.message("switchApp"),
@@ -83,11 +85,12 @@ export function ChromeCommandsHold() {
 	// Sign out's call: the page hold's, so it runs on after the menu that picked it closed.
 	const action = useAction();
 	const person = me?.kind === "person";
+	const offered = useSignOutOffered();
 	useCommand(ChangeTheme, () => ({ page: <ThemePage /> }));
 	useCommand(ChangeLanguage, () => ({ page: <LanguagePage /> }));
 	useCommand(GoHome, () => navigate(homePath([])));
-	useCommand(OpenMe, person ? () => navigate("/me") : undefined);
-	useCommand(SignOut, person ? () => action.run(signingOut) : undefined);
+	useCommand(OpenMe, person ? () => openModalRoute(MeModalRoute) : undefined);
+	useCommand(SignOut, person && offered ? () => action.run(signingOut) : undefined);
 	return null;
 }
 
@@ -160,8 +163,8 @@ function LanguagePage() {
 const NO_LOCALES: readonly string[] = [];
 
 /**
- * The apps the switcher offers (every listed one, in plugin order, by its title and icon); a pick moves to `target` in
- * that app, or home in it where the page shows none.
+ * The listed apps (in plugin order, by its title and icon); a pick moves to `target` in that app, or home in it where
+ * the page shows none.
  */
 function AppsPage({ target }: { readonly target: PageTarget }) {
 	const apps = useRegistry(Apps);
@@ -180,5 +183,5 @@ function AppsPage({ target }: { readonly target: PageTarget }) {
 	return <Choices choices={choices} onPick={go} title="apps" />;
 }
 
-/** The target a shown page shows: none at home, at `/me`, loading or nowhere. */
+/** The target a shown page shows: none at home, at an unknown path, loading or nowhere. */
 type PageTarget = Extract<PageShown, { readonly kind: "target" }>["target"] | undefined;

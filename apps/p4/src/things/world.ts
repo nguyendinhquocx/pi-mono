@@ -41,6 +41,7 @@ import {
 	type FollowObserver,
 	type GroupId,
 	type KindName,
+	type ManagedByKey,
 	type OrderedValueObserver,
 	type PartyKey,
 	type PersonId,
@@ -221,7 +222,7 @@ type Pending = {
 	readonly renamed: Set<ThingId>;
 	/** The workspaces whose invite links changed: their links lists are asked again. */
 	readonly invites: Set<WorkspaceId>;
-	/** Things whose fields a list row shows changed (name, view, fixed mark). */
+	/** Things whose fields a list row shows changed (name, view, fixed mark, kept layer). */
 	readonly shown: Set<ThingId>;
 	readonly persons: Set<PersonId>;
 	readonly parties: Set<PartyKey>;
@@ -258,6 +259,8 @@ export type WorldSources = {
 	readonly marks: () => ReadonlyMap<string, TableItem<Mark>>;
 	readonly summaries: SummaryReads;
 	readonly selections: () => ReadonlyMap<string, TableItem<Selection>>;
+	/** Whether a roster group manager's source is verified now. */
+	readonly verifiedGroupSource: (key: ManagedByKey) => boolean;
 	/**
 	 * Reads an archive list in a transaction of the store's, calling `started` as its turn on the line comes and
 	 * `depends` with what the read depended on besides, before the transaction ends (`archived-lists.ts`).
@@ -320,6 +323,7 @@ export class World {
 	readonly #makeCatalog: () => MakeCatalog;
 	#catalog: MakeCatalog | undefined;
 	readonly #selections: () => ReadonlyMap<string, TableItem<Selection>>;
+	readonly #verifiedGroupSource: (key: ManagedByKey) => boolean;
 	/** The store attempt's context: what the World's own work after commits runs under. */
 	readonly #context: Context;
 	readonly #memos = new Map<WorkspaceId, Memo>();
@@ -414,6 +418,8 @@ export class World {
 	 * filed below their ancestors (what a change above them reaches), and where each is filed.
 	 */
 	readonly #rolePlaces = new Set<RolePlacesView>();
+	/** The `RolePlaces` views among them asking for activity: the only ones a line's row facts reach. */
+	readonly #rolePlacesActive = new Set<RolePlacesView>();
 	readonly #rolePlacesOf = new Map<PartyKey, Set<RolePlacesView>>();
 	readonly #rolePlacesAt = new Map<WorkspaceId, Set<RolePlacesView>>();
 	readonly #rolePlacesBelow = new FiledBelow();
@@ -454,7 +460,17 @@ export class World {
 	/** The World over caches `c`, reading what `sources` give, its own work under `context` (the store attempt's). */
 	constructor(
 		c: Caches,
-		{ kinds, catalog, marks, summaries, selections, archived, clock, machineOwner }: WorldSources,
+		{
+			kinds,
+			catalog,
+			marks,
+			summaries,
+			selections,
+			verifiedGroupSource,
+			archived,
+			clock,
+			machineOwner,
+		}: WorldSources,
 		context: Context,
 	) {
 		this.c = c;
@@ -462,6 +478,7 @@ export class World {
 		this.#kinds = kinds;
 		this.#makeCatalog = catalog;
 		this.#selections = selections;
+		this.#verifiedGroupSource = verifiedGroupSource;
 		this.#context = context;
 		this.#pulses = new Pulses((workspace) => this.#pathOf(workspace), context);
 		this.#clock = clock;
@@ -552,6 +569,11 @@ export class World {
 		this.#rolePlacesRecataloged();
 		this.#pulses.kindsChanged();
 		this.views.redeclared();
+	}
+
+	/** A roster source changed: only the people pickers offer synced groups. */
+	groupSourcesChanged(): void {
+		for (const [list, purpose] of this.#pickers) if (purpose === "people") this.#askList(list);
 	}
 
 	/**
@@ -680,9 +702,9 @@ export class World {
 	}
 
 	/**
-	 * Attaches `observer` to archive list `source` (`archived-lists.ts`; `""`: Pi's): read at the store's turn now, and
-	 * again after the batch of every commit that reaches it (a `self.tx` can't run inside a commit's publication, Chord
-	 * §10), told whole; reads queue on the store's line, so they finish in commit order and the last told is the newest.
+	 * Attaches `observer` to archive list `source`, or one archived workspace's place (`archived-lists.ts`; `""`: Pi's):
+	 * read at the store's turn now, and again after the batch of every commit that reaches it (a `self.tx` can't run
+	 * inside a commit's publication, Chord §10), told whole; reads queue on the store's line, so they finish in commit order and the last told is the newest.
 	 * Holds its reader's paths to presence while attached (where they are inert). `undefined` once closed.
 	 */
 	async attachArchived(
@@ -690,18 +712,20 @@ export class World {
 		observer: FollowObserver<unknown>,
 	): Promise<FollowAttachment<readonly ArchivedRow[]> | undefined> {
 		if (!this.open) return undefined;
-		const { caller } = source;
-		const workspace = this.#resolved(source.workspace);
+		const { kind, caller } = source;
+		const workspace = kind === "below" ? this.#resolved(source.workspace) : source.workspace;
 		const paths = this.#paths.hold(caller);
 		const watch: ArchivedWatch = {
-			workspace,
+			// One archived workspace's place is filed at Pi: an archive-family write anywhere may change it (held for a
+			// call, never for long).
+			workspace: kind === "below" ? workspace : this.pi,
 			person: caller.kind === "person" ? caller.person : undefined,
 			parties: partyKeysOf(this.rules.who(caller)),
 			depends: new Set(),
 			ask: () => this.#askArchived(list),
 		};
 		const list: ArchivedList = {
-			source: { workspace, caller, onPath: paths.has },
+			source: { kind, workspace, caller, onPath: paths.has },
 			watch,
 			observer,
 			attached: true,
@@ -783,6 +807,7 @@ export class World {
 			c: this.c,
 			kinds: this.#kinds,
 			pickerRead: this.#pickerRead,
+			verifiedGroupSource: this.#verifiedGroupSource,
 			archivedSeek: this.#archivedSeek,
 			now: () => this.#clock.now(),
 			machineOwner: this.#machineOwner,
@@ -888,6 +913,7 @@ export class World {
 		this.#placed.clear();
 		const rolePlaces = [...this.#rolePlaces];
 		this.#rolePlaces.clear();
+		this.#rolePlacesActive.clear();
 		this.#rolePlacesOf.clear();
 		this.#rolePlacesAt.clear();
 		this.#rolePlacesBelow.clear();
@@ -1321,13 +1347,14 @@ export class World {
 		observer: FollowObserver<unknown>,
 	): Promise<FollowAttachment<readonly unknown[]> | undefined> {
 		if (!this.open) return undefined;
-		// A Pi-wide list names Pi by `PI_WORKSPACE`: filed at Pi's own id.
 		const piWide =
 			source.list === "allLinks" ||
 			source.list === "allGroups" ||
 			source.list === "allPeople" ||
 			source.list === "personRoles";
-		const filed = piWide ? { ...source, workspace: this.pi } : source;
+		// A Pi-wide list, and a things list of `""` (`PI_WORKSPACE`), are filed at Pi's own id.
+		const filed =
+			piWide || source.list === "things" ? { ...source, workspace: this.#resolved(source.workspace) } : source;
 		const list = this.#fileList(new RowsSource(rowsSpecOf(this.listReads(), filed), observer));
 		if (source.list === "picker") this.#pickers.set(list, source.purpose);
 		if (source.list === "agents") this.#pickers.set(list, "agents");
@@ -1475,6 +1502,7 @@ export class World {
 		);
 		this.#hold(callerKeyOf(source.asker));
 		this.#rolePlaces.add(view);
+		if (source.activity) this.#rolePlacesActive.add(view);
 		addTo(this.#rolePlacesOf, partyKey(source.asker), view);
 		const rows = view.start();
 		this.#fileRolePlaces(view);
@@ -1486,6 +1514,7 @@ export class World {
 	#detachRolePlaces(view: RolePlacesView): void {
 		if (!this.#rolePlaces.delete(view)) return;
 		this.#unfileRolePlaces(view);
+		this.#rolePlacesActive.delete(view);
 		removeFrom(this.#rolePlacesOf, partyKey(view.source.asker), view);
 		this.#release(callerKeyOf(view.source.asker));
 	}
@@ -1512,7 +1541,8 @@ export class World {
 	/**
 	 * `apply`'s part for the `RolePlaces` views: each one the commit reaches, by key, takes what changed for it (a role
 	 * row of its caller's parties on a workspace, its caller's groups, a line at, above or below where it is filed
-	 * changed in where it sits, its Private flag or kind, or renamed) and is filed again.
+	 * changed in where it sits, its Private flag or kind, or renamed; a listed line's row facts, for one asking for
+	 * activity) and is filed again.
 	 */
 	#askRolePlaces(lines: readonly CachedChange<WorkspaceLine>[], pending: Pending): void {
 		if (this.#rolePlaces.size === 0) return;
@@ -1520,7 +1550,7 @@ export class World {
 		const change = (view: RolePlacesView) => {
 			let found = changes.get(view);
 			if (found === undefined) {
-				found = { groups: false, at: new Set(), renamed: new Set() };
+				found = { groups: false, at: new Set(), renamed: new Set(), touched: new Set() };
 				changes.set(view, found);
 			}
 			return found;
@@ -1536,7 +1566,13 @@ export class World {
 				change(view).groups = true;
 		for (const { before, after } of lines) {
 			const changed = placesChange(before, after);
-			if (changed === undefined) continue;
+			if (changed === undefined) {
+				// Only its row facts may have changed: the views asking for activity that list it, never a walk of the path.
+				if (this.#rolePlacesActive.size === 0 || !activityChanged(before!, after!)) continue;
+				for (const view of this.#rolePlacesActive)
+					if (view.lists(after!.workspace)) change(view).touched.add(after!.workspace);
+				continue;
+			}
 			for (const line of [before, after]) {
 				if (line === undefined) continue;
 				for (const view of this.#rolePlacesNear(line)) {
@@ -1547,6 +1583,8 @@ export class World {
 		}
 		for (const [view, changed] of changes) {
 			view.apply(changed, this.#context);
+			// Its roots move only with where places sit or whom its caller counts as: a rename or a turn's facts keep them.
+			if (!changed.groups && changed.at.size === 0) continue;
 			this.#unfileRolePlaces(view);
 			this.#fileRolePlaces(view);
 		}
@@ -2258,7 +2296,10 @@ export class World {
 		return this.#pi;
 	}
 
-	/** The workspace `workspace` names for `Workspace`'s sources: itself, or Pi for `""` (`PI_WORKSPACE`). */
+	/**
+	 * The workspace `workspace` names for `Workspace`'s, `ThingsList`'s and the Pi-wide lists' sources: itself, or Pi for
+	 * `""` (`PI_WORKSPACE`).
+	 */
 	#resolved(workspace: WorkspaceId): WorkspaceId {
 		return workspace === "" ? this.pi : workspace;
 	}
@@ -2368,6 +2409,11 @@ function placesChange(
 	return before.name === after.name ? undefined : "name";
 }
 
+/** Whether a line's change, in place, changed what a `RolePlaces` row's activity shows (its touch or attention). */
+function activityChanged(before: WorkspaceLine, after: WorkspaceLine): boolean {
+	return before.touchedAt !== after.touchedAt || before.attention !== after.attention;
+}
+
 /** A computed value never patched by key, only asked (`ThingPlace`'s: what a row shows changes nothing of it). */
 const UNKEYED = { shows: undefined, keys: [] } as const;
 
@@ -2382,9 +2428,17 @@ function targetOf(source: KeyedSource & { readonly kind: "locate" }): {
 	return { shows: undefined, keys: [] };
 }
 
-/** Whether a thing's change changes what a list row shows: its name, view or fixed mark. */
+/**
+ * Whether a thing's change changes what a list row shows: its name, view, fixed mark or who keeps it from where (only
+ * a kept thing's layer changes once it is made).
+ */
 function showsOtherwise(before: ThingLine, after: ThingLine): boolean {
-	return before.name !== after.name || before.view !== after.view || before.fixed !== after.fixed;
+	return (
+		before.name !== after.name ||
+		before.view !== after.view ||
+		before.fixed !== after.fixed ||
+		before.keptLayer !== after.keptLayer
+	);
 }
 
 /**

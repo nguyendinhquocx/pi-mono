@@ -7,7 +7,8 @@
 // to" below them (`go-to.tsx`). A command whose keys hand it args is left out unless it takes none (its schema takes `undefined`):
 // the menu has no args to give. A page a handler answered draws its choices with `CommandGroup` and `CommandItem` and
 // reads the query with `useCommandMenuQuery`. Escape goes up one page, and from the bottom one closes the menu; Back
-// closes it whole (one sheet). Each command's ⋯ has "Change keys…", the keys editor shown for that command.
+// closes it whole (one sheet). Each command's ⋯ has "Change keys…": the person's settings at Keyboard shortcuts, showing
+// that command (`openKeysFor`).
 
 import { IconButton, SearchDialog } from "@earendil-works/elanor-react";
 import { checkValue, PI_WORKSPACE, type WorkspaceId } from "@earendil-works/p4/v1";
@@ -17,7 +18,6 @@ import {
 	ErrorLine,
 	Menu,
 	MoreHorizIcon,
-	useHost,
 	useLinks,
 	useMessages,
 	useMessageText,
@@ -25,13 +25,10 @@ import {
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
 import {
-	appleDevice,
-	bindingsOf,
 	CommandScopeProvider,
 	Commands,
 	commandsAt,
 	type HandledCommand,
-	KeyRules,
 	type Scope,
 	useCommandsVersion,
 	useOverlayCommandScope,
@@ -40,8 +37,8 @@ import {
 import { createContext, type ReactNode, use, useCallback, useMemo, useState } from "react";
 import { OpenMenu } from "./contract.web.ts";
 import { type GoTo, type GoToItem, useGoTo } from "./go-to.tsx";
-import { KeyCaps } from "./key-caps.tsx";
-import { openKeysEditor } from "./keys-editor-hold.tsx";
+import { FirstKeyCaps } from "./key-caps.tsx";
+import { openKeysFor } from "./keys-section.tsx";
 import styles from "./menu.module.css";
 import { CommandGroupPart, MenuContext, type Menu as MenuPick, MenuRow, useMenu } from "./menu-parts.tsx";
 import { messages } from "./messages.ts";
@@ -200,10 +197,6 @@ function takesNoArgs(declaration: Command<unknown>): boolean {
 /** A command on the root page: its title, icon and keys, and its ⋯; a pick runs its handler where the menu opened. */
 function CommandRow({ offered }: { readonly offered: Offered }) {
 	const { handled, declaration, title } = offered;
-	const apple = appleDevice();
-	const declared = useRegistry(Commands);
-	const rules = useRegistry(KeyRules);
-	const first = bindingsOf(declared, rules, apple).byCommand.get(declaration.id)?.[0];
 	return (
 		<div className={styles.line}>
 			<MenuRow
@@ -212,17 +205,18 @@ function CommandRow({ offered }: { readonly offered: Offered }) {
 				onPick={() => handled.handler.run(undefined)}
 				title={title}
 			>
-				{first === undefined ? null : <KeyCaps apple={apple} steps={first.steps} />}
+				<FirstKeyCaps command={declaration.id} />
 			</MenuRow>
 			<RowMore command={declaration.id} title={title} />
 		</div>
 	);
 }
 
-/** A command's ⋯: "Change keys…", the keys editor for that command once the menu closed. */
+/**
+ * A command's ⋯: "Change keys…", the person's settings at Keyboard shortcuts showing that command, once the menu closed.
+ */
 function RowMore({ command, title }: { readonly command: string; readonly title: string }) {
 	const { t } = useMessages(messages);
-	const host = useHost();
 	const menu = useMenu();
 	const container = use(PopupElement);
 	return (
@@ -242,10 +236,7 @@ function RowMore({ command, title }: { readonly command: string; readonly title:
 			<Menu.Portal container={container}>
 				<Menu.Positioner align="end">
 					<Menu.Popup data-command-more-popup="">
-						<Menu.Item
-							data-command-change-keys=""
-							onClick={() => menu.pick(command, () => openKeysEditor(host, command))}
-						>
+						<Menu.Item data-command-change-keys="" onClick={() => menu.pick(command, () => openKeysFor(command))}>
 							{t("changeKeys")}
 						</Menu.Item>
 					</Menu.Popup>
@@ -268,12 +259,18 @@ function usePlace(): WorkspaceId | undefined {
 
 const INFO = ["info"] as const;
 
-/** The commands found, then Go to's groups; "Searching…" or "Nothing found" while neither has a row or a failure. */
+/**
+ * The commands found, then Go to's groups; "Searching…" or "Nothing found" while neither has a row or a failure. A row
+ * of Go to opens what it names only once the list answers the query typed and its source found it for that query:
+ * until then (a stale one) it is shown disabled, so Enter on it opens nothing found for an earlier query.
+ */
 function GoToPart(props: { readonly query: string; readonly commands: ReactNode; readonly found: boolean }) {
 	const text = useMessageText();
 	const goTo = useGoTo(props.query, usePlace());
-	const groups = goTo.shown?.groups ?? NO_GROUPS;
-	const failed = goTo.shown?.errors ?? NO_ERRORS;
+	const { shown } = goTo;
+	const groups = shown?.groups ?? NO_GROUPS;
+	const failed = shown?.errors ?? NO_ERRORS;
+	const answers = shown?.asked.query === props.query;
 	const empty = !props.found && groups.length === 0 && failed.length === 0;
 	return (
 		<>
@@ -281,8 +278,8 @@ function GoToPart(props: { readonly query: string; readonly commands: ReactNode;
 			{props.commands}
 			{groups.map((group) => (
 				<CommandGroupPart key={group.key} title={group.title}>
-					{group.items.map((item) => (
-						<GoToRow item={item} key={item.key} />
+					{group.items.map((item, at) => (
+						<GoToRow item={item} key={item.key} stale={!answers || at >= group.found} />
 					))}
 				</CommandGroupPart>
 			))}
@@ -304,11 +301,12 @@ function GoToPart(props: { readonly query: string; readonly commands: ReactNode;
 const NO_GROUPS: NonNullable<GoTo["shown"]>["groups"] = [];
 const NO_ERRORS: NonNullable<GoTo["shown"]>["errors"] = [];
 
-/** A row of Go to: a pick opens what it names. */
-function GoToRow({ item }: { readonly item: GoToItem }) {
+/** A row of Go to: a pick opens what it names, unless it is `stale`. */
+function GoToRow({ item, stale }: { readonly item: GoToItem; readonly stale: boolean }) {
 	const links = useLinks();
 	return (
 		<MenuRow
+			disabled={stale}
 			hint={item.hint}
 			icon={item.icon}
 			name={item.key}

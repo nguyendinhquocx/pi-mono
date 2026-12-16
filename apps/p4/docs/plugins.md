@@ -6,7 +6,8 @@ Copy notes (`plugins/notes/`).
 
 ```text
 plugins/<plugin>/     a folder of a repository (the built-ins: apps/p4/plugins/, one repository)
-  plugin.ts           export const <plugin>Plugin = plugin("<name>"): the maker of every name it declares
+  plugin.json         the manifest: its name (the plugin's identity), title, description, icon, version, requires
+  plugin.ts           export const <plugin>Plugin = plugin("<name>"): the maker of every name it declares, the same name
   contract.ts         the plugin's API for every host: kinds, interfaces, tokens, shared schemas; data only
                       (a built-in's is `@earendil-works/p4/v1/<plugin>`)
   contract.server.ts  its API for other plugins' server code only: registries, local contracts, server helpers
@@ -18,7 +19,9 @@ plugins/<plugin>/     a folder of a repository (the built-ins: apps/p4/plugins/,
   worker.ts           worker facet: thingTools (an acting kind's tools) or thingHarness (a shaping part) (harness.md)
   web.tsx             page facet: thingPage, views (page.md)
   test/               one test file per source file
-  README.md           what it does, for people choosing plugins; CHANGELOG.md for its releases (optional)
+  README.md           what it does, for people choosing plugins: a `# Title` line and a paragraph (required)
+  CHANGELOG.md        its releases, `## [1.3.0]` headings (optional)
+  docs/<topic>.md     more pages, shown on its page and to the agents (optional; ERNDL-1838 and ERNDL-1835, planned)
 ```
 
 `server.ts` runs once per Pi as trusted code, `web.tsx` per tab as the person, `worker.ts` per session as its agent.
@@ -36,6 +39,46 @@ plugins/<plugin>/     a folder of a repository (the built-ins: apps/p4/plugins/,
   `pi.<folder>`. A short name is kebab case too (no `_`, no `--`: names.md "Kebab case" says why). `/v1` exports no raw
   definer, and no registration checks whose name you declare: a clash shows as Chord's "served twice" or a registry's
   duplicate report. Ticks, members, columns, message keys, tool names and command names stay short.
+
+**The manifest, `plugin.json`.** Plain JSON (no comments), read by p4 without running the plugin's code:
+
+```json
+{
+	"$schema": "https://pi.dev/schemas/p4-plugin.schema.json",
+	"name": "acme.polls",
+	"version": "1.2.0",
+	"title": "Polls",
+	"description": "Polls and votes in a workspace.",
+	"icon": "how_to_vote",
+	"requires": ["pi.notes"],
+	"default": "on"
+}
+```
+
+| Field | Rule |
+| --- | --- |
+| `name` | required; a plugin name (above), at most 128 characters: every name the plugin makes is `<name>.<short>`, and a view id is at most 256 |
+| `version` | required outside Pi's own plugins (at most 256 characters, npm's bound), absent in them: p4's version is theirs |
+| `title` | required, at most 200 characters (a thing's name bound: titles sit in the same rows and headings) |
+| `description` | required, one or two sentences, at most 600 characters (the agents' docs list shows it as the plugin's summary) |
+| `icon` | optional, a Material name of p4's icon set (the icons `/v1/web` exports: `how_to_vote` is `HowToVoteIcon`); another name warns and shows the default icon |
+| `requires` | optional, the plugin names it can't work without (the prompts when one is turned off); none twice. A plugin it can't work without is one whose running code it uses: a component it draws its own parts inside, a registry it waits on. A type import, a schema from a contract or a contribution to another plugin's registry is no requirement |
+| `default` | optional, `"on"` (the default) or `"off"` |
+
+The file is at most 16 KiB (read for every folder of every root before anything about it is trusted); a field past its
+bound is refused, never cut; an unknown field warns. `MANIFEST_BOUNDS` (`/v1`) holds the bounds, one definition for
+p4's reader and the scaffold's check. The manifest sits at the plugin's folder (beside `package.json` in layouts A
+and B below, in each plugin's folder in C to E), with `README.md`, `CHANGELOG.md` and `docs/`; the maker `plugin.ts`
+sits beside the facet files (`src/` in layout B). A built-in's is `pi.<folder>`, with no version. Pi's shipped plugins
+are the only ones that may take a name under `pi` or `earendil`. p4 judges every folder at each discovery, before
+anything reads its rows, by the first rule that applies: a single file, no `plugin.json`, a manifest it can't read or
+whose name is bad, a name under `pi` or `earendil` outside the shipped plugins, a copy in the shared folder
+(`~/.config/pi/plugins`) of a name the Pi's own plugin folder also has (shadowed: listed, no problem), a name another
+folder also claims (all of them refused: nobody takes a name silently, and a folder whose manifest is half saved keeps
+its last name while the Pi runs), a maker naming another plugin, any other field breaking its rule. Each folder is a row
+with its manifest, warnings and verdict (`ServerRuntime.plugins.rows()`); every signed-in person reads a chosen plugin's
+title and description by name (`PluginInfo`). Until Chord's selection hook excludes them ([ERNDL-1839 Chord: load a
+selection](https://linear.app/earendil/issue/ERNDL-1839), planned), refused and shadowed folders still load.
 
 **Layouts.** A plugin root holds repositories (Chord's `plugin-authoring.md`, "Layout"); Chord names each plugin by
 its folder's path in the root (the Plugins tab shows it) and reads a repository's plugins from its `package.json`:
@@ -70,13 +113,25 @@ acme-tools/                          apps/p4/plugins/      (the root is one repo
   Chord's names: acme-tools/packages/lint, acme-tools/packages/format
 ```
 
+- **Docs** are the plugin's `README.md` and its `docs/<topic>.md`: what its page shows people and what the agents' docs
+  tools read (`docs__list`, `docs__read`, the docs plugin's; [harness.md](harness.md) "Reading docs in Code Mode").
+  Their ids are names: the README is the plugin's name (`pi.notes`), a topic `<name>:<topic>` (`pi.notes:sharing`);
+  the plugin's summary in the agents' listing is its manifest's `description`, read fresh at each call (no apply
+  needed for a docs edit). Each doc starts with a `# Title` line and
+  one short paragraph, which the listing shows as its summary; a section is read by its heading, so headings that
+  say what follows help agents read only what they need.
 - **Dependencies** are those of the nearest `package.json` at or above the plugin's facet files inside its repository:
   the repository's in A to D (one install for all its plugins), a workspace's own in E (`lint` its own, `format` the
   top's; installed once at the workspace top). A plugin with no `package.json` above it has none. The Plugins tab says
   "needs install" for every plugin using a `package.json` that changed; one install of it serves them all.
 - **A plugin repository's `package.json`** lists `@earendil-works/p4` as a peer and a dev dependency (types and tests;
   the running p4's instance is the one the plugin gets), never in `dependencies`; nor React, React DOM, Elanor or the
-  other host packages (target §2, "Host packages"). Its `name` plays no role in p4.
+  other host packages (target §2, "Host packages"). Its `name` plays no role in p4. Its `tsconfig.json` extends
+  `@earendil-works/p4/tsconfig.plugin.json` and its `biome.json` (`"root": true`) `@earendil-works/p4/biome.plugin.json`:
+  p4's own compiler options and Biome rules, shipped with p4 (`config/`; `test/plugin-kit.test.ts` keeps them p4's).
+  TypeScript checks another plugin's contract (a `.ts` under `node_modules`) with the importer's options, so every
+  plugin shares these. Its tests run with `--import @earendil-works/p4/v1/testing/register` ([testing.md](testing.md)
+  "Commands"), which strips the types of another plugin's contract installed from npm.
 - **Everything a plugin imports is its own copy, but the host packages.** A built-in plugin's contract, a file
   imported by relative path (a repository's `shared/`) or a package bundled from the dependencies is a second module
   instance in each importer, frozen at its build; an edit rebuilds every importer. So plugins share identity only
@@ -188,7 +243,8 @@ export const NotesKind = notesPlugin.thing("notes", {
 - **A name is one member or one tick over the kind's whole history.** A colliding method takes another name
   (`castVote`, `moveThing`).
 - **Decide in version 1 what each tick gives:** making a plain member given starts a new history.
-- **No settings:** a setting is state plus a method behind a tick (`setOrder`).
+- **No settings:** a setting is state plus a method behind a tick (`setOrder`). When it belongs in a file or under
+  an admin's policy instead: [writing-plugins.md](writing-plugins.md) "Configuration and policy in your plugin".
 - **A method changes what it names, nothing else.** A method that replaces a whole value (a `set({ defaults })`, a
   `setDisabled([...])`) invites races: two callers each read the value, change their part and write the whole back,
   and the last one wins, undoing the other's change. It happens two ways:
@@ -221,11 +277,14 @@ export const NotesKind = notesPlugin.thing("notes", {
   ```
 
   The built-in kinds offer only such partial methods (Session defaults' `setFields`, coding tools' `switchTool`),
-  but for two: instructions' `set({ text })` replaces their one text on purpose (a text has no parts to merge; the last
-  save wins), and the agent thing's `setModel({ conversation, model })` takes a whole `ModelChoice` (provider, model and
+  but for three: instructions' `set({ text })` replaces their one text on purpose (a text has no parts to merge; the last
+  save wins); the agent thing's `setModel({ conversation, model })` takes a whole `ModelChoice` (provider, model and
   thinking level are one value): the composer's picker and the session's `edit` tool write it whole, the part not
-  changed as they last saw it, so of two changes at once the last commit wins. A whole-value method fits only where one
-  editor owns the whole value, or the value is one piece, so nobody else can change part of it meanwhile.
+  changed as they last saw it, so of two changes at once the last commit wins; and a Markdown document's
+  `writeVersion({ markdown, base })` writes a version whole from `base`, the version the writer started from, refused in
+  the store's commit when another came since, so of two writes from one version the second is refused, never lost. A
+  whole-value method fits only where one editor owns the whole value, or the value is one piece, so nobody else can
+  change part of it meanwhile, or where it names what it started from and is refused when that moved.
 - `granted` holds the ticks, the ticks they give and their members; an answer read as data (`things.answerOf`,
   `givesTo`) holds the ticks with every tick they give, no members. Never expand either by hand.
 
@@ -618,14 +677,46 @@ Under `apps/p4/plugins/`.
 - **backup**: `store.ts` (`sameState`, field-by-field comparison), `targets.ts` (`BackupTargets`, `serveTargets`: an
   extension registry with a schema per type).
 
-## 11. Don't copy
+## 11. A config file of your own
+
+A plugin whose settings belong in a file (declared things, a team's shared defaults) declares it; the base finds,
+watches, checks and parses it (target §28). Name it `<plugin name>.json` (or `<plugin name>.<short>.json`).
+
+```ts
+// server.ts (the facet): one declaration holds a name; another plugin's declaration of it is refused at its attach
+const AcmeFile = defineConfigFile({
+  name: "acme.tools.json", format: "jsonc",
+  schema: obj({ servers: opt(map(unknown())) }),       // raw entries arrive whole: you check each one and report it
+  display: { "/servers/*": "present" },                // what `p4 config` may show; "value" only over typed parts
+  reporters: [acmePlugin.id("keeper")],
+});
+self.contribute(ConfigFiles, [AcmeFile]);
+contribute(host, acmePlugin.id("keeper"), (own) => {
+  const file = configFile(own, AcmeFile);              // in the factory
+  own.on(own.follow(file.attach), ({ value: state }) => {
+    // state.layers.admin / .pi: read (value, sources), absent, or unreadable (held: the last value read)
+    file.report({ generation: state.generation, reporter: acmePlugin.id("keeper"), entries: problemsOf(state) });
+  });
+});
+```
+
+- **Report every generation**, an empty `entries` included: `p4 config check` waits for it. Texts are value-free
+  (never a URL, a header, an argument): config files hold credentials. Show a value you validated only through
+  `effective: shownValue(value, schema)` with a schema typed throughout.
+- **Never remove on `unreadable`:** an entry goes only when a `read` layer lacks it or its layer is `absent`.
+- **The fence is in the commit:** a write decided from a state checks `file.current(state.generation)` in that
+  write's `tx.check`, never before an `await`.
+- Keys apply per layer where that is the format's meaning (the commands plugin's keys); merge the layers yourself:
+  only the owner knows how.
+
+## 12. Don't copy
 
 - `environments/worker.ts` (`envsByKind`), `environments/hosts.ts` (`byKind`), `providers/registries.ts` (`firstByKey`),
   `backup/targets.ts` (`BackupTargets`' compose): hand-made keyed compose (footgun above).
 - History in comments, also in the model files: the head of `notes/messages.ts` ("decision 65"), the backup plugin's
   file heads (issue keys).
 
-## 12. Read next
+## 13. Read next
 
 - Design: [target-api.md](target-api.md) §2-4, §7, §8, §11, §23.
 - Chord's `docs/plugin-authoring.md`: "Values you hand to Chord", "Tables shown live", "Queries other objects read",

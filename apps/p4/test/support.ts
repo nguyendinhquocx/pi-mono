@@ -1,7 +1,7 @@
 // What the tests of the whole share besides `/v1/testing`'s `testServer`: the probe's directory (a plugin under test
 // that drives a session's worker), the agents probe's (the route's `SessionAccess` as a test sets it, in the sessions
-// plugin's place), the built-ins a page with no built-in app leaves out (`WITHOUT_APPS`), a test person and letting a
-// principal in on a session (`letIn`), a single-file worker plugin serving one value (`constantPlugin`), a single-file
+// plugin's place), which built-ins to leave out (`onlyBuiltIns`, `signInBuiltIns`, `harnessBuiltIns`, `WITHOUT_APPS`),
+// a test person, letting a principal in on a session (`letIn`), a worker plugin serving one value (`constantPlugin`), a single-file
 // server plugin contributing a script of a page with no sign-in (`scriptPlugin`) and the page's HTML (`pageHtml`), a
 // server starting in the test's process with the server's own facets (`starting`) and a facet holding its start
 // (`held`), and for launched processes (the command's and the release's tests, the bench) a foreground `p4 server`
@@ -12,6 +12,7 @@
 
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
+import { globSync } from "node:fs";
 import { mkdir, mkdtemp, readdir, readFile, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
@@ -30,7 +31,11 @@ import {
 	str,
 } from "@earendil-works/p4/v1";
 import { callerKey } from "@earendil-works/p4/v1/server";
-import { ids, type ServerError } from "@earendil-works/p4/v1/testing";
+import { ids, type ServerError, type TestServerOptions } from "@earendil-works/p4/v1/testing";
+import { FACET_CACHE } from "../src/api/v1/testing/facet-cache.ts";
+import { builtInRoot, MEMO } from "../src/api/v1/testing/test-server.ts";
+import { openConfig } from "../src/config/config-reader.ts";
+import { configPlaces, NO_ADMIN } from "../src/config/places.ts";
 import {
 	DEFAULT_PI,
 	type FileKind,
@@ -142,6 +147,53 @@ export const WITHOUT_APPS = [
 	"terminals",
 	"mcp",
 ] as const;
+
+/**
+ * The built-in folders the base can't run without (ERNDL-1842's derivation): sign-in authenticates every link, the
+ * chrome fills the page's root, things draws the base's page components, the host bridge uncovers the page in an app's
+ * window, control serves the owner's plugin state and apply, runner starts every session's worker.
+ */
+export const REQUIRED_BUILT_INS = ["sign-in", "chrome", "things", "host-bridge", "control", "runner"] as const;
+
+/** `testServer`'s `leaveOut` to keep only the built-in folders named, none for `onlyBuiltIns()`. */
+export function onlyBuiltIns(...keep: string[]): string[] {
+	// Each built-in has a manifest at its folder's top. Don't count unrelated directories in a checkout.
+	const names = globSync("*/plugin.json", { cwd: PLUGINS }).map(dirname);
+	for (const name of keep) assert.ok(names.includes(name), `onlyBuiltIns: no built-in plugin ${name}`);
+	return names.filter((name) => !keep.includes(name));
+}
+
+/**
+ * `testServer`'s `leaveOut` for a real sign-in and the built-ins under test.
+ * - sign-in contributes to backup (`RestoreCarryOvers`), whose targets read environments (`MachineConnections`)
+ *   and radius (`RadiusAccess`).
+ * - radius contributes to ports (`ForwardCarriers`), mcp (`McpSignInSources`), sign-in (`SignInProviders`),
+ *   auth (`CredentialFlows`) and providers (`ModelDefinitions`).
+ * - providers needs auth, backup, secrets (`Secrets`) and shell-env (`ShellVariableFollowers`).
+ */
+export function signInBuiltIns(...tested: string[]): string[] {
+	return onlyBuiltIns(
+		"providers",
+		"auth",
+		"backup",
+		"secrets",
+		"shell-env",
+		"environments",
+		"radius",
+		"ports",
+		"mcp",
+		"sign-in",
+		...tested,
+	);
+}
+
+/**
+ * `testServer`'s `leaveOut` for `testHarness` with `TEST_MODEL_PROVIDER` and the built-ins under test.
+ * Providers serves the faux provider's interface; sessions makes the harness's workspace.
+ */
+export function harnessBuiltIns(...tested: string[]): string[] {
+	return signInBuiltIns("sessions", ...tested);
+}
 
 /** A person the tests sign in as. */
 export const ANN: P4Principal = { kind: "person", person: ids.person("ann"), name: "Ann" };
@@ -366,7 +418,8 @@ export type Facets = readonly { name: string; facet: ReturnType<typeof defineFac
 /**
  * A server starting on a new data directory with the built-in plugins (`builtIn`: p4's own, or a copy a case edits),
  * `facets`, and the data directory's user root (`plugins`, not required) holding `plugins`' files, listening on `port`
- * (0: a free one), This device's home a folder of the case's own; what its `onStop` and `onError` heard.
+ * (0: a free one), This device's home a folder of the case's own; what its `onStop` and `onError` heard. Shares
+ * `testServer`'s page memo and facet cache, with the same `leaveOut` and `bases` choices.
  */
 export async function starting(
 	t: TestContext,
@@ -374,6 +427,7 @@ export async function starting(
 	plugins: Readonly<Record<string, string>> = {},
 	builtIn = PLUGINS,
 	port = 0,
+	options: Pick<TestServerOptions, "leaveOut" | "bases"> = {},
 ) {
 	const dataDir = await mkdtemp(join(tmpdir(), "p4-server-"));
 	// This device's home, a folder of the case's own: nothing the server does reaches the real home.
@@ -383,21 +437,26 @@ export async function starting(
 	for (const [file, source] of Object.entries(plugins)) await writeFile(join(root, file), source);
 	const ends: ServerEnd[] = [];
 	const errors: ServerError[] = [];
+	const config = await openConfig(await configPlaces(dataDir, NO_ADMIN), context);
 	const started = startServer(
 		{
 			dirs: inOneDirectory(dataDir),
+			config,
 			home,
 			roots: [
-				{ path: builtIn, required: true },
-				{ path: root, required: false },
+				{ ...(await builtInRoot(builtIn, options.leaveOut, context)), origin: "earendil" },
+				{ path: root, required: false, origin: "yours" },
 			],
-			bases: { kind: "recorded", bootstrap: SERVER_MODULE },
+			bases: options.bases === "installed" ? { kind: "installed" } : { kind: "recorded", bootstrap: SERVER_MODULE },
+			memo: MEMO,
+			...(FACET_CACHE === undefined ? {} : { facetCache: FACET_CACHE }),
 			port,
 			version: "test",
 			worker: WORKER,
 			facets,
 			onStop: (end) => void ends.push(end),
 			supervised: false,
+			failedStarts: [],
 			// No case reaches pi.dev.
 			modelCatalogOrigin: null,
 			onError: (error) => void errors.push(error),

@@ -1,15 +1,14 @@
-// The command menu's button (target §21, "Commands and keys"): `CommandMenuButton`'s implementation, a search icon the
-// chrome places as its own items. On a desktop it is among the title bar's end items, which never fold into ⋯ (the
-// menu is how everything else is reached), its tooltip naming the menu and its key. On a phone, a touch target of
-// 48 px, it is the chrome's frame's first item in the bar (the end items leave the title only its least room), or
-// where an app placing the chrome's items itself puts its navigation (the coding app's drawer head). Either opens the
-// menu with the focus as it was before the press (a press moves the focus to the button: the element focused at the
-// pointer's down is where the menu's commands are found), after its placer's `onPress` (a drawer closing first).
+// The command menu's button (target §21, "Commands and keys"): `CommandMenuButton`'s implementation, a search icon an
+// app places where its navigation is (the coding app's phone drawer head). On a desktop its tooltip names the menu and
+// its key; on a phone it is a touch target of 48 px. Either opens the menu with the focus as it was before the press
+// (a press moves the focus to the button: the element focused at the pointer's down is where the menu's commands are
+// found), after its placer's `onPress` (a drawer closing first).
 
-import { IconButton, KeyboardKey, KeyboardShortcut, Tooltip } from "@earendil-works/elanor-react";
-import { SearchIcon, useCommandKeys, useMessageText, useNarrowViewport } from "@earendil-works/p4/v1/web";
+import { IconButton, Tooltip } from "@earendil-works/elanor-react";
+import { SearchIcon, useMessageText, useNarrowViewport } from "@earendil-works/p4/v1/web";
 import { useRef } from "react";
 import { OpenMenu } from "./contract.web.ts";
+import { FirstKeyCaps } from "./key-caps.tsx";
 import styles from "./menu-button.module.css";
 import type { MenuChannel } from "./menu-channel.ts";
 import { messages } from "./messages.ts";
@@ -47,7 +46,6 @@ export function MenuButton({
 
 /** The desktop's button, its tooltip the menu's name and its key. */
 function DesktopButton({ label, press }: { readonly label: string; readonly press: Press }) {
-	const keys = useCommandKeys(OpenMenu);
 	return (
 		<Tooltip.Root>
 			<Tooltip.Trigger
@@ -68,11 +66,7 @@ function DesktopButton({ label, press }: { readonly label: string; readonly pres
 					<Tooltip.Popup>
 						<span className={styles.tip}>
 							{label}
-							{keys === null ? null : (
-								<KeyboardShortcut>
-									<KeyboardKey>{keys}</KeyboardKey>
-								</KeyboardShortcut>
-							)}
+							<FirstKeyCaps command={OpenMenu.id} />
 						</span>
 					</Tooltip.Popup>
 				</Tooltip.Positioner>

@@ -12,13 +12,19 @@ import type { ComponentType } from "react";
 
 export {
 	type Added,
+	type ConfirmPopoverProps,
 	type ConfirmSheetProps,
 	FromLabel,
 	type HostedViewProps,
 	type ListKind,
 	type MakeElsewhereEntry,
+	type ModalRouteProps,
+	type ModalRouteShown,
+	ModalRoutes,
+	type ModalRouteView,
 	type MoveDialogProps,
 	type MoveOffer,
+	modalRouteView,
 	type PageContent,
 	PageCurrent,
 	PageHolds,
@@ -26,6 +32,8 @@ export {
 	PersonName,
 	type PickerShellProps,
 	PluginTitles,
+	type RegisteredModalRoute,
+	type RegisteredModalRouteProps,
 	type RowSheetProps,
 	type SheetFrameProps,
 	type Shown,
@@ -33,6 +41,7 @@ export {
 	targetKey,
 	useDrawnPage,
 	useHostedView,
+	useModalRouteView,
 	usePageStep,
 	useViewChoices,
 	useViewOrder,
@@ -139,10 +148,13 @@ export {
 	type Pressed,
 	pressedOf,
 	pressedStep,
+	type StepParts,
 	stepIndexKey,
+	stepParts,
 } from "./web/key-events.ts";
+export { useModalRouteHref } from "./web/links.ts";
 export type { Pending } from "./web/pending-key.ts";
-export { type AppChoice, type Route, useRoute } from "./web/route.ts";
+export { type AppChoice, closeModalRoute, openModalRoute, pageOf, type Route, useRoute } from "./web/route.ts";
 export {
 	commandsAt,
 	type HandledCommand,

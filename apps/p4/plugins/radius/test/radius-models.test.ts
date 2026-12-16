@@ -25,19 +25,22 @@ import { thingIdFor } from "@earendil-works/p4/v1/server";
 import { ModelDefinitions } from "@earendil-works/p4/v1/server/providers";
 import { ids, type TestServer, within } from "@earendil-works/p4/v1/testing";
 import { signInRadius } from "../../../test/radius-stand-in.ts";
+import { onlyBuiltIns } from "../../../test/support.ts";
 import { deadlines, eventually } from "../../../test/until.ts";
 import { RadiusAccountSignIn } from "../account-sign-in.ts";
 import { RadiusModels } from "../contract.ts";
 import { GATEWAY_MS } from "../gateway-models.ts";
 import { MODELS_KEY } from "../provider-sync.ts";
 import { type GatewayModel, gatewayModel } from "./radius.ts";
-import { type RadiusWorld, radiusWorld } from "./radius-world.ts";
+import { RADIUS_BUILT_INS, type RadiusWorld, radiusWorld } from "./radius-world.ts";
 
+// Each case gets its own Pi: the sign-in and the models it keeps are shared by the whole server.
+const leaveOut = onlyBuiltIns(...RADIUS_BUILT_INS);
 let w: RadiusWorld;
 let next: TestServer | undefined;
 
 beforeEach(async () => {
-	w = await radiusWorld();
+	w = await radiusWorld({ leaveOut });
 });
 
 afterEach(async () => {
@@ -282,11 +285,11 @@ function errorsOf(server: TestServer): string[] {
 	return server.errors.map((error) => (error.kind === "host" ? error.error.kind : error.kind));
 }
 
-/** Passes the newest deadline the gateway's check armed (its 30 s): its request aborts as a timeout's. */
+/** Lets 30 s elapse for the gateway check, even if a concurrent roster request armed a later deadline. */
 function passGatewayDeadline(armed: readonly { readonly ms: number; pass(): void }[]): void {
-	const deadline = armed.findLast(({ ms }) => ms === GATEWAY_MS);
-	assert.ok(deadline !== undefined, "the check armed its deadline");
-	deadline.pass();
+	const elapsed = armed.filter(({ ms }) => ms === GATEWAY_MS);
+	assert.ok(elapsed.length > 0, "the check armed its deadline");
+	for (const deadline of elapsed) deadline.pass();
 }
 
 describe("without a usable sign-in", () => {

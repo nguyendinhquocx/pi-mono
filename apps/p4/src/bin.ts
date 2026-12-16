@@ -5,33 +5,37 @@
 // First: a Node too old for p4 ends here, before any other module runs.
 import "./minimum-node.ts";
 import { type ChildProcess, spawn } from "node:child_process";
-import { readdir } from "node:fs/promises";
-import { isAbsolute, resolve } from "node:path";
+import { readdir, readFile, stat } from "node:fs/promises";
+import { isAbsolute, join, resolve } from "node:path";
 import { createInterface } from "node:readline";
 import { setTimeout as sleep } from "node:timers/promises";
 import { parseArgs } from "node:util";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/chord/context";
 import { type JsonValue, reportError } from "@earendil-works/p4/v1";
-import type { ApplyAnswer } from "@earendil-works/p4/v1/server";
+import type { ApplyAnswer, LayerRead } from "@earendil-works/p4/v1/server";
 import { modelCatalogOrigin } from "./api/v1/shared/providers.ts";
+import { openConfig } from "./config/config-reader.ts";
+import { parseConfigText } from "./config/formats.ts";
+import type { PiConfig } from "./config/pi-config.ts";
+import { configPlaces } from "./config/places.ts";
 import {
 	DEFAULT_PI,
 	DEFAULT_PORT,
 	dirsOf,
 	existingDataDir,
+	FAILED_STARTS,
+	type FailedStart,
 	type FileKind,
 	isPiName,
-	keepConfig,
-	keepPort,
-	keptPort,
+	keepPickedPort,
 	openPiDirs,
 	type PiDirs,
 	pis,
 	RESTART_EXIT,
-	readConfig,
 	serverLog,
+	undeclaredPort,
 } from "./files.ts";
-import { COMMAND, INSTALLED, PLUGINS, SUPERVISOR, version, WORKER } from "./install.ts";
+import { CHECKOUT, COMMAND, INSTALLED, PLUGINS, SUPERVISOR, version, WORKER } from "./install.ts";
 import {
 	ASK_MS,
 	applyNotDone,
@@ -46,8 +50,10 @@ import {
 	serverSocket,
 	supervisorSocket,
 } from "./local-socket.ts";
+import { type CommandRun, pluginCheckCommand } from "./plugin-kit/commands.ts";
 import { type RunningServer, type ServerEnd, startServer } from "./server.ts";
 import { watchStalls } from "./stall-watch.ts";
+import { startCheck } from "./start-check.ts";
 
 const USAGE = `Usage: p4 [command] [--pi <name> | --dir <path>] [--port <n>] [--wait <s>] [--json]
           [--from <folder> | --radius] [--device <id>]
@@ -70,6 +76,9 @@ Commands:
   apply      Build the plugins changed since the server started or last applied, and roll them out to it and its workers
   list       The Pis on this machine and their state
   paths      Where the Pi keeps its files: config, its plugin roots (its own first), data, state (its log), cache
+  plugin check [<folder>] [--json]
+             Check a plugin's repository (the working folder by default) as p4 would load it: one line per finding,
+             or the findings as JSON; exit 1 on an error
   restore    Make a new Pi from a backup and start it, as plain p4 does (its port and the restored owner's sign-in
              link). Without --from it starts the new Pi and asks: a folder on this computer, your Radius account
              (--radius: without asking; signs this Pi in to Radius, printing a code to approve, when it isn't), or a
@@ -83,7 +92,7 @@ Options:
   --port <n>    The port for this start (also restore's), on 127.0.0.1 (0: a free one). Without it a Pi listens on its own port:
                 ${DEFAULT_PORT} for the default Pi, else a free one taken at its first start and kept
   --wait <s>    For stop and restart: how long the server gets to stop before it is killed (at least 1; default 10)
-  --json        For paths and list: print one JSON object
+  --json        For paths, list and plugin check: print JSON
   --from <path> For restore: a backup folder on this computer
   --radius      For restore: your Radius account
   --device <id> For restore: whose backup, when the folder holds several Pis'
@@ -139,13 +148,13 @@ const STATE_LABELS = {
 const PINNED_DIRS = "P4_PI_DIRS";
 
 /**
- * What every command says on Windows first. Its words "p4 on Windows is in progress" are in every refusal
+ * What every command says on Windows first. Its words "Pi Roam on Windows is in progress" are in every refusal
  * of what Windows does not have yet (the ssh plugin's SSH hosts), so a search for them finds all of it. The built-in
  * key vault works there, its key protected only by the profile's access list (`WINDOWS_KEY_FILES` in the secrets
  * plugin's `file-vault.ts`), which this warning says.
  */
 const WINDOWS_IN_PROGRESS =
-	"p4: p4 on Windows is in progress (ERNDL-1059): a stop that has to kill ends each process at once, with no clean close, SSH hosts aren't available yet, and the built-in key vault keeps its key unencrypted beside the data directory, protected only by your profile's access list";
+	"p4: Pi Roam on Windows is in progress (ERNDL-1059): a stop that has to kill ends each process at once, with no clean close, SSH hosts aren't available yet, and the built-in key vault keeps its key unencrypted beside the data directory, protected only by your profile's access list";
 
 /** The command line's flags. */
 type Flags = {
@@ -192,14 +201,16 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 	if (process.platform === "win32") console.error(WINDOWS_IN_PROGRESS);
 	// A trust boundary: the command line.
 	const starts = command === "start" || command === "server" || command === "restart" || command === "restore";
-	if (rest.length > 0 || (flags.pi !== undefined && flags.dir !== undefined)) usage();
+	// Only `plugin` takes words after the command (its verb and the verb's own).
+	if ((rest.length > 0 && command !== "plugin") || (flags.pi !== undefined && flags.dir !== undefined)) usage();
 	if (flags.pi !== undefined && !isPiName(flags.pi)) usage();
 	if (flags.port !== undefined && !(starts && /^\d{1,5}$/.test(flags.port) && Number(flags.port) <= 65535)) usage();
 	const stops = command === "stop" || command === "restart";
 	// At least 1 s: a shorter wait would give a healthy server's first answer no time, and kill it unasked.
 	if (flags.wait !== undefined && !(stops && /^\d{1,4}(\.\d+)?$/.test(flags.wait) && Number(flags.wait) >= 1)) usage();
 	if (command === "list" && (flags.pi !== undefined || flags.dir !== undefined)) usage();
-	if (flags.json === true && command !== "paths" && command !== "list") usage();
+	// `plugin`'s verbs say whether they take it.
+	if (flags.json === true && command !== "paths" && command !== "list" && command !== "plugin") usage();
 	const restores = command === "restore";
 	const restoreFlags = flags.from !== undefined || flags.radius === true || flags.device !== undefined;
 	if ((restoreFlags && !restores) || (flags.from !== undefined && flags.radius === true)) usage();
@@ -213,6 +224,7 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 		if (command === "server") await serve(dirs, port);
 		else if (command === "start") await start(dirs, port);
 		else if (command === "restart") {
+			await startable();
 			await stop(dirs.data, waitMs);
 			await start(dirs, port);
 		} else if (command === "stop") await stop(dirs.data, waitMs);
@@ -220,6 +232,7 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 		else if (command === "apply") await apply(dirs.data);
 		else if (command === "list") await list(flags.json === true);
 		else if (command === "paths") paths(dirs, flags.json === true);
+		else if (command === "plugin") await pluginCommand(rest, flags);
 		else if (command === "restore") {
 			if (flags.from !== undefined) await requireMissingOrEmpty(dirs.data);
 			await restore(dirs, port, fromFlags(flags), flags.device);
@@ -228,6 +241,35 @@ async function run([command = "start", ...rest]: readonly string[], flags: Flags
 		console.error(error instanceof Error ? error.message : String(error));
 		process.exit(1);
 	}
+}
+
+/**
+ * Refuses a restart that would not start (`start-check.ts`): this command's own checkout, which the start runs, not
+ * installed, built or loading; the server keeps running.
+ */
+async function startable(): Promise<void> {
+	const check = await startCheck(CHECKOUT, context);
+	if (check.kind === "unbuilt") {
+		throw new Error(
+			["p4: not restarted: it would not start; the server keeps running", ...check.problems].join("\n  "),
+		);
+	}
+}
+
+/**
+ * The starts that died before serving which the supervisor handed this one (`FAILED_STARTS`), removed from the
+ * environment; none without it.
+ */
+function failedStarts(): FailedStart[] {
+	const text = process.env[FAILED_STARTS];
+	delete process.env[FAILED_STARTS];
+	if (text === undefined) return [];
+	// A trust boundary: the environment (set by this Pi's supervisor).
+	const starts = JSON.parse(text) as unknown;
+	const valid = (start: { readonly at?: unknown; readonly exit?: unknown }) =>
+		typeof start.at === "number" && typeof start.exit === "string";
+	if (Array.isArray(starts) && starts.every(valid)) return starts as FailedStart[];
+	throw new Error(`p4: ${FAILED_STARTS} names no failed starts`);
 }
 
 /** The directories a supervisor pinned for its server (`PINNED_DIRS`), removed from the environment; none: `undefined`. */
@@ -263,26 +305,45 @@ async function serve(resolved: PiDirs, port: number | undefined): Promise<void> 
 				},
 			);
 	for (const signal of ["SIGINT", "SIGTERM"] as const) process.once(signal, () => end(0));
-	const kept = await keptPort(dirs);
+	// The config before anything starts: a device policy that can't be read, or a config others may change, refuses.
+	const config = await openConfig(await configPlaces(dirs.config), context);
+	let listenOn: { readonly port: number; readonly keep: boolean };
+	try {
+		listenOn = await portOf(port, config.boot.layers.pi, dirs.data);
+	} catch (error) {
+		config.reader.close();
+		throw error;
+	}
 	// A supervisor runs its server with an IPC channel (it hears that the server listens): only then does a restart start
 	// it again.
 	const supervised = process.send !== undefined;
 	const server = await startServer(
 		{
 			dirs,
+			config,
 			roots: [
 				// A release's own plugins change only by an upgrade, which restarts: installed; a checkout passes nothing.
-				INSTALLED ? { path: PLUGINS, required: true, installed: true } : { path: PLUGINS, required: true },
-				// The Pi's own plugin root first (`PiDirs.plugins`): Chord takes a plugin of one name from the first root.
-				...dirs.plugins.map((path) => ({ path, required: false })),
+				INSTALLED
+					? { path: PLUGINS, required: true, installed: true, origin: "earendil" }
+					: { path: PLUGINS, required: true, origin: "earendil" },
+				// The Pi's own plugin root first (`PiDirs.plugins`): Chord takes a plugin of one name from the first root, and
+				// p4's selection the Pi's own copy of a manifest name over the shared one's.
+				...dirs.plugins.map((path, at) => ({
+					path,
+					required: false,
+					origin: "yours" as const,
+					layer: at === 0 ? ("own" as const) : ("shared" as const),
+				})),
 			],
 			// A checkout's bases are recorded for an apply's answer (this script is the server's own code); a release's not.
 			bases: INSTALLED ? { kind: "installed" } : { kind: "recorded", bootstrap: import.meta.filename },
-			port: port ?? kept.port,
+			port: listenOn.port,
+			...(listenOn.keep ? { keepPort: (picked: number) => keepPickedPort(dirs.data, picked) } : {}),
 			version: version(),
 			worker: WORKER,
 			onStop: (why) => end(exitCodeOf(why)),
 			supervised,
+			failedStarts: failedStarts(),
 			modelCatalogOrigin: configuredCatalog(),
 			onError: (error) => reportError(`p4: ${error.kind}`, error.error, context),
 		},
@@ -290,13 +351,27 @@ async function serve(resolved: PiDirs, port: number | undefined): Promise<void> 
 	);
 	started.resolve(server);
 	watchStalls((ms) => reportError("p4", `the event loop was blocked for ${(ms / 1000).toFixed(1)} s`, context));
-	// A start with `--port` keeps no port, but the Pi is there from its first start on (`p4 list`).
-	if (port === undefined && !kept.kept) await keepPort(dirs.config, server.port);
-	else await keepConfig(dirs.config);
 	// A supervisor hears that the server listens; its log gets no owner link (`p4` prints a fresh one).
 	const link = supervised ? "" : await opening(dirs.data);
 	console.log(`p4 on ${server.dataDir}, port ${server.port}${link}`);
 	process.send?.("listening");
+}
+
+/**
+ * The port a start listens on, the first that applies: `--port` (this start only, nothing kept), the Pi's `pi.json`
+ * (`pi`, its layer at the start), the port the Pi picked before (`<data>/port.json`), else 8799 for the default Pi and
+ * a free one for others, then kept (`keep`).
+ */
+async function portOf(
+	flag: number | undefined,
+	pi: LayerRead<PiConfig>,
+	dataDir: string,
+): Promise<{ readonly port: number; readonly keep: boolean }> {
+	if (flag !== undefined) return { port: flag, keep: false };
+	const declared = pi.kind === "read" ? pi.value.port : undefined;
+	if (declared !== undefined) return { port: declared, keep: false };
+	const undeclared = await undeclaredPort(dataDir);
+	return { port: undeclared.port, keep: !undeclared.picked };
 }
 
 /** Where the server fetches live model catalogs: a bad `P4_MODEL_CATALOG` turns them off, never stops the server. */
@@ -486,8 +561,15 @@ async function status(path: string): Promise<void> {
 		["workers", server.workers.length === 0 ? "none" : server.workers.join(" ")],
 		["version", server.version],
 		["started", new Date(server.startedAt).toISOString()],
+		...(server.failedStarts.length === 0 ? [] : [["failed starts", failedText(server.failedStarts)]]),
 	];
 	console.log(["running", ...rows.map(([name, value]) => `  ${String(name).padEnd(16)}${value}`)].join("\n"));
+}
+
+/** The starts that died before this one served, for `status`: "2 before this one: exit 1 at …, exit 1 at …". */
+function failedText(starts: readonly FailedStart[]): string {
+	const each = starts.map(({ at, exit }) => `${exit} at ${new Date(at).toISOString()}`);
+	return `${starts.length} before this one: ${each.join(", ")} (the log says why)`;
 }
 
 /** Builds the changed plugins and rolls them out (the control plugin's command `apply`); exit 1 when a step stopped. */
@@ -506,6 +588,45 @@ async function apply(path: string): Promise<void> {
 	for (const line of applied.lines) console.log(line);
 	if (applied.stopped !== null) throw new Error(`p4: the apply stopped at its ${applied.stopped.step} step`);
 	console.log("applied");
+}
+
+/** One verb of `p4 plugin`: the words it takes after it, the flags it takes, and its body. */
+type PluginVerb = {
+	readonly args: { readonly min: number; readonly max: number };
+	/** The flags it takes besides none (`--pi` and `--dir` only where it asks a Pi). */
+	readonly flags: readonly (keyof Flags)[];
+	run(args: readonly string[], flags: Flags): Promise<CommandRun>;
+};
+
+/**
+ * `p4 plugin`'s verb `name`, or `undefined` for none p4 has. A function, not a table: the command runs at this
+ * module's top, before a constant below it is made.
+ */
+function pluginVerb(name: string | undefined): PluginVerb | undefined {
+	switch (name) {
+		case "check":
+			return {
+				args: { min: 0, max: 1 },
+				flags: ["json"],
+				run: ([folder = "."], flags) => pluginCheckCommand(folder, flags.json === true, version(), context),
+			};
+		default:
+			return undefined;
+	}
+}
+
+/**
+ * `p4 plugin <verb> [words…]`: the verb's body with its words, its output printed and its exit code taken. A verb
+ * p4 doesn't have, a word count or a flag it doesn't take is refused with the usage.
+ */
+async function pluginCommand([verb, ...args]: readonly string[], flags: Flags): Promise<void> {
+	const known = pluginVerb(verb);
+	if (known === undefined || args.length < known.args.min || args.length > known.args.max) usage();
+	const given = (Object.keys(flags) as (keyof Flags)[]).filter((flag) => flags[flag] !== undefined);
+	if (given.some((flag) => !known.flags.includes(flag))) usage();
+	const { output, code } = await known.run(args, flags);
+	process.stdout.write(output);
+	process.exitCode = code;
 }
 
 /**
@@ -798,12 +919,31 @@ async function listedOf(name: string, dirs: PiDirs): Promise<ListedPi | undefine
 async function asked(name: string, configDir: string, dataDir: string): Promise<ListedPi | undefined> {
 	const server = await serverOn(dataDir);
 	const state = await stateOf(dataDir, server);
-	// A Pi is there once it started (it has its config then), and while anything holds its sockets: its config may be
-	// another shell's (another `XDG_CONFIG_HOME`).
-	const config = await readConfig(configDir);
-	if (config === undefined && state === "stopped") return undefined;
-	const port = server.kind === "running" ? server.port : config?.port;
-	return { name, state, port, dataDir };
+	// A Pi is there once it started (its data folder holds `server/` then), and while anything holds its sockets.
+	const started = await stat(join(dataDir, "server")).then(
+		(stats) => stats.isDirectory(),
+		() => false,
+	);
+	if (!started && state === "stopped") return undefined;
+	const port =
+		server.kind === "running"
+			? server.port
+			: ((await declaredPort(configDir)) ?? (await undeclaredPort(dataDir)).port);
+	return { name, state, port: port === 0 ? undefined : port, dataDir };
+}
+
+/**
+ * The port the Pi's `pi.json` in `configDir` declares, read for `p4 list` alone (a file that doesn't parse, or names no
+ * port, declares none); the server reads it through its config reader.
+ */
+async function declaredPort(configDir: string): Promise<number | undefined> {
+	const bytes = await readFile(join(configDir, "pi.json")).catch(() => undefined);
+	if (bytes === undefined) return undefined;
+	const parsed = parseConfigText("jsonc", bytes);
+	if (!parsed.ok || parsed.value === null || typeof parsed.value !== "object" || Array.isArray(parsed.value))
+		return undefined;
+	const { port } = parsed.value;
+	return typeof port === "number" && Number.isInteger(port) && port > 0 && port <= 65535 ? port : undefined;
 }
 
 /**

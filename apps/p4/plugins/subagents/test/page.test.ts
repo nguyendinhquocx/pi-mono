@@ -1,16 +1,17 @@
 // The subagents on the page (target §9 "Subagents"; ERNDL-1428) in a browser, in the session's own view and in the
-// coding app's frame: the bar above the main conversation's composer, starting where its field starts (running ones'
-// chips, +N, the count) and its list (a popover above it on a desktop, a sheet on a phone: Main pinned, running first,
-// newest activity, a filter past eight), a row of it opening its subagent; a pill opens the subagent's view
-// (`~c/<conversation>`, one history step: Back returns to the main one, also for a view opened by its address) under
-// its breadcrumb (‹, the session › the subagent); in the coding app that view is the session view bound to it (the same
-// header items, Files at its folder, its own area kept across switches and reloads); its report in the main transcript
-// a message under its sender line, its words as Markdown cut at about four lines, no word widening a phone's column;
-// the main agent's message to it plain in its own transcript, as written; its composer names it; a spawn renders no row
-// of the main transcript again; only the main conversation's answers mark the session read. On page stand-ins
-// (`page.stand-ins.test.tsx`, ERNDL-1768): the phone's runs of the bar and the view and of the frame's header, a
-// report's sender opening its subagent, and a call's result opening the conversation it resolved in the coding app's
-// frame. What a subagent's row and view say in its states: `states.test.ts`.
+// coding app's frame: the summary above the composer, starting where its field starts (the counts, one subagent by its
+// name, the working mark) and its list (a popover above it at every width, capped at about nine rows: by group, running
+// first, newest activity, a filter past eight; in a subagent's view Main first and the shown one's row selected), a row
+// of it opening its subagent's view (`~c/<conversation>`, one history step: Back returns to the main one, also for a
+// view opened by its address), in the session's own view under its breadcrumb (‹, the session › the subagent); in the
+// coding app (no header: Main in the list returns) that view is the session view bound to it (Files at its folder, its
+// own area kept across switches and reloads); its report in the main transcript a message under its sender line, its
+// words as Markdown cut at about four lines, no word widening a phone's column; the main agent's message to it plain in
+// its own transcript, as written; its composer names it; a spawn renders no row of the main transcript again; only the
+// main conversation's answers mark the session read. On page stand-ins (`page.stand-ins.test.tsx`, ERNDL-1768): the
+// phone's runs of the summary and the view and of the frame's own area, a report's sender opening its subagent, and a
+// call's result opening the conversation it resolved in the coding app's frame. What a subagent's row and view say in
+// its states: `states.test.ts`.
 
 import assert from "node:assert/strict";
 import { mkdtemp, realpath, rm } from "node:fs/promises";
@@ -38,7 +39,7 @@ import { addView } from "../../../test/page-tools.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 import { asAgents } from "../../../test/sessions-server.ts";
 import { beforeLoad, COUNT_RENDERS, frames } from "../../../test/transcript-page.ts";
-import { ANSWER, archive, crowd, HOSTS, shown, subagent } from "./page-world.ts";
+import { ANSWER, archive, crowd, HOSTS, type Host, onMain, onSubagent, shown, subagent } from "./page-world.ts";
 
 /** Waits until the signed-in person's stored read mark on Deploy fix is `value` (their row in p3's children). */
 function readMarkIs(w: CodingWorld, value: number): Promise<void> {
@@ -72,6 +73,20 @@ function answer(w: CodingWorld, session: SessionId, at: number, conversation?: C
 	}, context);
 }
 
+/**
+ * Opens `row` (a subagent's name, or "main") in full view from the list the summary in `host` opens: a subagent's Open
+ * in full view where the host has an area (a row's press opens its tab there), else its row; Main by its row.
+ */
+async function openFull(browser: CodingWorld["page"]["browser"], host: Host, row: string): Promise<void> {
+	await browser.click(`${host.root} [data-subagents-summary]`);
+	const control =
+		host.area && row !== "main"
+			? `[data-subagents-list] [data-subagents-full="${row}"]`
+			: `[data-subagents-list] [data-subagents-row="${row}"] button`;
+	await browser.wait(shown(`[data-subagents-list] [data-subagents-row="${row}"]`));
+	await browser.click(control);
+}
+
 describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 	// The phone's runs are on page stand-ins (`page.stand-ins.test.tsx`), as is a report's sender opening its subagent.
 	for (const host of HOSTS)
@@ -83,20 +98,15 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await w.page.open(host.address(w, ""));
 					await browser.wait(`document.querySelector("${host.root} [data-composer]") !== null`);
 					const reviewer = await subagent(w, w.deployFix, "reviewer");
-					// The bar: its pill, idle; no count.
-					await browser.wait(shown(`${host.root} [data-subagents-chip="reviewer"]`));
-					assert.equal(
-						await browser.evaluate(
-							`document.querySelector('[data-subagents-chip="reviewer"]').dataset.subagentsChipState`,
-						),
-						"idle",
+					// The summary: one subagent at rest (once its start settled) by its name alone.
+					await browser.wait(
+						`document.querySelector("${host.root} [data-subagents-summary]")?.dataset.subagentsSummaryState === "resting"`,
 					);
-					assert.doesNotMatch(
+					assert.equal(
 						await browser.evaluate<string>(
-							`document.querySelector("${host.root} [data-subagents-bar]").textContent`,
+							`document.querySelector("${host.root} [data-subagents-summary]").textContent`,
 						),
-						/subagent/,
-						"no count",
+						"reviewer",
 					);
 					// The report: a message under its sender line, its words as Markdown.
 					await browser.wait(shown(`${host.root} [data-transcript-agent-output]`));
@@ -114,15 +124,15 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await browser.screenshot(
 						`${SHOTS}/subagents-report-${host.root === HOSTS[0]!.root ? "view" : "frame"}-${viewport.phone ? "phone" : "desktop"}.png`,
 					);
-					// Its pill opens its transcript in place, one step; no list button (the list is "+N"'s).
-					assert.equal(await browser.evaluate(`document.querySelector("[data-subagents-hidden]")`), null);
+					// The summary opens the list, no step; its row opens the subagent's transcript in place, one step.
 					const before = (await browser.history()).index;
 					const look = `${host.root === HOSTS[0]!.root ? "view" : "frame"}-${viewport.phone ? "phone" : "desktop"}`;
-					await browser.click(`${host.root} [data-subagents-chip="reviewer"]`);
-					await browser.wait(shown(`${host.header} [data-subagent-title="${reviewer}"]`));
+					await openFull(browser, host, "reviewer");
+					await browser.wait(onSubagent(host, reviewer));
 					await browser.wait(`location.pathname.endsWith("/-/~c/${reviewer}")`);
 					// The name comes with its conversation's choice, which may answer after the title shows.
-					await browser.wait(`document.querySelector("[data-subagent-name]")?.textContent === "reviewer"`);
+					if (host.header !== undefined)
+						await browser.wait(`document.querySelector("[data-subagent-name]")?.textContent === "reviewer"`);
 					await browser.wait(
 						`document.querySelector("${host.root} [data-transcript]")?.textContent.includes("Found 3 issues in auth.ts.")`,
 					);
@@ -144,44 +154,46 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 						true,
 						"its instructions, as written",
 					);
-					// The bar stays, its pill selected, Main not.
-					await browser.wait(
-						`document.querySelector('${host.root} [data-subagents-chip="reviewer"]')?.hasAttribute("data-selected")`,
-					);
+					// The summary stays; its list: Main first, its row the current one.
+					assert.equal((await browser.history()).index, before + 1);
+					await browser.wait(shown(`${host.root} [data-subagents-summary]`));
+					await browser.click(`${host.root} [data-subagents-summary]`);
+					await browser.wait(shown('[data-subagents-list] [data-subagents-row="main"]'));
 					assert.equal(
 						await browser.evaluate(
-							`document.querySelector("${host.root} [data-subagents-main]").hasAttribute("data-selected")`,
+							`document.querySelector('[data-subagents-list] [data-subagents-row="reviewer"] button').getAttribute("aria-current")`,
 						),
-						false,
+						"true",
 					);
 					await browser.screenshot(`${SHOTS}/subagents-bar-in-subagent-${look}.png`);
-					assert.equal((await browser.history()).index, before + 1);
-					// Back: the main conversation again.
+					// Back: the list closes, and the main conversation again.
 					await browser.back();
-					await browser.wait(`document.querySelector("${host.header} [data-subagent-title]") === null`);
+					await browser.wait(onMain(host));
 					await browser.wait(shown(`${host.root} [data-subagents-bar]`));
-					// ‹ in its header goes back the same way.
-					await w.page.open(host.address(w, `/-/~c/${reviewer}`));
-					await browser.wait(shown(`${host.header} [data-subagent-back]`));
-					await browser.click(`${host.header} [data-subagent-back]`);
-					await browser.wait(`document.querySelector("${host.header} [data-subagent-title]") === null`);
-					await browser.wait(`!location.pathname.includes("~c")`);
-					// The session's name in its breadcrumb goes back too: a step back to the main one it came from.
-					const atMain = (await browser.history()).index;
-					// Back on main the composer mounts (moving the bar up): click once it is there.
-					await browser.wait(shown(`${host.root} [data-composer-state]`));
-					await browser.click(`${host.root} [data-subagents-chip="reviewer"]`);
-					await browser.wait(shown(`${host.header} [data-subagent-session]`));
-					await browser.click(`${host.header} [data-subagent-session]`);
-					await browser.wait(`document.querySelector("${host.header} [data-subagent-title]") === null`);
-					await browser.wait(`!location.pathname.includes("~c")`);
-					assert.equal((await browser.history()).index, atMain, "back to the entry it came from");
-					// Opened by its address (no main entry before it): the name goes to the main one all the same.
-					await w.page.open(host.address(w, `/-/~c/${reviewer}`));
-					await browser.wait(shown(`${host.header} [data-subagent-session]`));
-					await browser.click(`${host.header} [data-subagent-session]`);
-					await browser.wait(`document.querySelector("${host.header} [data-subagent-title]") === null`);
-					await browser.wait(`!location.pathname.includes("~c")`);
+					// ‹ in its header goes back the same way (the coding app's frame has none: Main in the bar, on stand-ins).
+					if (host.header !== undefined) {
+						await w.page.open(host.address(w, `/-/~c/${reviewer}`));
+						await browser.wait(shown(`${host.header} [data-subagent-back]`));
+						await browser.click(`${host.header} [data-subagent-back]`);
+						await browser.wait(onMain(host));
+						await browser.wait(`!location.pathname.includes("~c")`);
+						// The session's name in its breadcrumb goes back too: a step back to the main one it came from.
+						const atMain = (await browser.history()).index;
+						// Back on main the composer mounts (moving the bar up): click once it is there.
+						await browser.wait(shown(`${host.root} [data-composer-state]`));
+						await openFull(browser, host, "reviewer");
+						await browser.wait(shown(`${host.header} [data-subagent-session]`));
+						await browser.click(`${host.header} [data-subagent-session]`);
+						await browser.wait(onMain(host));
+						await browser.wait(`!location.pathname.includes("~c")`);
+						assert.equal((await browser.history()).index, atMain, "back to the entry it came from");
+						// Opened by its address (no main entry before it): the name goes to the main one all the same.
+						await w.page.open(host.address(w, `/-/~c/${reviewer}`));
+						await browser.wait(shown(`${host.header} [data-subagent-session]`));
+						await browser.click(`${host.header} [data-subagent-session]`);
+						await browser.wait(onMain(host));
+						await browser.wait(`!location.pathname.includes("~c")`);
+					}
 					assert.deepEqual(browser.errors, []);
 					assert.deepEqual(w.page.server.errors, []);
 				} finally {
@@ -191,7 +203,7 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 
 	// The phone's run is on page stand-ins (`page.stand-ins.test.tsx`): the header items and its own area.
 	for (const viewport of [DESKTOP] as const)
-		it(`a subagent's view is the session view bound to it: the same header items, its own area and folder (the coding app's frame, ${viewport.phone ? "phone" : "desktop"})`, async () => {
+		it(`a subagent's view is the session view bound to it: its own area and folder (the coding app's frame, ${viewport.phone ? "phone" : "desktop"})`, async () => {
 			const w = await codingWorld(viewport, "light", "owner", [ANSWER]);
 			// Its real path: the Files pane shows a folder resolved (macOS's temporary folder is under a link, `/var`).
 			const folder = await realpath(await mkdtemp(join(tmpdir(), "p4-subagent-")));
@@ -200,27 +212,16 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				const host = HOSTS[1]!;
 				// Whether Files is open in the area shown (its tab).
 				const open = `document.querySelector('[data-coding-area] [data-pane-tab="side:pi.files.pane"]') !== null`;
-				// What the header offers, by its hooks: the same for main and a subagent.
-				const offered = `[...document.querySelectorAll(":is([data-coding-session-header], [data-title-bar]) :is([data-coding-header-item], [data-coding-settings-gear])")].map((e) => e.dataset.codingHeaderItem ?? "gear")`;
 				await w.page.open(host.address(w, ""));
 				await browser.wait(`document.querySelector("${host.root} [data-composer]") !== null`);
 				const reviewer = await subagent(w, w.deployFix, "reviewer", folder);
-				const main = await browser.evaluate<readonly string[]>(offered);
 				// Main's area: Files open from the "+" after its tabs.
 				await addView(w.page, "pi.files.pane");
 				await browser.wait(`location.pathname.endsWith("/-/~side/pi.files.pane")`);
 				await browser.wait(open);
-				// The subagent's view: one header, its breadcrumb, its location; the same items; its own area, Files shut.
+				// The subagent's view: its own area, Files shut.
 				await w.page.open(host.address(w, `/-/~c/${reviewer}`));
-				await browser.wait(shown(`${host.header} [data-subagent-title="${reviewer}"]`));
-				assert.equal(
-					await browser.evaluate(
-						`document.querySelectorAll("${host.header} [data-coding-session-header]").length`,
-					),
-					1,
-					"one header",
-				);
-				assert.deepEqual(await browser.evaluate<readonly string[]>(offered), main, "the same header items");
+				await browser.wait(onSubagent(host, reviewer));
 				await browser.wait(`!(${open})`);
 				// Files there opens at its folder, in its own area: one step.
 				const before = (await browser.history()).index;
@@ -233,15 +234,15 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				await browser.back();
 				await browser.wait(`location.pathname.endsWith("/-/~c/${reviewer}")`);
 				await browser.wait(open);
-				// ‹ to main: main's area as it was, Files open there.
-				await browser.click(`${host.header} [data-subagent-back]`);
-				await browser.wait(`document.querySelector("${host.header} [data-subagent-title]") === null`);
+				// Main in the bar: main's area as it was, Files open there.
+				await openFull(browser, host, "main");
+				await browser.wait(onMain(host));
 				await browser.wait(open);
 				// Main's Files closed; a reload of the subagent's view shows its own area again, Files open.
 				await browser.click('[data-coding-area] [data-pane-close="side:pi.files.pane"]');
 				await browser.wait(`!(${open})`);
 				await w.page.open(host.address(w, `/-/~c/${reviewer}`));
-				await browser.wait(shown(`${host.header} [data-subagent-title="${reviewer}"]`));
+				await browser.wait(onSubagent(host, reviewer));
 				await browser.wait(open);
 				assert.deepEqual(browser.errors, []);
 				assert.deepEqual(w.page.server.errors, []);
@@ -253,7 +254,7 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 
 	for (const viewport of [DESKTOP, PHONE] as const satisfies readonly Viewport[])
 		for (const scheme of ["light", "dark"] as const)
-			it(`a pill's content starts at its padding: a working one's mark, an idle one's name (${viewport.phone ? "phone" : "desktop"}, ${scheme})`, async () => {
+			it(`the summary counts them, its mark first at its padding; its list groups them (${viewport.phone ? "phone" : "desktop"}, ${scheme})`, async () => {
 				const w = await codingWorld(viewport, scheme, "owner", [ANSWER]);
 				try {
 					const { browser } = w.page;
@@ -261,32 +262,53 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await w.page.open(host.address(w, ""));
 					await browser.wait(`document.querySelector("${host.root} [data-composer]") !== null`);
 					await crowd(w, w.deployFix, 3, 1);
-					await browser.wait(`document.querySelectorAll("[data-subagents-chip]").length === 3`);
-					await browser.wait(
-						`document.querySelector('[data-subagents-chip-state="busy"] [data-session-mark="working"]') !== null`,
-					);
-					const insets = await browser.evaluate<{ state: string; inset: number; padding: number }[]>(
-						`[...document.querySelectorAll("[data-subagents-chip]")].map((chip) => {
-							const box = chip.getBoundingClientRect();
-							const first = chip.firstElementChild.getBoundingClientRect();
-							return { state: chip.dataset.subagentsChipState, inset: first.left - box.left, padding: Number.parseFloat(getComputedStyle(chip).paddingInlineStart) };
-						})`,
-					);
-					for (const { state, inset, padding } of insets)
-						assert.ok(
-							Math.abs(inset - padding) <= 1,
-							`${state}: content at the padding: ${JSON.stringify(insets)}`,
-						);
+					const summary = `${host.root} [data-subagents-summary]`;
+					await browser.wait(`document.querySelector("${summary}")?.dataset.subagentsSummaryState === "running"`);
 					assert.equal(
-						await browser.evaluate(
-							`document.querySelectorAll('[data-subagents-chip-state="idle"] [data-session-mark]').length`,
-						),
-						0,
-						"an idle pill has no mark, no empty slot",
+						await browser.evaluate(`document.querySelector("${summary}").getAttribute("aria-label")`),
+						"Subagents: 1 running",
+					);
+					assert.ok(
+						await browser.evaluate(`document.querySelector("${summary} [data-working]") !== null`),
+						"its mark says one works",
+					);
+					const inset = await browser.evaluate<{ inset: number; padding: number }>(`(() => {
+						const chip = document.querySelector("${summary}");
+						const first = chip.firstElementChild.getBoundingClientRect();
+						return { inset: first.left - chip.getBoundingClientRect().left, padding: Number.parseFloat(getComputedStyle(chip).paddingInlineStart) };
+					})()`);
+					assert.ok(
+						Math.abs(inset.inset - inset.padding) <= 1,
+						`its mark at the padding: ${JSON.stringify(inset)}`,
 					);
 					await browser.screenshot(
-						`${SHOTS}/subagents-pills-${viewport.phone ? "phone" : "desktop"}-${scheme}.png`,
+						`${SHOTS}/subagents-summary-${viewport.phone ? "phone" : "desktop"}-${scheme}.png`,
 					);
+					// Its list: running, then done, each under its heading; over the conversation at every width (as the model
+					// picker's), which keeps its place.
+					const composerTop = `document.querySelector("${host.root} [data-composer]").getBoundingClientRect().top`;
+					const before = await browser.evaluate<number>(composerTop);
+					await browser.click(summary);
+					await browser.wait(shown("[data-subagents-list] [data-subagents-row]"));
+					const groups = await browser.evaluate<readonly string[]>(
+						`[...document.querySelectorAll("[data-subagents-list] [data-subagents-group]")].map((g) => g.dataset.subagentsGroup + ":" + g.querySelectorAll("[data-subagents-row]").length)`,
+					);
+					assert.deepEqual(groups, ["running:1", "done:2"]);
+					assert.equal(await browser.evaluate<number>(composerTop), before, "nothing moved");
+					assert.ok(await browser.evaluate(`document.querySelector("${summary}") !== null`), "the chip stays");
+					await browser.screenshot(
+						`${SHOTS}/subagents-list-${viewport.phone ? "phone" : "desktop"}-${scheme}.png`,
+					);
+					// A row hovered: its actions (Open in full view in the coding app's frame, Archive) in its time's place.
+					if (!viewport.phone) {
+						const row = await browser.box('[data-subagents-list] [data-subagents-row="agent-02"]');
+						await browser.call("Input.dispatchMouseEvent", {
+							type: "mouseMoved",
+							x: row.x + row.width / 2,
+							y: row.y + row.height / 2,
+						});
+						await browser.screenshot(`${SHOTS}/subagents-list-hover-${scheme}.png`);
+					}
 					assert.deepEqual(browser.errors, []);
 					assert.deepEqual(w.page.server.errors, []);
 				} finally {
@@ -294,8 +316,44 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				}
 			});
 
+	// The desktop's popover (`usePopup`, as the model picker's): no step of its own; Escape and a press outside close it,
+	// the focus back on the summary.
+	it("the popover is no step; Escape and a press outside close it, the focus back on the summary (desktop)", async () => {
+		const w = await codingWorld(DESKTOP, "light", "owner", [ANSWER]);
+		try {
+			const { browser } = w.page;
+			const host = HOSTS[1]!;
+			await w.page.open(host.address(w, ""));
+			await browser.wait(`document.querySelector("${host.root} [data-composer]") !== null`);
+			await crowd(w, w.deployFix, 2, 1);
+			const summary = `${host.root} [data-subagents-summary]`;
+			await browser.wait(shown(summary));
+			const before = (await browser.history()).index;
+			const focused = `document.activeElement === document.querySelector("${summary}")`;
+			for (const close of ["Escape", "outside"] as const) {
+				await browser.click(summary);
+				await browser.wait(shown("[data-subagents-list]"));
+				assert.equal((await browser.history()).index, before, `no step (${close})`);
+				if (close === "Escape")
+					await browser.call("Input.dispatchKeyEvent", {
+						type: "keyDown",
+						key: "Escape",
+						code: "Escape",
+						windowsVirtualKeyCode: 27,
+					});
+				else await browser.click(`${host.root} [data-transcript]`);
+				await browser.wait(`document.querySelector("[data-subagents-list]") === null`);
+				if (close === "Escape") await browser.wait(focused);
+			}
+			assert.deepEqual(browser.errors, []);
+			assert.deepEqual(w.page.server.errors, []);
+		} finally {
+			await w.close();
+		}
+	});
+
 	for (const viewport of [DESKTOP, PHONE] as const satisfies readonly Viewport[])
-		it(`scales to 40 subagents: running chips on one line, the list ordered, filtered and scrolling above the composer (${viewport.phone ? "phone" : "desktop"})`, async () => {
+		it(`scales to 40 subagents: one summary line, the list ordered, filtered and scrolling above the composer (${viewport.phone ? "phone" : "desktop"})`, async () => {
 			const w = await codingWorld(viewport, "light", "owner", [ANSWER]);
 			try {
 				const { browser } = w.page;
@@ -303,56 +361,22 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				await w.page.open(host.address(w, ""));
 				await browser.wait(`document.querySelector("${host.root} [data-composer]") !== null`);
 				const made = await crowd(w, w.deployFix, 40, 12);
-				// A pill per subagent, the working ones first.
-				await browser.wait(`document.querySelectorAll("[data-subagents-chip]").length === 40`);
+				const summary = `${host.root} [data-subagents-summary]`;
 				await browser.wait(
-					`[...document.querySelectorAll("[data-subagents-chip]")].slice(0, 12).every((c) => c.dataset.subagentsChipState === "busy")`,
+					`document.querySelector("${summary}")?.getAttribute("aria-label") === "Subagents: 12 running"`,
 				);
-				// One line, in the transcript's dock: no taller than a chip's line, its start the composer's field's.
+				// One line, in the composer's column: no taller than a chip, its start the composer's.
 				const line = await browser.evaluate<{ bar: number; chip: number; left: number; field: number }>(`(() => {
 					const bar = document.querySelector("[data-subagents-bar]").getBoundingClientRect();
-					const chip = document.querySelector("[data-subagents-main]").getBoundingClientRect();
-					const field = document.querySelector("${host.root} [data-composer-field]").getBoundingClientRect();
+					const chip = document.querySelector("${summary}").getBoundingClientRect();
+					const field = document.querySelector("${host.root} [data-composer]").getBoundingClientRect();
 					return { bar: bar.height, chip: chip.height, left: chip.left, field: field.left };
 				})()`);
-				assert.ok(line.bar <= line.chip + 8, `one line: ${JSON.stringify(line)}`);
-				assert.ok(Math.abs(line.left - line.field) <= 0.5, `where the field starts: ${JSON.stringify(line)}`);
-				if (viewport.phone) {
-					// The pills scroll sideways; no "+N".
-					assert.ok(
-						await browser.evaluate(
-							`(() => { const c = document.querySelector("[data-subagents-chips]"); return c.scrollWidth > c.clientWidth; })()`,
-						),
-						"the chips scroll",
-					);
-					assert.equal(await browser.evaluate(`document.querySelector("[data-subagents-hidden]")`), null);
-				} else {
-					// The pills that fit, then "+N" for the rest: every subagent counted once.
-					await browser.wait(`document.querySelector("[data-subagents-hidden]") !== null`);
-					const { shown: visible, more } = await browser.evaluate<{ shown: number; more: number }>(`({
-						shown: [...document.querySelectorAll("[data-subagents-chip]")].filter((c) => !c.hasAttribute("data-cut")).length,
-						more: Number(document.querySelector("[data-subagents-hidden]").dataset.subagentsHidden),
-					})`);
-					assert.ok(visible > 0, "some pills shown");
-					assert.equal(visible + more, 40, "the rest as +N");
-				}
+				assert.ok(line.bar <= line.chip + 1, `one line: ${JSON.stringify(line)}`);
+				assert.ok(Math.abs(line.left - line.field) <= 24, `in the composer's column: ${JSON.stringify(line)}`);
 				await browser.screenshot(`${SHOTS}/subagents-crowd-bar-${viewport.phone ? "phone" : "desktop"}.png`);
-				// A chip opens its subagent.
-				const first = await browser.evaluate<string>(
-					`document.querySelector("[data-subagents-chip]").dataset.subagentsChip`,
-				);
-				await browser.click(`[data-subagents-chip="${first}"]`);
-				await browser.wait(`location.pathname.endsWith("/-/~c/${made[Number(first.slice(-2)) - 1]}")`);
-				await browser.back();
-				// No list on a phone: its pills scroll, and "+N" never shows.
-				if (viewport.phone) {
-					assert.deepEqual(browser.errors, []);
-					assert.deepEqual(w.page.server.errors, []);
-					return;
-				}
-				// The list ("+N"): Main, the running ones newest first, then the rest.
-				await browser.wait(shown("[data-subagents-hidden]"));
-				await browser.click("[data-subagents-hidden]");
+				// The list: the running ones newest first, then the rest, past eight under a filter.
+				await browser.click(summary);
 				await browser.wait(shown("[data-subagents-list] [data-subagents-filter]"));
 				const order = await browser.evaluate<readonly string[]>(
 					`[...document.querySelectorAll("[data-subagents-list] [data-subagents-rows] [data-subagents-row]")].map((r) => r.dataset.subagentsRow)`,
@@ -360,32 +384,35 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				const name = (at: number) => `agent-${String(at).padStart(2, "0")}`;
 				const running = Array.from({ length: 12 }, (_, at) => name(12 - at));
 				const idle = Array.from({ length: 28 }, (_, at) => name(40 - at));
-				assert.deepEqual(order, ["main", ...running, ...idle]);
-				// Its rows scroll on their own, above the composer, never over it.
+				assert.deepEqual(order, [...running, ...idle]);
+				// Its rows scroll; the popover above the composer, never over it, at most about nine rows high (a finger's
+				// height each, 3rem).
 				const box = await browser.evaluate<{ scrolls: boolean; bottom: number; composer: number }>(`(() => {
 					const rows = document.querySelector("[data-subagents-list] [data-subagents-rows]");
 					const list = document.querySelector("[data-subagents-list]").getBoundingClientRect();
 					const composer = document.querySelector("${host.root} [data-composer]").getBoundingClientRect();
-					return { scrolls: rows.scrollHeight > rows.clientHeight, bottom: list.bottom, composer: composer.top };
+					// The rows' own scroller on a desktop, the sheet's on a phone.
+					let scroller = rows;
+					while (scroller !== null && !(scroller.scrollHeight > scroller.clientHeight && getComputedStyle(scroller).overflowY !== "visible")) scroller = scroller.parentElement;
+					return { scrolls: scroller !== null, bottom: list.bottom, composer: composer.top };
 				})()`);
 				assert.ok(box.scrolls, "the rows scroll");
 				assert.ok(box.bottom <= box.composer, `above the composer: ${JSON.stringify(box)}`);
+				const height = await browser.evaluate<number>(
+					`document.querySelector("[data-subagents-list]").getBoundingClientRect().height`,
+				);
+				assert.ok(height <= 9 * 48 + 1, `capped: ${height}`);
 				await browser.screenshot(`${SHOTS}/subagents-crowd-list-${viewport.phone ? "phone" : "desktop"}.png`);
 				// The filter: by name.
 				await browser.click("[data-subagents-list] [data-subagents-filter]");
 				await browser.call("Input.insertText", { text: "agent-3" });
 				await browser.wait(
-					`[...document.querySelectorAll("[data-subagents-list] [data-subagents-rows] [data-subagents-row]")].map((r) => r.dataset.subagentsRow).join() === "main,agent-39,agent-38,agent-37,agent-36,agent-35,agent-34,agent-33,agent-32,agent-31,agent-30"`,
+					`[...document.querySelectorAll("[data-subagents-list] [data-subagents-rows] [data-subagents-row]")].map((r) => r.dataset.subagentsRow).join() === "agent-39,agent-38,agent-37,agent-36,agent-35,agent-34,agent-33,agent-32,agent-31,agent-30"`,
 				);
-				// A row opens its subagent's transcript in place.
+				// A row opens its subagent's transcript in place, once the popover, shorter now, has settled at its new place.
+				await browser.settled("[data-subagents-list]");
 				await browser.click('[data-subagents-list] [data-subagents-row="agent-39"] button');
-				await browser.wait(shown(`${host.header} [data-subagent-title="${made[38]}"]`));
-				// Its pill is selected; cut, "+N" is selected in its stead.
-				await browser.wait(`(() => {
-					const pill = document.querySelector('[data-subagents-chip="agent-39"]');
-					const holder = pill.hasAttribute("data-cut") ? document.querySelector("[data-subagents-hidden]") : pill;
-					return holder.hasAttribute("data-selected") && !document.querySelector("[data-subagents-main]").hasAttribute("data-selected");
-				})()`);
+				await browser.wait(`location.pathname.endsWith("/-/~c/${made[38]}")`);
 				assert.deepEqual(browser.errors, []);
 				assert.deepEqual(w.page.server.errors, []);
 			} finally {
@@ -502,7 +529,7 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await browser.click(`${host.root} [data-message]`);
 					await browser.call("Input.insertText", { text: "Spawn a helper" });
 					await browser.click(`${host.root} [data-composer-send]`);
-					await browser.wait(`document.querySelector('[data-subagents-chip="helper"]') !== null`);
+					await browser.wait(`document.querySelector("${host.root} [data-subagents-summary]") !== null`);
 					await browser.wait(
 						`document.querySelector("${host.root} [data-transcript]")?.textContent.includes("Noted.")`,
 					);
@@ -625,7 +652,7 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				// Back on the main conversation, its next answer is the mark: had the subagent's been written, the mark
 				// (which only rises) would have stayed at 5000.
 				await browser.back();
-				await browser.wait(`document.querySelector("${host.header} [data-subagent-title]") === null`);
+				await browser.wait(onMain(host));
 				await answer(w, w.deployFix, 2000);
 				await readMarkIs(w, 2000);
 				assert.deepEqual(browser.errors, []);

@@ -67,8 +67,8 @@ import {
 	WorkspacePages,
 	workspaceFaceOf,
 } from "@earendil-works/p4/v1/web/kit";
-import { memo, type ReactNode, useContext, useMemo, useState } from "react";
-import { SettingsNavigation } from "./contract.web.ts";
+import { memo, type ReactNode, useMemo, useState } from "react";
+import { AccountRows } from "./account-rows.tsx";
 import { ErrorLine } from "./error-line.tsx";
 import { OpensWithRow, useOpensWithChoices } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
@@ -123,7 +123,6 @@ function Face({
 	const kinds = kindsView.kind === "ready" ? kindsView.held.data.kinds : undefined;
 	const pages = useRegistry(WorkspacePages);
 	const me = useMe();
-	const navigation = useContext(SettingsNavigation);
 	const links = useLinks();
 	const [adding, setAdding] = useState(false);
 	// The lists below are memo parts given values made once per change of what they are made of (the rows, the kinds,
@@ -149,8 +148,14 @@ function Face({
 	const owner = me?.kind === "person" && me.owner;
 	return (
 		<div className={styles.face} data-things-workspace-settings={workspace}>
-			{navigation === "parent" ? <SettingsUp to={parent} /> : null}
+			<SettingsUp to={parent} />
 			{titled === "host" ? null : <Head parent={parentName} workspace={workspace} />}
+			{pi && me?.kind === "person" ? (
+				<>
+					<RowHeading>{t("you")}</RowHeading>
+					<AccountRows />
+				</>
+			) : null}
 			{shown === undefined ? null : (
 				<>
 					<RowHeading>{t("things")}</RowHeading>

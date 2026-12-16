@@ -31,6 +31,7 @@ import {
 	unknown,
 	ViewId,
 	viewer,
+	whileFollowed,
 } from "@earendil-works/p4/v1";
 import type { MachineId } from "@earendil-works/p4/v1/environments";
 import {
@@ -41,7 +42,7 @@ import {
 	SentMention,
 	ToolsAllowlist,
 } from "@earendil-works/p4/v1/harness";
-import { MentionPart } from "@earendil-works/p4/v1/mentions";
+import { defineMentionType, MentionPart } from "@earendil-works/p4/v1/mentions";
 import type { EntryId } from "@earendil-works/pi-durable";
 import { messages } from "./messages.ts";
 import { sessionsPlugin } from "./plugin.ts";
@@ -386,6 +387,18 @@ export const SessionWorkspace = sessionsPlugin.workspace("session", {
 	summary: SessionSummary,
 });
 
+/** What a session mention names: a session, by id. */
+export const SessionSubject = obj({ session: SessionId });
+
+/** What a session mention names (see `SessionSubject`). */
+export type SessionSubject = Static<typeof SessionSubject>;
+
+/**
+ * Sessions: the plugin's mention type (target §6, §18), so a message names another session ("as in @Fix login"); its
+ * agents read the session's name and path where they have a role there.
+ */
+export const SessionMention = defineMentionType(sessionsPlugin.id("session"), SessionSubject);
+
 /**
  * What a new session starts with where nothing else is chosen: its model, its location (`null`: This device's home),
  * whether it is shared (people from above see it), the view it opens with (`null`: its kind's first).
@@ -564,31 +577,30 @@ export type Returned = Static<typeof Returned>;
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
  * conversation of the session) with images as references, earlier pages and an image's bytes (Read), `submit` (Send:
  * every message, a turn, a steering message, a queued follow-up), `withdraw` (Send: a queued message taken back, only
- * by its sender), `returns` and `take` (Send: the caller's queued messages Stops withdrew, each taken back into a draft
- * once, on any device; answered at once) and `abort` (Stop). Its ticks are named like the agent thing's, so `admitBySessionAccess` grants
- * each one the caller's answer on A carries (Send and Stop include Read).
+ * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
+ * into a draft once, on any device) and `abort` (Stop). Its ticks are named like the agent thing's, so
+ * `admitBySessionAccess` grants each one the caller's answer on A carries (Send and Stop include Read).
  * Images travel as references (`ImageReference`), never as bytes: a window of screenshots would weigh megabytes. The
  * transcript plugin draws it.
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
-	version: 7,
+	version: 8,
 	params: { session: SessionId, conversation: ConversationKey },
 	hostAddress: ({ session }) => Session({ session }),
 	admission: obj({}),
-	state: { view: unknown() },
+	state: { view: unknown(), returned: whileFollowed(arr(Returned)) },
 	methods: {
 		entries: method(EntriesQuery, EntriesPage),
 		image: method(ImageRef, bytes()),
 		submit: method(Send),
 		withdraw: method(Withdraw, Withdrawal),
-		returns: method(obj({}), arr(Returned)),
 		take: method(obj({ item: int({ min: 1 }) }), bool()),
 		abort: method(),
 	},
 	ticks: {
 		read: { gives: ["view", "entries", "image"] },
-		send: { gives: ["submit", "withdraw", "returns", "take"] },
+		send: { gives: ["submit", "withdraw", "returned", "take"] },
 		stop: { gives: ["abort"] },
 	},
 });

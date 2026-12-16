@@ -6,6 +6,7 @@
 // edit reloads again. A rename of the notebook keeps its holder bound (no re-bind: the name is no part of the
 // admission) and every row object of its list, and a call sent right before it answers. The agent's tools are the
 // worker test's (`giving`).
+// p4-test: heavy (launches a copy of p4 or applies with builds: a few at once, scripts/test-plan.ts)
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -41,7 +42,7 @@ describe("the notes end to end", () => {
 		"shows a writer's note in a reader's open notebook live, also across a reload of the plugin",
 		BUILDS,
 		async () => {
-			const e = await kindE2E(context);
+			const e = await kindE2E(["notes"], context);
 			running = e;
 			const [ann, ben] = [await e.person("Ann"), await e.person("Ben")];
 			const thing = await e.thingIn(NotesKind.name, "Plan");
@@ -86,7 +87,7 @@ describe("the notes end to end", () => {
 
 describe("a notebook renamed", () => {
 	it("keeps its holder bound and its list's row objects, and a call sent right before it answers", async () => {
-		const e = await kindE2E(context);
+		const e = await kindE2E([], context);
 		running = e;
 		const ann = await e.person("Ann");
 		const thing = await e.thingIn(NotesKind.name, "Plan");

@@ -1,15 +1,15 @@
 // The agents' `open` tool (`open-tool.ts`) on a real session's worker with a faux model, called from a script (it is
-// behind code mode): a thing in the session is shown to the person whose message started the turn, named; its call's
-// details (written before it answers) name the thing and the author of the run's first entry; a thing at a place
-// elsewhere where the agents have a role is shown too; one they can't reach is refused with the one refusal (gone
-// alike), and so is one hidden in the session (a hidden row is no way in) whose home they have no role at; a turn
-// another session's agent started has nobody to show it to. Mutation rules: `test/mutations.ts` (`open-tool`).
+// behind code mode): a thing in the session is shown to everyone viewing it (emitted on the worker's `Shows`, which
+// every page showing the session hears through `ShownThings`), also from a turn no person started; its
+// call's details (written before it answers) name the thing; a thing at a place elsewhere where the agents have a role
+// is shown too; one they can't reach is refused with the one refusal (gone alike), and so is one hidden in the session
+// (a hidden row is no way in) whose home they have no role at. Mutation rules: `test/mutations.ts` (`open-tool`).
 
 import assert from "node:assert/strict";
 import { after, before, describe, it } from "node:test";
 import {
+	awaitWithContext,
 	BACKGROUND_CONTEXT as context,
-	type SessionId,
 	sessionOf,
 	uuidv7,
 	type WorkspaceId,
@@ -17,6 +17,7 @@ import {
 import { NotesKind } from "@earendil-works/p4/v1/notes";
 import { makeThing, makeWorkspace, Things } from "@earendil-works/p4/v1/server";
 import {
+	ids,
 	owner as machineOwner,
 	Place,
 	TEST_MODEL_PROVIDER,
@@ -27,10 +28,11 @@ import {
 	testHarness,
 	testServer,
 	thingsStore,
+	within,
 } from "@earendil-works/p4/v1/testing";
 import { fauxAssistantMessage, fauxText, fauxToolCall, withChordHost } from "@earendil-works/p4/v1/worker";
-import { INPUT_ENTRY } from "../contract.ts";
 import { OPEN_TOOL } from "../open-shown.ts";
+import { Shows } from "../shown-things.ts";
 import { thingsExtension } from "./world.ts";
 
 let t: TestServer;
@@ -84,29 +86,44 @@ async function script(code: string): Promise<{ readonly isError: boolean; readon
 }
 
 describe("open from a script", () => {
-	it("shows a thing in the session to the person who started the turn, its details naming them", async () => {
+	it("shows a thing in the session: emitted to every page viewing it", async () => {
 		const plan = await notebook(h.workspace, "Plan");
-		const { isError, text } = await script(`return await tools.pi__things__workspace__open({ thing: "${plan}" });`);
-		assert.equal(isError, false, text);
-		assert.deepEqual(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)), {
-			opened: true,
-			for: owner.name,
-		});
+		// Held while the call runs, as a page showing the session holds `ShownThings`.
+		await h.host.root(async (ctx) => {
+			const heard = Promise.withResolvers<unknown>();
+			await (await ctx.get(Shows, {})).shown.on(({ value }) => heard.resolve(value), ctx);
+			const { isError, text } = await script(
+				`return await tools.pi__things__workspace__open({ thing: "${plan}" });`,
+			);
+			assert.equal(isError, false, text);
+			assert.deepEqual(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)), { opened: true });
+			// A named wait: a call that emitted nothing fails at the case's deadline, naming it.
+			assert.deepEqual(await awaitWithContext(heard.promise, within("the shown thing", ctx)), { thing: plan });
+		}, context);
 	});
 
-	it("writes its details before answering: the thing and the asker (read from the run's first entry)", async () => {
+	it("shows a thing from a turn another session's agent started: no person asked", async () => {
+		const plan = await notebook(h.workspace, "From an agent");
+		scripted(`return await tools.pi__things__workspace__open({ thing: "${plan}" });`);
+		const harness = await h.harness(context);
+		const author = { kind: "agent", session: ids.session("elsewhere"), name: "Elsewhere" } as const;
+		const id = await harness.submit(undefined, { text: "go", requestId: uuidv7(), author }, context);
+		assert.equal((await (await harness.durable.submission(id, context))!.wait(context)).status, "done");
+		const { isError, text } = h
+			.results()
+			.filter(({ tool }) => tool === "codemode")
+			.at(-1)!;
+		assert.equal(isError, false, text);
+		assert.deepEqual(JSON.parse(text.slice(text.indexOf("{"), text.lastIndexOf("}") + 1)), { opened: true });
+	});
+
+	it("writes its details before answering: the thing", async () => {
 		const plan = await notebook(h.workspace, "Details");
 		const extension = await thingsExtension(h.host, context);
 		const tool = extension.tools!.find(({ name }) => name === OPEN_TOOL)!;
 		const written: unknown[] = [];
-		const first = 7;
-		const input = { kind: INPUT_ENTRY, data: { author: { kind: "person", person: owner.person, name: "Ann" } } };
-		// The parts of a tool call's api `open` uses: the live doc's run, the entry by id (read in a commit), details.
+		// The one part of a tool call's api `open` uses: its details.
 		const api = {
-			conversationId: 1,
-			snapshot: async () => ({ run: { first } }),
-			commit: async (change: (tx: object) => unknown) =>
-				change({ entry: async (id: number) => (id === first ? input : undefined) }),
 			details: async (value: unknown) => {
 				written.push(value);
 			},
@@ -115,11 +132,8 @@ describe("open from a script", () => {
 			structuredOutput: unknown;
 			details: unknown;
 		};
-		const details = { thing: plan, to: { person: owner.person, name: "Ann" } };
-		assert.deepEqual(
-			[answer.structuredOutput, answer.details, written],
-			[{ opened: true, for: "Ann" }, details, [details]],
-		);
+		const details = { thing: plan };
+		assert.deepEqual([answer.structuredOutput, answer.details, written], [{ opened: true }, details, [details]]);
 	});
 
 	it("refuses a thing elsewhere the agents can't reach, and a gone one, alike", async () => {
@@ -165,24 +179,12 @@ describe("open from a script", () => {
 		const there = await notebook(shared, "There");
 		const extension = await thingsExtension(h.host, context);
 		const tool = extension.tools!.find(({ name }) => name === OPEN_TOOL)!;
-		const input = { kind: INPUT_ENTRY, data: { author: { kind: "person", person: owner.person, name: "Ann" } } };
-		const api = {
-			conversationId: 1,
-			snapshot: async () => ({ run: { first: 1 } }),
-			commit: async (change: (tx: object) => unknown) => change({ entry: async () => input }),
-			details: async () => {},
-		};
+		const api = { details: async () => {} };
 		const answer = (await tool.execute({ thing: there } as never, api as never, withChordHost(h.host, context))) as {
 			structuredOutput: unknown;
 			details: unknown;
 		};
-		assert.deepEqual(
-			[answer.structuredOutput, answer.details],
-			[
-				{ opened: true, for: "Ann" },
-				{ thing: there, to: { person: owner.person, name: "Ann" } },
-			],
-		);
+		assert.deepEqual([answer.structuredOutput, answer.details], [{ opened: true }, { thing: there }]);
 	});
 
 	it("refuses a thing hidden in the session whose home the agents have no role at", async () => {
@@ -196,19 +198,5 @@ describe("open from a script", () => {
 		);
 		assert.equal(isError, false, text);
 		assert.match(text, new RegExp(`${hidden} is no thing you can reach`));
-	});
-
-	it("has nobody to show it to in a turn another session's agent started", async () => {
-		const plan = await notebook(h.workspace, "Agenda");
-		scripted(`return await tools.pi__things__workspace__open({ thing: "${plan}" }).catch((e) => e.message);`);
-		const harness = await h.harness(context);
-		const author = { kind: "agent", session: "s-other" as SessionId, name: "Other" } as const;
-		const id = await harness.submit(undefined, { text: "go", requestId: uuidv7(), author }, context);
-		assert.equal((await (await harness.durable.submission(id, context))!.wait(context)).status, "done");
-		const { text } = h
-			.results()
-			.filter(({ tool }) => tool === "codemode")
-			.at(-1)!;
-		assert.match(text, /nobody to show it to: this turn was not started by a person's message/);
 	});
 });

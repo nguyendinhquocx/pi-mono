@@ -3,10 +3,13 @@
 // ERNDL-1474's section "The window's states (macOS and Windows apps)" with ERNDL-1185's "Recovery" rows, shared with
 // the Windows app: the same states, events, effects and debug strings. Both run as
 // `apps/p4/plugins/host-bridge/spec/reference-window.ts`, whose traces (`conformance.json`, `windowTraces`)
-// this table passes (ConformanceTests.swift). The window model (PiWindowModel.swift) feeds it what happens (WebKit's
+// this table passes (ConformanceTests.swift). The window's page model (PageModel.swift) feeds it what happens (WebKit's
 // navigations, the command channel, the sign-in's scripts, the page's bridge, the person's Reload, Sign in and Show
 // anyway) and runs the effects it returns; how it derives the events from WebKit's is written there. The cover shows
-// the state's debug line while the page is not on screen, and the fallback's words and actions.
+// the state's debug line while the page is not on screen, and the fallback's words and actions. What the person's
+// Reload does in each state (View › Reload, ⌘R) is a fact of the state beside the table (`reload`), not an event: on a
+// page shown it is WebKit's reload in place, which the table follows as any navigation (a sign-in would leave
+// `/_p4/signed-in` in the history, where Back stops); under the cover it is the cover's Reload.
 //
 // Signing in follows p4 (owner, 2026-12-04): the Pi's data store keeps one sign-in per Pi in the origin's
 // `localStorage["pi.sign-in"]`, shared by the Pi's windows as by a browser's tabs. A window opens `/_p4/signed-in`
@@ -488,7 +491,7 @@ struct WindowMachine: Equatable {
 	/// Keeps `route` as the last known one if the window may load it after a sign-in: not under `/_p4/`, which only the
 	/// app's own steps use.
 	private mutating func learn(_ route: String?) {
-		guard let route, !route.hasPrefix("/_p4/") else { return }
+		guard let route, PageRoute.isRoute(route) else { return }
 		self.route = route
 	}
 }
@@ -839,6 +842,30 @@ enum WindowState: Equatable {
 		case .loading(let loading): loading.slow && loading.document
 		default: false
 		}
+	}
+
+	/// What the person's Reload (View › Reload, ⌘R) does in this state.
+	///
+	/// As a browser's: it loads again what is shown, retries on an error screen, never signs in or out. Nothing while
+	/// signed out (the cover offers Sign in) or while the window is already asking (signing in).
+	var reload: Reload? {
+		switch self {
+		case .shown: .inPlace
+		case .loading, .fallback, .measuring: .signIn
+		case .waitingForPi: .askAgain
+		case .connecting, .opening, .checking, .redeeming, .signedOut: nil
+		}
+	}
+
+	/// What the person's Reload does.
+	enum Reload: Equatable {
+		/// The web view reloads the page's address, in the same history entry: its new document is covered until it
+		/// says `ready`, as any commit's.
+		case inPlace
+		/// The cover's Reload: a sign-in with the kept sign-in, then the page's route (`Event.signInStarted`).
+		case signIn
+		/// The cover's Reload of a Pi that does not answer: the Pi is asked at once, never started.
+		case askAgain
 	}
 
 	/// Whether the page's answer about the pointer with the values numbered `sequence` counts: one with the values of

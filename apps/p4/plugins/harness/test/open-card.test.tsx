@@ -83,7 +83,7 @@ function thingPlace(places: ReadonlyMap<ThingId, WorkspaceId>): StandIn {
 }
 
 /**
- * A done `open` of Plan for Anna: with its live details, or (settled in a script) its arguments and turn alone. The
+ * A done `open` of Plan for Anna: with its live details, or (settled in a script) its arguments alone. The
  * details name Plan's home as entries written by an earlier `open` do: the card reads none of it.
  */
 function call(details: boolean, thing: ThingId = plan): ToolCall {
@@ -93,9 +93,7 @@ function call(details: boolean, thing: ThingId = plan): ToolCall {
 		args: { kind: "object", value: { thing } },
 		status: "done",
 		session,
-		...(details
-			? { details: { thing, workspace: p3, to: { person: ids.person("anna"), name: "Anna" } } }
-			: { turn: { kind: "person", person: ids.person("anna"), name: "Anna" } }),
+		...(details ? { details: { thing, workspace: p3, to: { person: ids.person("anna"), name: "Anna" } } } : {}),
 		output: "",
 		images: [],
 		diagnostics: [],
@@ -120,7 +118,7 @@ describe("the open card", () => {
 			const card = document.querySelector(`[data-things-shown="${plan}"]`);
 			assert.ok(card !== null, "the card, not Not available");
 			assert.ok(card.textContent?.startsWith("Plan") === true, card.textContent ?? "");
-			assert.ok(card.textContent?.includes("shown to Anna") === true, card.textContent ?? "");
+			assert.ok(card.textContent?.includes("shown") === true, card.textContent ?? "");
 			const open = card.querySelector<HTMLAnchorElement>("[data-things-shown-open]")?.getAttribute("href") ?? "";
 			assert.ok(open.startsWith(`/at/w/${session}/t/${plan}`), open);
 			assert.deepEqual(page.errors, []);

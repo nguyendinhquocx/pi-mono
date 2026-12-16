@@ -1,5 +1,6 @@
 // The page's entry, built into the base bundle: Chord's page host with p4's web modules and the base's page facet.
-// It renders the one slot, `PageRoot`, which the chrome plugin fills; everything else on the page is a plugin. Light
+// It renders the one slot, `PageRoot`, which the chrome plugin fills (a notice with the command line's repair while
+// none does); everything else on the page is a plugin. Light
 // and dark follow the system through Elanor's tokens, so Chord's own themes are off.
 //
 // Signing in: the token a sign-in provider's route left in `localStorage` goes as the link's second subprotocol (the
@@ -11,9 +12,12 @@
 // page is one started without a token.
 //
 // The service worker (`public/sw.js`) keeps the page and its code so the app starts without the network.
+//
+// Every report of Chord's page goes to the console; a plugin's web facet that failed to load also goes to the server
+// (`page-plugins.ts`), so the owner and the agents see it beside the build failures.
 
 import "./page.css";
-import { HostProvider } from "@earendil-works/chord/react";
+import { HostProvider, useHost } from "@earendil-works/chord/react";
 import { startPage } from "@earendil-works/chord/web";
 import * as ElanorMarkdown from "@earendil-works/elanor-markdown/react";
 import * as Elanor from "@earendil-works/elanor-react";
@@ -36,7 +40,9 @@ import {
 } from "../app.ts";
 import { thingsPageFacet } from "../things/page-registries.ts";
 import { pageEngines } from "./engines.ts";
+import { NoRoot } from "./no-root.tsx";
 import { type ConnectionFeed, pageFacet } from "./page-facet.ts";
+import { pagePluginReports } from "./page-plugins.ts";
 import { SignedOut } from "./signed-out.tsx";
 import { TooOld } from "./too-old.tsx";
 import { WEB_MODULES } from "./web-modules.ts";
@@ -98,10 +104,15 @@ async function stillSignedIn(token: string): Promise<boolean> {
 	return false;
 }
 
-/** The page: the chrome's root once its plugin loaded. */
+/**
+ * The page: the chrome's root once its plugin loaded. It renders after the first load (`startPage`'s `render`), so a
+ * usable `PageRoot` without a value means no plugin fills it: the notice then, never a blank page.
+ */
 function Root() {
+	const host = useHost();
 	const Page = useRegistry(PageRoot);
-	return Page === undefined ? null : <Page />;
+	if (Page !== undefined) return <Page />;
+	return host.usableRegistry(PageRoot) === undefined ? null : <NoRoot />;
 }
 
 // The head read the page's sign-in once and ran the plugins' signed-out scripts by that read (`HEAD_SIGNED_OUT`): the
@@ -134,6 +145,7 @@ if (!("navigation" in window)) {
 
 /** Starts the page signed in with `token`: what its link and its Sign out use, whatever storage keeps later. */
 function start(token: string): void {
+	const reports = pagePluginReports();
 	void startPage<P4Principal>({
 		connect: () =>
 			new WebSocket(`${location.origin.replace(/^http/, "ws")}/chord`, [LINK_PROTOCOL, `${TOKEN_PROTOCOL}${token}`]),
@@ -149,7 +161,12 @@ function start(token: string): void {
 			connection = state;
 			setConnection?.(state);
 		},
+		onError: (error) => {
+			console.error("chord page:", error);
+			if (error.kind === "plugins") reports.failed(error.failed);
+		},
 		render: (host) => {
+			reports.started(host);
 			show(
 				<HostProvider host={host}>
 					<PageCommandScope>

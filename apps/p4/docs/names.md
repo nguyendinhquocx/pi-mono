@@ -24,6 +24,9 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 | interface | a contract many kinds implement (`<plugin>Plugin.interface`: `pi.environments.machine`) | family, trait |
 | kind hooks | a kind's server hooks (`making`, `made`, `deleted`, `workspaceGone`), registry `KindHooks` | thing hooks |
 | fixed thing, starter thing | what a workspace kind's `making` answers (`WorkspaceThing`): fixed stays, a starter may go | seeds |
+| keyed thing | a thing made with a `key` (`makeThing(..., { key })`): its id derives from the key, so a delete and a make again keep the id | kept thing (for any keyed one), stable thing |
+| kept thing, keeper | a keyed thing a plugin (its keeper, `keptBy`) keeps in step with an entry of a config file (`kept`: keeper, layer, file); only server code removes it, nobody moves it out of Pi | managed thing, marked thing (a mark is a person's value on a row) |
+| a thing named by key | a config file's `{ "thing": "<kind>:<key>" }` (a keyed thing) or `{ "thing": "<kind>" }` (a kind's seeded thing): `ThingByKey`, read once where it is applied | thing reference (a reference is Chord's held object) |
 | link | a thing's place in a workspace; shown below unless hidden | share, attach |
 | party | whom a role is given to: a person, a group, a session's agents (`agent:S`) | principal, member |
 | role | a party's rung at a place or on a thing; a plugin role is an extra on a row (`plugin().role`) | permission level |
@@ -63,18 +66,20 @@ table, query, list) mean what `packages/chord/docs/design.md` §2 says. A new wo
 | alias | the name an MCP server's tools go by (`mcp__<alias>__<tool>`): a server thing's own (`McpServerKind`'s `alias`, its name while unset), an `mcp.json` entry's name in the file. Names tools only, never the sign-in | tool name, nickname, namespace (pi-mcp's word for the tools' prefix) |
 | server key | which sign-in an MCP server by URL uses (`McpServerKey`, `serverKey`): its alias's namespace and its address, and the machine for a loopback address; a thing whose key a file's entry has replaces that entry | server id, credential key |
 | view | one way to show a target (thing, workspace, person, group); a kind has 0 to n | pane, panel |
-| app | draws the whole main area (`appView`) where the address names it or a place opens with it; a listed one (the default) is offered by the switcher, the app tiles and Opens with | view |
-| app choice | an app named in the address by `?app=<app>` (a switcher entry, a tile, a row's "Open in <App>"): moves from there stay in it until one reaches a workspace opening with another app | override, pick |
+| app | draws the whole main area (`appView`) where the address names it or a place opens with it; a listed one (the default) is offered by Switch app, the corner button, the app tiles and Opens with | view |
+| modal route | a registered page part drawn over the main area, named by `?modal=<id>[/<piece>]` (`modalRouteView`, `<plugin>Plugin.modalRoute(short)`, its id a `ModalRouteId`): one at a time, over whatever page shows, one history entry (the person's settings, `pi.chrome.me`) | overlay (any modal layer, the commands' word), modal (Elanor's component, a scope's modality), panel, dialog, layer |
+| app choice | an app named in the address by `?app=<app>` (Switch app, a tile, a row's "Open in <App>"): moves from there stay in it until one reaches a workspace opening with another app | override, pick |
 | app link | a link to a target from where it is drawn (`useLinks`): in the app drawing the page, but a workspace whose own Opens with names another app opens in that app; moves go the same way (`appOfLink`) | |
 | arrival address | a target's address by its ids alone, `/at/w/<ws>…` with `?from=<app>`, what a link writes; the page replaces it in place with the full address once the target's `Locate` answers | short link |
 | destination | where a link or a move to a target asks to go (`Destination`: the drawing app's piece, Settings, an app, a view, the target's defaults) | intent, face |
-| piece | a view's or app's own part of the address, after `/-/` | route state |
+| piece | a view's or app's own part of the address, after `/-/` (a modal route's: after its id in `?modal=`) | route state |
 | view host | the page part that resolves and draws a target's view (`ViewHostProvider`, `HostedView`; `useLinks().open` asks the nearest) | router |
 | component | a React component offered to others (`<plugin>Web.component`), no `View` suffix (`PaneLayout`) | widget |
 | layout | the pane grid: splits, tabs, chips on a phone | |
-| chrome | the page's frame: title bar, app switcher, account | shell |
-| title bar | the window's one top row, the chrome's: beside an app window's controls, filled by the page's items (`TitleBarItem`, `TitleBarTitle`) | top bar, header, toolbar |
+| chrome | the page's frame: title bar, statuses, account | shell |
+| title bar | the window's one top row, the chrome's: beside an app window's controls, the statuses and the account at its end, the page's items where it gives any (`TitleBarItem`); no title | top bar, header, toolbar |
 | ⋯ (the bar's) | where the title bar folds the items that don't fit: a popover on a desktop, a sheet on a phone | overflow menu, more, drawer |
+| plugin source | where plugins come from besides the Pi's plugin folders: an npm package, a git repository or a folder, added on the Plugins page ("Add plugin"), by `p4 plugin install`, an agent's tool, or listed in `pi.json`'s `plugins.sources` (target §21, "Plugin sources") | package, extension, repository (for the source itself) |
 
 ## The root on the page
 
@@ -110,12 +115,12 @@ Examples are from `apps/p4/plugins/notes/` unless named.
 
 Every name a plugin declares, and every name it puts in a space plugins share, is its plugin name, a dot and a short
 name (`pi.notes.notes`), made by its maker in `plugin.ts`, `notesPlugin = plugin("pi.notes")`
-([target-api.md](target-api.md) §2, "Names"). A plugin name is plain: dot-separated parts, its author's to make
-unique (`acme.polls`; dots namespace it); a built-in's is `pi.<folder>`, the base's own names are `pi.<short>`, and no
-plugin is named `pi`. **`pi.` is reserved for pi core** (the base, the built-in plugins and Durable, whose own are
-`pi.user`, `pi.generation`, ...): other plugins never name anything `pi.…`. This is a convention, not checked. No
-`package.json` names a plugin, and nothing checks at registration that a plugin declares only its own names: a clash
-shows as Chord's "served twice" or a registry's duplicate report.
+([target-api.md](target-api.md) §2, "Names"). A plugin name is plain: dot-separated parts, at most 128 characters (a
+view id is at most 256), its author's to make unique (`acme.polls`; dots namespace it); a built-in's is `pi.<folder>`,
+the base's own names are `pi.<short>`, and no plugin is named `pi`. **`pi.` is reserved for pi core** (the base, the
+built-in plugins and Durable, whose own are `pi.user`, `pi.generation`, ...): other plugins never name anything `pi.…`.
+This is a convention, not checked. No `package.json` names a plugin, and nothing checks at registration that a plugin
+declares only its own names: a clash shows as Chord's "served twice" or a registry's duplicate report.
 
 **Kebab case.** Every part of a plugin name and every short name made through `<plugin>Plugin.x(short)` (kinds,
 workspace kinds, interfaces, stores, tables, documents, registries, jobs, marks, Selections, entries, views, apps, ids,
@@ -148,9 +153,10 @@ order, by `PluginPath`.
 | messages | namespace = the plugin name (`notesPlugin.messages(catalog)`; a second catalog `<name>.<short>`); keys are names, never English | `noNote` (`messages.ts`) |
 | a kind's tool | its verb (kebab case), installed under the kind's (or interface's) agent form, `<agent form>__<verb>`: the declared name with `.` written `__` and `-` written `_` (`agentKind`, `agentTool`; names start with a letter, so two never meet in one script identifier); its namespace is the agent form, so scripts call `tools.<agent form>__<verb>()` or, dotted, `tools.pi.notes.notes.add()` | `pi__notes__notes__add`, `acme__tally__tally__add`; a part's own `pi__providers__model_provider__models` |
 | an MCP server's tool (the one exception) | as pi names MCP tools: `mcp__<server>__<tool>` (pi-mcp's `createMcpToolName`) in a namespace of its own per server, `mcp__<server>`; `<server>` is the server thing's alias, its name unless set (letters and digits, one `_` between words, at most 30 characters), the nearest of several with one alias keeping it and each other one a short hash of its id after it (so a nearer server of the same alias takes the plain name over: a script's `mcp__github__…` then calls it). A server of an `mcp.json` file (the MCP files kind) is named by its name in the file the same way, one namespace for that name at every location the session works at, a call going to the one at the caller's location; the things name theirs first, and a file's server whose part a thing has gets a short hash of its name after it. A part's tool in a namespace of its own is named under that namespace, which must be an MCP server's; a plugin's name never starts with `mcp` (its agent forms would read as MCP tools) | `mcp__github__list_issues`, `mcp__github_3fa9c1__list_issues` |
-| another tool (direct, always installed) | `<noun>__<verb>`: the noun is the plugin's name, or what the tool works on (scripts call `tools.<noun>.<verb>()`); direct tools keep Durable's names | `walk__wait`, `counter__peek`; `read`, `bash` |
+| another tool (direct, always installed) | `<noun>__<verb>`: the noun is the plugin's name, or what the tool works on (scripts call `tools.<noun>.<verb>()`); direct tools keep Durable's names | `walk__wait`, `counter__peek`, `docs__list`; `read`, `bash` |
+| a doc (the agents' docs tools) | Pi Roam's own `pi:<topic>` (no plugin is named `pi`, so they never meet a plugin's); a plugin's README its plugin name, each `docs/<topic>.md` `<name>:<topic>` (topics kebab case); a section of a doc `h<n>`, its heading's index in the doc (`h0` the text before the first heading) | `pi:pi-roam`, `pi.notes`, `pi.notes:sharing`, `h12` |
 | files | `server.ts`, `worker.ts`, `web.tsx`; `plugin.ts` (the maker), `contract.ts` (shared), `contract.<host>.ts`; `store.ts`, `messages.ts`, `<thing>-view.tsx`; one file per concept | `notes/` |
-| view id, app id | the kind's name while it has one view, else `<name>.<view>`; an app `<name>.app`; made once in `contract.ts` as an exported token, `<What>View` or `<What>App`, that everything naming it imports (its component named apart: `NotesScreen`, `CodingAppView`) | `export const NotesView = notesPlugin.view("notes")`, `SessionView` (`pi.transcript.session`), `CodingApp` (`pi.coding.app`) |
+| view id, app id, modal route id | the kind's name while it has one view, else `<name>.<view>`; an app `<name>.app`; a modal route `<name>.<what>`; made once in `contract.ts` (a modal route's in `contract.web.ts`) as an exported token, `<What>View`, `<What>App` or `<What>ModalRoute`, that everything naming it imports (its component named apart: `NotesScreen`, `CodingAppView`, `MeModalRoutePart`) | `export const NotesView = notesPlugin.view("notes")`, `SessionView` (`pi.transcript.session`), `CodingApp` (`pi.coding.app`), `MeModalRoute` (`pi.chrome.me`) |
 | test hook | `data-<what>` on what a browser test finds | `data-pane-layout` (`layout/`) |
 | route | under `/x/<name>/`, made by `notesPlugin.route(path)` (sign-in serves under `/_p4/sign-in/`, a base path) | `/x/pi.notes/export` |
 | a name in a shared space | `<name>.<short>` through `<plugin>Plugin.id(short)`: page slots and localStorage keys, list screen ids, Durable extension and signal names, store owners (the harness's Durable storage), telemetry counters, `PluginError` codes; a key of a name and other parts joined by `:` | `thingsPlugin.id("world-computes")`, `pollsPlugin.id("closed")` |

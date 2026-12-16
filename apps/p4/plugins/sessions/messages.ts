@@ -12,6 +12,9 @@ export const messages = sessionsPlugin.messages({
 		defaultsHidden:
 			"Disabled here: new sessions here start from the built-in defaults (no model chosen, your home folder, shared).",
 		sessionTitle: "Session",
+		// The session mention type's group in the `@` list and what a screen reader says its chip is.
+		sessionsTitle: "Sessions",
+		sessionMention: "session",
 		fixedLine: "Part of this session: it can't be removed or moved.",
 		tickRead: "Read",
 		tickSend: "Send",
@@ -37,7 +40,7 @@ export const messages = sessionsPlugin.messages({
 		noModelMember: "No model yet. An owner of this Pi signs in to a provider.",
 		signIn: "Sign in",
 		/** Between the first-login ask's secondary way in and Sign in. */
-		or: "or",
+		orSeparator: "or",
 		loginTitle: "Models",
 		disconnect: "Disconnect",
 		disconnectTitle: (name: string) => `Disconnect ${name}?`,
@@ -50,8 +53,8 @@ export const messages = sessionsPlugin.messages({
 		whereItWorks: "Where it works",
 		thisDevice: "This device",
 		machineFolder: (first: string, second: string) => `${first} · ${second}`,
-		/** A location in a sentence: "~/webshop on build-box". */
-		folderOn: (folder: string, machine: string) => `${folder} on ${machine}`,
+		/** A location in a sentence: "webshop on build-box", the word between the folder and the machine. */
+		onJoiner: "on",
 		machineHeading: "Machine",
 		folderOnMachine: (machine: string) => `Folder on ${machine}`,
 		machineOffline: "offline",
@@ -65,10 +68,9 @@ export const messages = sessionsPlugin.messages({
 		back: "Back",
 		// Where a session runs (`session-location.tsx`).
 		whereItRuns: "Where it runs",
-		fromNextRun: "from the next run",
 		// The agents' edit of their session's card (`web.tsx`): a move, or the settings it changes.
 		cardMoving: "Moving to",
-		cardMoved: "From the next run in",
+		cardMoved: "Moved to",
 		cardEditing: "Changing",
 		cardEdited: "Changed",
 		cardEditedTimes: (count: number) => `Changed the session ${count} times`,

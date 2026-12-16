@@ -1,12 +1,12 @@
 // The rail's views (`rail-view.tsx`, `rail-row-view.tsx`, `rail-menu.tsx`, `rail-dialogs.tsx`) in the coding app on
 // page stand-ins (`coding-stand-ins.tsx`), with the exact history moves of each step: a place's Settings from its ⋯ in
-// one step; a project's + with Session opening the start screen there, Back returning; one header row (+ New alone, no
-// rail menu), no headings, each session once, sessions then places then things (on by the rail foot's things switch);
+// one step; a place's and a session's row dragged as their mentions, with their address; a project's + with Session opening the start screen there, Back returning; search and then + New (no rail
+// menu), no headings, each session once, sessions then places then things (on by the rail foot's things switch);
 // + New opens the add sheet at once (Recommended first), Back closes it; a place opening with another app: its icon
 // labelled, a click on it leaves the coding app for that app in one step, Back returns, a session below it stays in the
 // coding app with no "Open in" in its ⋯, its link by id at once and its mark once its own facts are in; a level's
-// sessions all shown, newest first; a plugin's
-// section, its rows open and have their menus, the main area's gear opens the Settings face and Back returns; a
+// sessions all shown, newest first; archiving the shown session opens the one below it in place; a plugin's
+// section, its rows open and have their menus, a row menu's Settings opens the Settings face and Back returns; a
 // plugin's thing rows and sessions below a folded place have their menus, Hide on a shown override thing with things
 // off; a plugin's thing in a folded session linked as the rail knows it; a folded session renamed from its menu; a
 // redesign replacing `RailView` with `replaces`. The rest in a browser on the real server: `rail-view.test.ts`
@@ -15,13 +15,16 @@
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
-import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { mentionPart, WorkspaceMention } from "@earendil-works/p4/v1/mentions";
+import { SessionMention, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { DESKTOP, ids, PHONE, Place, type Viewport } from "@earendil-works/p4/v1/testing";
 import type { PageStandIns } from "@earendil-works/p4/v1/testing/page";
 import { CodingToolsKind } from "@earendil-works/p4/v1/tools";
-import { waitFor } from "@testing-library/dom";
+import { droppedMentions } from "@earendil-works/p4/v1/web/mentions";
+import { fireEvent, waitFor } from "@testing-library/dom";
 import { agentOf } from "../../../test/agent-stand-in.ts";
 import { at, codingStandIns, LOOSE, P3, PI, sessionPlace } from "../../../test/coding-stand-ins.tsx";
+import { dragData } from "../../../test/drag-data.ts";
 import { pathTo } from "../../../test/page-tools.ts";
 import codingDeepPins from "../../../test/plugins/coding-deep-pins/web.tsx";
 import codingPins from "../../../test/plugins/coding-pins/web.tsx";
@@ -60,6 +63,26 @@ describe("the rail", () => {
 			],
 			"Settings opens in one step: its arrival address pushed, then replaced by the full address",
 		);
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("drags a place's row as its workspace mention, a session's as its session mention, with the row's address (desktop)", async () => {
+		page = await codingStandIns({ address: at([PI]), viewport: DESKTOP, builtIns: ["sessions"] }, context);
+		const dragged = async (selector: string) => {
+			const data = dragData();
+			fireEvent.dragStart(await present(selector), { dataTransfer: data });
+			return { data, dropped: droppedMentions(data as DataTransfer) };
+		};
+		const place = await dragged(`[data-coding-row='${P3}']`);
+		assert.deepEqual(place.dropped, {
+			from: P3,
+			mentions: [mentionPart(WorkspaceMention, { workspace: P3 }, "p3")],
+		});
+		const address = new URL(document.querySelector<HTMLAnchorElement>(`[data-coding-row='${P3}']`)!.href).href;
+		assert.equal(place.data.getData("text/uri-list"), address);
+		assert.equal(place.data.getData("text/plain"), address);
+		const session = await dragged(`[data-coding-row='${LOOSE}']`);
+		assert.deepEqual(session.dropped?.mentions, [mentionPart(SessionMention, { session: LOOSE }, "Loose ends")]);
 		assert.deepEqual(page.errors, []);
 	});
 });
@@ -110,7 +133,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 		});
 
 		// Mario, 2026-12-08: the rail was four rows of chrome, headings, Active repeating the session, a tree-hide button.
-		it(`draws + New and its ⋯ alone on top, no headings, each session once; the foot's switch shows things (${form})`, async () => {
+		it(`draws search above + New and its ⋯, no headings, each session once; the foot's switch shows things (${form})`, async () => {
 			page = await codingStandIns(
 				{
 					address: at([PI, LOOSE]),
@@ -125,8 +148,9 @@ for (const viewport of [DESKTOP, PHONE]) {
 				? "[data-coding-drawer] [data-coding-rail]"
 				: "[data-coding-sidebar] [data-coding-rail]";
 			await present(`${rail} [data-coding-row='${P3}']`);
-			// One row: + New and its ⋯ (no rail menu); nothing else above the rows.
-			const top = document.querySelector(rail)!;
+			await present(`${rail} input[aria-label="Search messages"]`);
+			// With search blank, + New and its ⋯ share one row above the sections.
+			const top = document.querySelector(`${rail} [data-coding-browse]`)!;
 			assert.deepEqual(
 				[...top.children].map((e) => e.tagName + ((e as HTMLElement).dataset.codingSection ?? "")),
 				["DIV", "SECTIONpi.coding.places"],
@@ -268,6 +292,37 @@ describe("a level's sessions", () => {
 		assert.deepEqual(linesAtPi(), [...NEWER, LOOSE, P3]);
 		assert.deepEqual(page.errors, []);
 	});
+
+	it("archiving the shown one opens the one below it in its place; another's archive moves nothing (desktop)", async () => {
+		const inPi = NEWER.map((session, i) => ({
+			...sessionPlace(session, `S${i + 1}`),
+			facts: { touchedAt: ids.epochMs(100 - i) },
+		}));
+		page = await codingStandIns(
+			{
+				address: at([PI, NEWER[1]!]),
+				viewport: DESKTOP,
+				inPi,
+				answers: (call) => (call.method === "archiveWorkspace" ? { archived: true } : undefined),
+			},
+			context,
+		);
+		const archive = async (session: string) => {
+			await page!.user.click(await present(`[data-coding-item='${session}'] [data-coding-more]`));
+			await page!.user.click(await present("[data-coding-menu] [data-coding-action='pi.coding.archive']"));
+			await waitFor(() => assert.ok(document.querySelector("[data-coding-menu]") === null, "the menu closed"));
+		};
+		const before = page.log.moves.length;
+		await archive(NEWER[4]!);
+		assert.equal(page.log.moves.length, before, "not the shown one: no move");
+		await archive(NEWER[1]!);
+		await waitFor(() => assert.equal(page!.history.url, at([PI, NEWER[2]!])));
+		assert.ok(
+			page.log.moves.slice(before).every((move) => move.kind === "replace"),
+			"in place: Back never returns to it",
+		);
+		assert.deepEqual(page.errors, []);
+	});
 });
 
 // A place opening with another app links by its id at once (the page resolves the app on arrival); its mark waits for
@@ -344,8 +399,7 @@ for (const viewport of [DESKTOP, PHONE]) {
 			await waitFor(() => assert.ok(document.querySelector("[data-coding-action]") === null, "the menu closed"));
 			if (viewport.phone)
 				await waitFor(() => assert.ok(document.querySelector("[data-coding-drawer] [data-coding-rail]") === null));
-			// The session's header has no gear: its row menu's Settings opens its Settings face; Back returns.
-			assert.ok(document.querySelector("[data-coding-settings-gear]") === null, "no gear");
+			// Its row menu's Settings opens its Settings face; Back returns.
 			const here = page.history.url;
 			await openRail(page, viewport);
 			await page.user.click(await present(`${rail} [data-test-pinned] [data-coding-more]`));

@@ -12,10 +12,9 @@ import {
 	forbidden,
 	type P4Principal,
 } from "@earendil-works/p4/v1";
-import { ThisDevice } from "@earendil-works/p4/v1/environments";
-import { type ApplyResult, OneThing, ServerRuntime, Things } from "@earendil-works/p4/v1/server";
-import { machineAnswer, machineAvailable } from "@earendil-works/p4/v1/server/environments";
+import { type ApplyResult, ServerRuntime } from "@earendil-works/p4/v1/server";
 import { AgentPlugins } from "./agent-contract.ts";
+import { agentsHoldWork } from "./contract.server.ts";
 import { messages } from "./messages.ts";
 import { restartSupervised } from "./restart.ts";
 
@@ -40,15 +39,13 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 			const runtime = self.registry(ServerRuntime);
 			/** Refuses unless the session's agents hold Work on This device. */
 			const mayControl = async (ctx: Ctx<P4Principal>) => {
-				const device = (await ctx.get(OneThing, { kind: ThisDevice.name })).thing.value;
-				const agents = { kind: "agent", session } as const;
-				// A session's id is its workspace's.
-				const answer =
-					device === "" ? undefined : await machineAnswer(await ctx.get(Things, {}), session, device, agents, ctx);
-				if (!machineAvailable(agents, answer)) throw forbidden(NO_WORK, { message: messages.message("noWork") });
+				if (!(await agentsHoldWork(session, ctx)))
+					throw forbidden(NO_WORK, { message: messages.message("noWork") });
 			};
 			return {
 				started: constant(STARTED),
+				failedStarts: constant([...runtime.value.failedStarts]),
+				log: constant(runtime.value.log),
 				apply: async (_args, ctx) => {
 					await mayControl(ctx);
 					const applied = await runtime.value.apply(ctx);
@@ -56,7 +53,7 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 				},
 				restart: async (_args, ctx) => {
 					await mayControl(ctx);
-					return restartSupervised(runtime.value, NO_SUPERVISOR);
+					return restartSupervised(runtime.value, NO_SUPERVISOR, ctx);
 				},
 			};
 		},

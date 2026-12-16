@@ -27,10 +27,13 @@ export const catalog = {
 		tickChange: "Gruppe verwalten",
 		notOffered:
 			"Diese Person kann hier nicht hinzugefügt werden: Weise ihr zuerst eine Rolle an einem gemeinsamen Ort zu oder lade sie ein.",
+		groupNotOffered:
+			"Dieser Gruppe kann gerade kein neuer Zugriff gewährt werden. Wähle eine andere Person oder Gruppe.",
 		markBelow: "Hier wurde bereits ein neuerer Wert gespeichert.",
 		groupNotManaged: "Die Mitglieder dieser Gruppe werden von ihrer Verwaltung geändert, nicht hier.",
 		ownersOnly: "Nur Eigentümer können das tun.",
 		ownerNotRemoved: "Eigentümer können hier nicht entfernt werden.",
+		personPluginManaged: "Diese Person wird von einem Plugin verwaltet.",
 		machineOwnerStays: "Der eigene Eigentümer dieses Pi bleibt Eigentümer: Der Eigentümer-Link meldet ihn an.",
 		fromAboveOnly: "Nur geerbte Dinge können hier deaktiviert oder aktiviert werden.",
 		staysPrivate: "Dies bleibt privat, solange seine Agenten außerhalb davon eine Rolle haben.",
@@ -60,6 +63,13 @@ export const catalog = {
 		makeRefused: "Dies konnte nicht erstellt werden: Inzwischen hat sich etwas geändert. Versuche es erneut.",
 		keptArchived: "Dies ist archiviert. Stelle es wieder her, um es erneut zu verwenden.",
 		fixedStays: "Dies gehört zu seinem Arbeitsbereich: Es kann nicht entfernt oder verschoben werden.",
+		keptStaysPi: (file: string) =>
+			`Festgelegt in der Datei ${file} dieses Pi. Bearbeite die Datei, um es zu ändern oder zu entfernen.`,
+		keptStaysAdmin: (file: string) => `Vom Administrator dieses Rechners in ${file} festgelegt.`,
+		keptStaysOrganization: (file: string) => `Von deiner Organisation in ${file} festgelegt.`,
+		staleConfig: "Die Konfigurationsdatei hat sich inzwischen geändert: Der neuere Stand gilt.",
+		keptOtherwise: "Ein anderes Ding hat diese Kennung bereits: Es wird nicht aus dieser Datei übernommen.",
+		keptChanged: "Dies wird nicht mehr aus dieser Datei übernommen.",
 		requirementLost:
 			"Dies konnte nicht erstellt werden: Eine Voraussetzung steht dir nicht mehr zur Verfügung. Versuche es erneut.",
 		aThing: "Ein Ding",
@@ -70,6 +80,47 @@ export const catalog = {
 			"Diese Gruppe gehört zu einem anderen Arbeitsbereich: Sie kann nur dort und darunter verwendet werden.",
 		notHere: "Dies ist nicht hier.",
 		close: "Schließen",
+		policyNoMake: (by: string) =>
+			by === "organization"
+				? "Die Richtlinie deiner Organisation erlaubt nicht, dies zu erstellen."
+				: "Die Geräterichtlinie erlaubt nicht, dies zu erstellen.",
+		policyNotListed: (by: string) =>
+			by === "organization"
+				? "Die Richtlinie deiner Organisation erlaubt nur, was ihre Dateien aufführen."
+				: "Die Geräterichtlinie erlaubt nur, was ihre Dateien aufführen.",
+		policyNotAllowed: (by: string) =>
+			by === "organization"
+				? "Von der Richtlinie deiner Organisation nicht erlaubt"
+				: "Von der Geräterichtlinie nicht erlaubt",
+		policyBeingChecked: "Wird geprüft",
+		policyInvalid: (by: string) =>
+			by === "organization"
+				? "Die Richtlinie deiner Organisation dafür kann nicht angewendet werden, daher ist es nicht verfügbar."
+				: "Die Geräterichtlinie dafür kann nicht angewendet werden, daher ist es nicht verfügbar.",
+		policyGone: "Dies gibt es nicht mehr.",
+		policyUnregistered: "Nicht verfügbar, solange sein Plugin nicht geladen ist.",
+		policyLocked: (by: string) =>
+			by === "pi"
+				? "In pi.json festgelegt"
+				: by === "organization"
+					? "Von der Richtlinie deiner Organisation festgelegt"
+					: "Von der Geräterichtlinie festgelegt",
+		policyUnavailable: "Die Richtlinie ist noch nicht angewendet. Versuche es gleich noch einmal.",
+		policyNotAppliedHere: "Hier nicht angewendet",
+		policyBeingApplied: "Wird angewendet",
+		policyNotApplied: (by: string) =>
+			by === "pi"
+				? "pi.json kann nicht angewendet werden"
+				: by === "organization"
+					? "Die Richtlinie deiner Organisation kann nicht angewendet werden"
+					: "Die Geräterichtlinie kann nicht angewendet werden",
+		policyLayerUnreadable: (by: string) =>
+			by === "organization"
+				? "Die Richtlinie deiner Organisation kann nicht gelesen werden: Was sie einschränkt, ist nicht verfügbar."
+				: "Die Geräterichtlinie kann nicht gelesen werden: Was sie einschränkt, ist nicht verfügbar.",
+		policyBadMatcher: "Keine Webadresse mit Host: Die Art ist nicht verfügbar.",
+		policyWorkspaceKind: "Arten von Arbeitsbereichen können nicht eingeschränkt werden.",
+		policyNotRestrictable: "Diese Art kann nicht eingeschränkt werden.",
 		renameFailed: (why: string) => `Das hat nicht funktioniert: ${why}`,
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

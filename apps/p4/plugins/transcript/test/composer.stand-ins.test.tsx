@@ -39,22 +39,18 @@ const ANSWERS: StandInAnswers = ({ method, args }) => {
 	switch (method) {
 		case "check":
 			return (args as { mentions: unknown[] }).mentions.map(() => "readable");
-		case "returns":
-			return [...returned];
-		case "take": {
-			// One take wins, as the worker's commit does.
-			const at = returned.findIndex(({ item }) => item === (args as { item: number }).item);
-			if (at < 0) return false;
-			returned.splice(at, 1);
-			return true;
-		}
+		case "take":
+			// Let through at once, unless a case holds this item's take.
+			return held.get((args as { item: number }).item)?.promise.then(() => null) ?? null;
 		default:
 			return null;
 	}
 };
 
-/** The reader's queued messages a Stop withdrew, as the worker keeps them (`ReturnsDoc`): a case that stops sets them. */
-const returned: { item: number; said: string; mentions: [] }[] = [];
+/** The takes a case holds back, by item, until it resolves them. */
+const held = new Map<number, PromiseWithResolvers<void>>();
+
+afterEach(() => held.clear());
 
 /**
  * The probe's page on Deploy fix at `query`, drawn: the reader's ticks on its conversations (`ticks`), Anna in its
@@ -358,17 +354,57 @@ describe("the composer on page stand-ins", () => {
 		}
 	});
 
+	// Astra, review round 3: the Stop's record is written after the run ended, after the busy changes the composer
+	// asked on; it must still arrive.
 	it("puts the reader's own queued messages a Stop withdrew back into the draft, in queue order, each once", async () => {
 		await opened("");
 		await present("[data-composer] [data-message]");
-		assert.ok(calls("returns").length >= 1, "asked as it mounts");
-		returned.push({ item: 7, said: "use pnpm", mentions: [] }, { item: 9, said: "and run the tests", mentions: [] });
-		// The Stop's run end: the composer asks again.
 		await probe().busy({ on: true }, context);
+		await present("[data-composer-stop]");
 		await probe().busy({ on: false }, context);
+		await waitFor(() => assert.ok(document.querySelector("[data-composer-stop]") === null, "the run ended"));
+		// The Stop's record lands last, with another person's message the reader never gets.
+		await w!.conversations.get(deploy)!.returns(
+			[
+				{ item: 7, person: ANNA, said: "use pnpm", mentions: [] },
+				{ item: 8, person: ids.person("leo"), said: "Leo's", mentions: [] },
+				{ item: 9, person: ANNA, said: "and run the tests", mentions: [] },
+			],
+			context,
+		);
 		await waitFor(() => assert.match(field(), /use pnpm[\s\S]*and run the tests/, "both, in the order queued"));
-		assert.deepEqual(returned, [], "each taken");
-		assert.equal(calls("take").length, 2, "one take each");
+		assert.ok(!field().includes("Leo's"), "never another's");
+		assert.deepEqual(
+			calls("take").map((args) => (args as { item: number }).item),
+			[7, 9],
+			"one take each",
+		);
+		assert.deepEqual(w!.page.errors, []);
+	});
+
+	// Astra, review round 3 recheck: takes were ordered within one change of the returns, not across them.
+	it("takes a message a later Stop withdrew after the ones before it, also while their take waits", async () => {
+		await opened("");
+		await present("[data-composer] [data-message]");
+		const conversations = w!.conversations.get(deploy)!;
+		held.set(7, Promise.withResolvers<void>());
+		await conversations.returns(
+			[
+				{ item: 7, person: ANNA, said: "first", mentions: [] },
+				{ item: 9, person: ANNA, said: "second", mentions: [] },
+			],
+			context,
+		);
+		await waitFor(() => assert.equal(calls("take").length, 1, "7's take out"));
+		await conversations.returns([{ item: 11, person: ANNA, said: "third", mentions: [] }], context);
+		await new Promise((frame) => requestAnimationFrame(frame));
+		assert.equal(calls("take").length, 1, "nothing taken past 7 while its take waits");
+		held.get(7)!.resolve();
+		await waitFor(() => assert.match(field(), /first[\s\S]*second[\s\S]*third/, "in the order queued"));
+		assert.deepEqual(
+			calls("take").map((args) => (args as { item: number }).item),
+			[7, 9, 11],
+		);
 		assert.deepEqual(w!.page.errors, []);
 	});
 

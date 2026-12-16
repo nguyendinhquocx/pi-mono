@@ -18,6 +18,7 @@ import { PathChipPart } from "./answer-chips.tsx";
 import { AttachDropZone } from "./attach-drop.tsx";
 import { CODEMODE_TOOL } from "./cards.ts";
 import { codemodeWords } from "./codemode-card.ts";
+import { InColumn } from "./column.tsx";
 import { MessageComposer } from "./composer.tsx";
 import { composerKeys } from "./composer-keys.ts";
 import { composerParts } from "./composer-parts.ts";
@@ -42,9 +43,11 @@ import {
 	type ToolCardEntry,
 	ToolCards,
 	Transcript,
+	TranscriptColumn,
 	TranscriptDock,
 	type TranscriptProps,
 	toolCard,
+	WorkingMark,
 } from "./contract.web.ts";
 import { ConversationModels } from "./conversation-model.ts";
 import { DetailLevel } from "./detail.ts";
@@ -58,6 +61,7 @@ import { DetailCommandHold, menuCommands } from "./menu-commands.tsx";
 import { MessageSenderLine } from "./message-sender.tsx";
 import { messages } from "./messages.ts";
 import { transcriptPlugin } from "./plugin.ts";
+import { WorkingMarkView } from "./rows/working-mark.tsx";
 import { ScriptDetail } from "./script-detail.tsx";
 import { SessionCommandsView } from "./session-commands.tsx";
 import { SessionComposerView } from "./session-composer.tsx";
@@ -78,13 +82,20 @@ export default defineFacet((host, self) => {
 	host.serve(SessionParts, { compose: (table, { report }) => composedSessionParts(table, report) });
 	host.serve(ComposerParts, { compose: (table, { report }) => composerParts(table, report) });
 	const models = new ConversationModels(FRAMES);
-	const parts: TranscriptParts = { models, heights: new KeptHeights(), estimator: new RowEstimator() };
+	const parts: TranscriptParts = {
+		models,
+		heights: new KeptHeights(),
+		estimator: new RowEstimator(),
+		visits: new Map(),
+	};
 	self.contribute(Components, [
 		componentOf(Transcript, (props: TranscriptProps) => <TranscriptView {...props} parts={parts} />),
 		componentOf(SessionComposer, (props: SessionComposerProps) => <SessionComposerView {...props} models={models} />),
 		componentOf(Composer, MessageComposer),
+		componentOf(TranscriptColumn, InColumn),
 		componentOf(TranscriptDock, TranscriptDockView),
 		componentOf(SenderLine, MessageSenderLine),
+		componentOf(WorkingMark, WorkingMarkView),
 		componentOf(AttachDrop, AttachDropZone),
 		componentOf(SessionCommands, SessionCommandsView),
 		componentOf(PathChip, PathChipPart),
@@ -112,5 +123,11 @@ export default defineFacet((host, self) => {
 	composerKeys(self);
 	menuCommands(self);
 	pageHold(self, DetailCommandHold);
-	preferenceView(self, { preference: DetailLevel, title: messages.message("detail"), component: DetailPicker });
+	preferenceView(self, {
+		preference: DetailLevel,
+		title: messages.message("detail"),
+		group: messages.message("detailGroup"),
+		description: messages.message("detailHint"),
+		component: DetailPicker,
+	});
 });

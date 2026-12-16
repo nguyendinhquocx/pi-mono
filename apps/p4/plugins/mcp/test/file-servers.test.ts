@@ -17,13 +17,15 @@
 // part's fetch at the location's environment, also pi-env http's on a daemon connection, as a remote machine's; it
 // doesn't run while a Settings server has its key; one answering 401 asks for a sign-in and starts over once one is
 // kept for its key; none starts before the Settings servers' keys are known, and a key given twice counts once. A read
-// made stale while it ran (its switch turned off) is dropped, never reused.
+// made stale while it ran (its switch turned off) is dropped, never reused. A switch turned off (or the hold lost)
+// withdraws a place's servers at once, before any await: none listed, a call refused, also one waiting out a connect
+// or a tool's call waiting for its first listing; an attempt still finding its environment starts no program.
 
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, readdir, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
-import { afterEach, beforeEach, describe, it } from "node:test";
+import { afterEach, beforeEach, describe, it, type TestContext } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type Context, BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { MachineV1, plainFetch } from "@earendil-works/p4/v1/environments";
@@ -41,7 +43,9 @@ import { type ThisDevicePrograms, thisDevicePrograms } from "../../../test/this-
 import { eventually } from "../../../test/until.ts";
 import type { FileServerRun } from "../file-server.ts";
 import { type AuthSink, FileServers, fileKey, type PlaceState } from "../file-servers.ts";
+import { fileTools } from "../file-tools.ts";
 import { McpFilesKind } from "../files-kind.ts";
+import { FIRST_PAUSE_MS } from "../mcp-session.ts";
 import { httpMcp } from "./http-server.ts";
 
 /** The MCP files thing the agents hold. */
@@ -84,11 +88,17 @@ beforeEach(async () => {
 	watching = 0;
 	holdReads = undefined;
 	readsHeld = 0;
+	holdEnvs = undefined;
+	envs = 0;
 	files = new FileServers();
 	files.attach({
 		location: async (key: ConversationKey) => locations[key],
-		env: async (location: Location) =>
-			withdrawn ? undefined : counted(new NodeExecutionEnv({ cwd: location.folder })),
+		env: async (location: Location) => {
+			envs++;
+			const held = holdEnvs;
+			if (held !== undefined && envs > held.after) await held.gate;
+			return withdrawn ? undefined : counted(new NodeExecutionEnv({ cwd: location.folder }));
+		},
 	} as unknown as OpenHarness);
 	files.attachStarter(() => programs.starter);
 	files.want({ thing: FILES, switches: { machineFile: true, projectFile: false }, signIns: {} });
@@ -113,6 +123,12 @@ let holdReads: Promise<void> | undefined;
 
 /** How many reads waited on `holdReads`. */
 let readsHeld = 0;
+
+/** While set, the environments asked after the first `after` answer only once `gate` settles. */
+let holdEnvs: { readonly after: number; readonly gate: Promise<void> } | undefined;
+
+/** How many environments were asked for. */
+let envs = 0;
 
 /** `env` with its running watchers counted, and its reads held while `holdReads` is set. */
 function counted(env: ExecutionEnv): ExecutionEnv {
@@ -247,7 +263,8 @@ describe("a server of the machine's mcp.json", () => {
 		assert.equal((await running(1)).length, 1);
 	});
 
-	it("is ready while a server slow to start still connects, which lists its tools once it answers", async () => {
+	// FileServers.ready's real one-second wait for the first connect.
+	it("is ready while a server slow to start still connects, which lists its tools once it answers (slow)", async () => {
 		const hold = join(folder, "hold");
 		await machineFile({ slow: fake(["--hold", hold]) });
 		files.sync(locations);
@@ -339,6 +356,96 @@ describe("a server of the machine's mcp.json", () => {
 		);
 		assert.equal(broken.kind, "read");
 		await running(0);
+	});
+});
+
+describe("a switch turned off", () => {
+	it("withdraws the place's servers at once: none listed, a call refused, the others started again", async () => {
+		await machineFile({ fake: fake() });
+		await projectFile(work, { local: fake() });
+		files.want({ thing: FILES, switches: { machineFile: true, projectFile: true }, signIns: {} });
+		files.sync(locations);
+		const fakeRun = await connected("fake");
+		const local = await connected("local");
+		files.want({ thing: FILES, switches: { machineFile: true, projectFile: false }, signIns: {} });
+		// No await since: nothing of the place answers any more.
+		assert.deepEqual(files.runsAt(work), []);
+		await assert.rejects(local.call("echo", { text: "hi" }, context), /is not connected/);
+		await assert.rejects(fakeRun.call("echo", { text: "hi" }, context), /is not connected/);
+		const again = await connected("fake");
+		assert.notEqual(again, fakeRun, "the machine's server started anew");
+		await running(1);
+		assert.deepEqual(
+			files.runsAt(work).map((run) => run.server.name),
+			["fake"],
+		);
+	});
+
+	it("refuses a call waiting out a connect", async () => {
+		await machineFile({ slow: fake(["--hold", join(folder, "hold")]) });
+		files.sync(locations);
+		const run = await eventually(
+			async () => files.runsAt(work)[0],
+			(found) => found?.status.kind === "connecting",
+		);
+		const waiting = run!.call("echo", { text: "hi" }, context);
+		files.want({ thing: FILES, switches: { machineFile: false, projectFile: false }, signIns: {} });
+		await assert.rejects(waiting, /is not connected/);
+		// The call was refused with the server still held. Let the program read EOF and exit on its own.
+		await writeFile(join(folder, "hold"), "");
+		await running(0);
+	});
+
+	it("refuses a tool's call waiting for its server's first listing", async () => {
+		// One name at two locations: the tool is listed by work's server, the subagent's still starts.
+		const other = await workIn("other");
+		locations = { [ROOT_CONVERSATION]: work, [SUB]: other };
+		await projectFile(work, { srv: fake() });
+		await projectFile(other, { srv: fake(["--hold", join(folder, "hold")]) });
+		files.want({ thing: FILES, switches: { machineFile: true, projectFile: true }, signIns: {} });
+		files.sync(locations);
+		await connected("srv");
+		const starting = (await eventually(
+			async () => files.runsAt(other)[0],
+			(run) => run?.status.kind === "connecting",
+		))!;
+		// Told once the call waits for that server's first attempt.
+		const waits = Promise.withResolvers<void>();
+		const settled = starting.settled.bind(starting);
+		starting.settled = (ctx) => {
+			waits.resolve();
+			return settled(ctx);
+		};
+		const echo = fileTools(files, new Set())
+			.entries.find((entry) => entry.tool === "echo")!
+			.make("srv_echo");
+		const call = echo.execute({ text: "hi" }, { conversationId: 7 } as never, context);
+		await waits.promise;
+		files.want({ thing: FILES, switches: { machineFile: true, projectFile: false }, signIns: {} });
+		// The withdrawal stopped the attempt. Its first listing wait ends when the program exits: let it read EOF.
+		await Promise.all([
+			assert.rejects(call, /no longer runs where this conversation works/),
+			writeFile(join(folder, "hold"), ""),
+		]);
+		await running(0);
+	});
+
+	it("starts no program for an attempt still finding its environment", async () => {
+		await machineFile({ fake: fake() });
+		const gate = Promise.withResolvers<void>();
+		// The place's own environment answers; the server's attempt waits for its own.
+		holdEnvs = { after: 1, gate: gate.promise };
+		files.sync(locations);
+		await eventually(
+			async () => envs,
+			(asked) => asked >= 2,
+		);
+		files.want({ thing: FILES, switches: { machineFile: false, projectFile: false }, signIns: {} });
+		gate.resolve();
+		holdEnvs = undefined;
+		await placeState(work, (state) => state.kind === "read" && state.files.every((read) => read.off));
+		assert.deepEqual(files.runsAt(work), []);
+		assert.deepEqual(await started(), [], "no program started");
 	});
 });
 
@@ -519,6 +626,25 @@ describe("the project's mcp.json", () => {
 	});
 });
 
+/** FileServerRun announces failure synchronously just before arming the retry timer. */
+function beforeRetry(test: TestContext): Promise<FileServerRun> {
+	const failed = Promise.withResolvers<FileServerRun>();
+	const stop = files.onStatus(() => {
+		const run = files.runsAt(work)[0];
+		if (run?.status.kind !== "failed") return;
+		stop();
+		test.mock.timers.enable({ apis: ["setTimeout"] });
+		failed.resolve(run);
+	});
+	return failed.promise;
+}
+
+/** Let the pause pass, back on real time before the next start. */
+function retry(test: TestContext): void {
+	test.mock.timers.tick(FIRST_PAUSE_MS);
+	test.mock.timers.reset();
+}
+
 describe("a place's servers", () => {
 	it("stop when the location is left, and start anew when it is back, never twice at once", async () => {
 		await machineFile({ fake: fake() });
@@ -545,7 +671,8 @@ describe("a place's servers", () => {
 		assert.deepEqual(files.runsAt(other), []);
 	});
 
-	it("start a program that ended again after a pause, its failure shown meanwhile", async () => {
+	// The real first retry pause (one second); the other retries advance just this timer.
+	it("start a program that ended again after a pause, its failure shown meanwhile (slow)", async () => {
 		await machineFile({ fake: fake() });
 		files.sync(locations);
 		const run = await connected("fake");
@@ -564,30 +691,29 @@ describe("a place's servers", () => {
 		assert.notEqual(second, first, "a new program");
 	});
 
-	it("show a program's error output when it fails at its start, and try it again", async () => {
+	it("show a program's error output when it fails at its start, and try it again", async (test) => {
 		await machineFile({ fake: fake(["--fail"]) });
+		const failure = beforeRetry(test);
 		files.sync(locations);
-		const run = await eventually(
-			() => files.runsAt(work)[0],
-			(found) => found?.status.kind === "failed",
-		);
-		assert.equal(run?.status.kind, "failed");
-		assert.match(run?.status.kind === "failed" ? run.status.problem.details : "", /fake: no configuration/);
-		await assert.rejects(run!.call("echo", {}, context), /not connected: [\s\S]*fake: no configuration/);
+		const run = await failure;
+		assert.equal(run.status.kind, "failed");
+		assert.match(run.status.kind === "failed" ? run.status.problem.details : "", /fake: no configuration/);
+		await assert.rejects(run.call("echo", {}, context), /not connected: [\s\S]*fake: no configuration/);
+		retry(test);
 		await eventually(started, (all) => all.length >= 2);
 		await running(0);
 	});
 
-	it("start again when the machine's programs were lost (their end rejects)", async () => {
+	it("start again when the machine's programs were lost (their end rejects)", async (test) => {
 		await machineFile({ fake: fake() });
 		files.sync(locations);
 		const run = await connected("fake");
 		const [first] = await running(1);
+		const failure = beforeRetry(test);
 		await programs.reload(context);
-		await eventually(
-			() => run.status,
-			(status) => status.kind !== "connected",
-		);
+		assert.ok((await failure) === run);
+		assert.equal(run.status.kind, "failed");
+		retry(test);
 		await eventually(
 			() => run.status,
 			(status) => status.kind === "connected",
@@ -622,7 +748,8 @@ describe("a place's servers", () => {
 		await connected("fake");
 	});
 
-	it("kill a program that ignores its input's end and SIGTERM at the stop", async () => {
+	// PipeTransport's real two-second grace after closing stdin.
+	it("kill a program that ignores its input's end and SIGTERM at the stop (slow)", async () => {
 		await machineFile({ slow: fake(["--stuck"]) });
 		files.sync(locations);
 		await eventually(started, (all) => all.length >= 1);
