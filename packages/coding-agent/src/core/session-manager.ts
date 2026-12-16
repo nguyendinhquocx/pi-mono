@@ -1930,6 +1930,13 @@ export class SessionManager {
 	private generation = 0;
 	/** Independent content-hash anchor (sha256 hex) of the transcript bytes this manager believes are on disk. */
 	private contentAnchor: string | null = null;
+	/**
+	 * Set on any transcript write failure (partial append/rewrite/flush):
+	 * bytes on disk may now diverge from RAM in ways a retry must not
+	 * append onto. Blocks every transcript write until a full strict
+	 * resync adopts the disk revision (the only clearing path).
+	 */
+	private transcriptWriteFailed = false;
 	/** Incremental hasher mirroring `contentAnchor` for append-only updates; null when the anchor is unknown/invalidated. */
 	private anchorHashState: Hash | null = null;
 	/** Ownership state reported by AgentSession's OS guard: eviction requires `guarded`. */
@@ -1988,9 +1995,6 @@ export class SessionManager {
 	 * entry can overtake them on disk.
 	 */
 	private startupMetadataBuffer: SessionEntry[] = [];
-	private replayingStartupBuffer = false;
-	/** Set after a partial replay write: retrying would duplicate the torn line. Cleared on disk adoption. */
-	private startupReplayPoisoned = false;
 
 	private constructor(
 		cwd: string,
@@ -2098,165 +2102,6 @@ export class SessionManager {
 		return this.startupMetadataBuffer.length > 0;
 	}
 
-	/**
-	 * Replay buffered startup metadata entries to disk in buffer order.
-	 * Entries already live in the RAM tree (ids/parentIds were fixed when
-	 * buffered); this only appends their lines and folds the anchor.
-	 *
-	 * Failure handling (V4-2): the transcript is NEVER truncated back under
-	 * a merely shared guard — a competitor append racing the rollback would
-	 * be destroyed. Instead a failed append stops replay (buffer kept,
-	 * poison set, anchor invalidated) and any retry first reconciles
-	 * against re-readable disk evidence: already-landed buffered prefixes
-	 * are dropped from the buffer, a torn tail line stays poisoned
-	 * (fail-closed to resync), and only never-landed entries are appended.
-	 */
-	replayStartupMetadataBuffer(): number {
-		if (this.startupMetadataBuffer.length === 0) return 0;
-		if (!this.persist || !this.sessionFile || !this.flushed) return 0;
-		if (this.ownership !== "guarded") {
-			throw new SessionResidentRefusalError(
-				"rewriteRequiresOwnership",
-				"startup metadata replay requires guarded ownership",
-			);
-		}
-		if (this.deferredStartupRepair.migrationRewrite || this.deferredStartupRepair.initializeEmptyFile) {
-			throw new SessionResidentRefusalError(
-				"rewriteRequiresOwnership",
-				"startup metadata replay refused while truncate-class repairs are pending",
-			);
-		}
-		// Reconcile against disk evidence before writing anything: drop the
-		// landed buffer prefix, detect a torn tail, reset the anchor to the
-		// exact disk bytes, and recompute the trailing-newline flag from them.
-		this.#reconcileStartupReplayFromDisk();
-		let replayed = 0;
-		this.replayingStartupBuffer = true;
-		try {
-			// A pending newline repair is folded into the first replayed line
-			// (same rule as _persist) so buffered lines never glue. The flag
-			// clears only after the first append actually lands.
-			let pendingPrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
-			while (this.startupMetadataBuffer.length > 0) {
-				const entry = this.startupMetadataBuffer[0]!;
-				const line = `${pendingPrefix}${JSON.stringify(entry)}\n`;
-				try {
-					appendFileSync(this.sessionFile, line);
-				} catch (error) {
-					// Stop fail-closed: no truncate rollback under shared guard,
-					// no blind retry. Landed lines stay landed; the reconcile
-					// step on retry resumes from the first unlanded entry.
-					this.startupReplayPoisoned = true;
-					this.#invalidateAnchor();
-					throw error;
-				}
-				if (pendingPrefix) {
-					this.deferredStartupRepair.trailingNewline = false;
-					pendingPrefix = "";
-				}
-				this.#appendToAnchor(line);
-				this.startupMetadataBuffer.shift();
-				replayed++;
-			}
-		} finally {
-			this.replayingStartupBuffer = false;
-		}
-		return replayed;
-	}
-
-	/**
-	 * Reconcile the startup buffer against current disk bytes before replay:
-	 * drop buffered entries whose lines already landed as a contiguous
-	 * prefix, refuse typed on a torn tail (partial line), reset the anchor
-	 * to the exact disk bytes, and recompute the trailing-newline flag.
-	 * Clears replay poison when the disk tail is clean (retry may proceed
-	 * from the first unlanded entry); a torn tail keeps the poison.
-	 */
-	#reconcileStartupReplayFromDisk(): void {
-		const text = readFileSync(this.sessionFile!, "utf8");
-		const lines = text.split("\n");
-		while (lines.length > 0 && lines[lines.length - 1] === "") lines.pop();
-		const diskIds: string[] = [];
-		const diskLines: string[] = [];
-		let tornTail = false;
-		for (let i = 0; i < lines.length; i++) {
-			try {
-				const parsed = JSON.parse(lines[i]!) as { id?: unknown };
-				if (typeof parsed.id === "string") {
-					diskIds.push(parsed.id);
-					diskLines.push(lines[i]!);
-				}
-			} catch {
-				if (i === lines.length - 1) {
-					tornTail = true;
-				} else {
-					// Interior corruption is poison-class, not a gate refusal:
-					// _persist must not fall through and append past it.
-					this.startupReplayPoisoned = true;
-					throw new SessionResidentRefusalError(
-						"rewriteRequiresOwnership",
-						"startup metadata replay refused: transcript has an unparseable interior line",
-					);
-				}
-			}
-		}
-		if (tornTail) {
-			this.startupReplayPoisoned = true;
-			throw new SessionResidentRefusalError(
-				"rewriteRequiresOwnership",
-				"startup metadata replay poisoned by a torn tail line; resync required before retrying",
-			);
-		}
-		this.startupReplayPoisoned = false;
-		// Collision scan over ALL buffered ids and ALL their disk occurrences
-		// before dropping/writing anything: any occurrence whose content
-		// differs from the buffered entry, or a duplicated id on disk, is a
-		// poisoned refusal — appending ours would duplicate a corrupt id.
-		const occurrencesById = new Map<string, string[]>();
-		diskIds.forEach((id, index) => {
-			const lines = occurrencesById.get(id) ?? [];
-			lines.push(diskLines[index]!);
-			occurrencesById.set(id, lines);
-		});
-		for (const buffered of this.startupMetadataBuffer) {
-			const occurrences = occurrencesById.get(buffered.id) ?? [];
-			if (occurrences.length > 1 || occurrences.some((line) => line !== JSON.stringify(buffered))) {
-				this.startupReplayPoisoned = true;
-				throw new SessionResidentRefusalError(
-					"rewriteRequiresOwnership",
-					"startup metadata replay refused: buffered id collides with different disk content",
-				);
-			}
-		}
-		let landed = 0;
-		if (this.startupMetadataBuffer.length > 0) {
-			const firstAt = diskIds.indexOf(this.startupMetadataBuffer[0]!.id);
-			if (firstAt >= 0) {
-				while (
-					landed < this.startupMetadataBuffer.length &&
-					diskIds[firstAt + landed] === this.startupMetadataBuffer[landed]!.id
-				) {
-					landed++;
-				}
-			}
-		}
-		// Any remaining buffered id already on disk outside the landed prefix
-		// (identical foreign copy) would duplicate if appended: refuse BEFORE
-		// mutating the buffer.
-		for (const buffered of this.startupMetadataBuffer.slice(landed)) {
-			if (diskIds.includes(buffered.id)) {
-				this.startupReplayPoisoned = true;
-				throw new SessionResidentRefusalError(
-					"rewriteRequiresOwnership",
-					"startup metadata replay refused: buffered id already on disk out of order",
-				);
-			}
-		}
-		if (landed > 0) this.startupMetadataBuffer.splice(0, landed);
-		this.#resetAnchorFromBytes(text);
-		this.deferredStartupRepair.trailingNewline = text.length > 0 && !text.endsWith("\n");
-	}
-
 	/** Ids of buffered startup metadata entries in replay order (copy). */
 	getBufferedStartupMetadataIds(): string[] {
 		return this.startupMetadataBuffer.map((e) => e.id);
@@ -2270,12 +2115,20 @@ export class SessionManager {
 	 */
 	#reappendBufferedStartupMetadata(): void {
 		if (this.startupMetadataBuffer.length === 0) return;
-		// Adoption reset the disk basis: a poisoned partial replay can be
-		// retried from the re-chained buffer once repairs complete.
-		this.startupReplayPoisoned = false;
 		const remaining: SessionEntry[] = [];
 		for (const entry of this.startupMetadataBuffer) {
-			if (this.byId.has(entry.id)) continue;
+			if (this.byId.has(entry.id)) {
+				// Adopted disk already carries this id: identical content means
+				// it landed (drop from buffer); different content is a foreign
+				// collision — refuse typed instead of silently losing ours.
+				if (JSON.stringify(this.byId.get(entry.id)) !== JSON.stringify(entry)) {
+					throw new SessionResidentRefusalError(
+						"rewriteRequiresOwnership",
+						"buffered startup metadata id collides with different adopted disk content",
+					);
+				}
+				continue;
+			}
 			entry.parentId = this.leafId;
 			this.fileEntries.push(entry);
 			this.byId.set(entry.id, entry);
@@ -2301,6 +2154,12 @@ export class SessionManager {
 			this.deferredStartupRepair.migrationRewrite = false;
 			this.deferredStartupRepair.initializeEmptyFile = false;
 			return;
+		}
+		if (this.transcriptWriteFailed) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"transcript write previously failed; resync required before repairs",
+			);
 		}
 		// Degraded-startup classification (R15): every startup repair either
 		// appends a newline to or truncates/replaces the transcript, so all of
@@ -2338,7 +2197,7 @@ export class SessionManager {
 			try {
 				appendFileSync(this.sessionFile, "\n");
 			} catch (error) {
-				this.#invalidateAnchor();
+				this.#markTranscriptWriteFailed();
 				throw error;
 			}
 			this.#appendToAnchor("\n");
@@ -2426,6 +2285,9 @@ export class SessionManager {
 		this.labelTimestampsById.clear();
 		this.leafId = null;
 		this.flushed = false;
+		// Fresh session identity: a previous file's write failure does not
+		// carry over (recovery for first-flush failures with no resync target).
+		this.transcriptWriteFailed = false;
 		this.#resetResidentState();
 		this.#bumpGeneration();
 
@@ -2541,6 +2403,12 @@ export class SessionManager {
 	}
 
 	/** Invalidate the anchor after a partial/failed write so later gates fail closed until resync. */
+	/** Mark the transcript write-failed (used at every write-failure site). */
+	#markTranscriptWriteFailed(): void {
+		this.transcriptWriteFailed = true;
+		this.#invalidateAnchor();
+	}
+
 	#invalidateAnchor(): void {
 		this.contentAnchor = null;
 		this.anchorHashState = null;
@@ -2597,6 +2465,12 @@ export class SessionManager {
 		}
 		// A1: when the exclusive repair publish was refused, the sync rewrite
 		// must not fall back to truncating under a merely shared guard.
+		if (this.transcriptWriteFailed) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"transcript write previously failed; resync required before any rewrite",
+			);
+		}
 		if (
 			this.truncateRepairPublishRefused &&
 			(this.deferredStartupRepair.initializeEmptyFile || this.deferredStartupRepair.migrationRewrite)
@@ -2639,16 +2513,17 @@ export class SessionManager {
 		}
 		const lines: string[] = [];
 		for (const entry of this.fileEntries) lines.push(`${JSON.stringify(entry)}\n`);
-		const fd = openSync(this.sessionFile, "w");
+		let fd: number | undefined;
 		try {
+			fd = openSync(this.sessionFile, "w");
 			for (const line of lines) {
 				writeFileSync(fd, line);
 			}
 		} catch (error) {
-			this.#invalidateAnchor();
+			this.#markTranscriptWriteFailed();
 			throw error;
 		} finally {
-			closeSync(fd);
+			if (fd !== undefined) closeSync(fd);
 		}
 		this.#resetAnchorFromBytes(lines.join(""));
 		// The rewrite serialized all of fileEntries, buffered ones included.
@@ -2701,27 +2576,20 @@ export class SessionManager {
 		this.#refuseIfGuardLost();
 		if (!this.persist || !this.sessionFile) return;
 
-		// Startup-buffer ordering lock (C5): buffered metadata must reach
-		// disk before any later entry. Guarded appends replay it first;
-		// unguarded non-metadata appends refuse typed until replay.
+		// Startup-buffer ordering lock (C5/V5 Cách 2): while buffered startup
+		// metadata is pending, unguarded non-metadata appends refuse typed.
+		// There is deliberately NO direct replay append path (scan-append
+		// under a shared guard raced competitors and reset the anchor from
+		// unadopted bytes): buffered entries reach disk only via whole-tree
+		// publishes that serialize fileEntries (migration rewrite, guarded
+		// truncate publish, first flush). Guarded single-line appends are
+		// locked at the fold site below for the same reason.
 		const isStartupMetadata = entry.type === "model_change" || entry.type === "thinking_level_change";
-		if (!this.replayingStartupBuffer && this.startupMetadataBuffer.length > 0) {
-			if (this.ownership === "guarded") {
-				try {
-					this.replayStartupMetadataBuffer();
-				} catch (error) {
-					// Gate refusal (repairs still pending): fall through to the
-					// normal persist branches, whose rewrite publishes buffered
-					// entries with the whole tree. Poisoned replay must not fall
-					// through — that would overtake buffered entries on disk.
-					if (this.startupReplayPoisoned || !(error instanceof SessionResidentRefusalError)) throw error;
-				}
-			} else if (!isStartupMetadata) {
-				throw new SessionResidentRefusalError(
-					"rewriteRequiresOwnership",
-					"startup metadata replay pending; appends are locked until guarded replay lands",
-				);
-			}
+		if (this.startupMetadataBuffer.length > 0 && this.ownership !== "guarded" && !isStartupMetadata) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"startup metadata pending publish; appends are locked until a whole-tree publish lands them",
+			);
 		}
 		// Buffer startup metadata instead of throwing when startup repairs are
 		// pending without guarded ownership: ids/parentIds/order are already
@@ -2730,7 +2598,6 @@ export class SessionManager {
 		// (even if repair flags already cleared): appending it directly
 		// would overtake the buffered prefix on disk.
 		if (
-			!this.replayingStartupBuffer &&
 			isStartupMetadata &&
 			this.ownership !== "guarded" &&
 			(this.startupMetadataBuffer.length > 0 ||
@@ -2757,16 +2624,17 @@ export class SessionManager {
 				return;
 			}
 			const firstFlushLines = this.fileEntries.map((e) => `${JSON.stringify(e)}\n`);
-			const fd = openSync(this.sessionFile, "wx");
+			let fd: number | undefined;
 			try {
+				fd = openSync(this.sessionFile, "wx");
 				for (const line of firstFlushLines) {
 					writeFileSync(fd, line);
 				}
 			} catch (error) {
-				this.#invalidateAnchor();
+				this.#markTranscriptWriteFailed();
 				throw error;
 			} finally {
-				closeSync(fd);
+				if (fd !== undefined) closeSync(fd);
 			}
 			this.#resetAnchorFromBytes(firstFlushLines.join(""));
 			this.deferredStartupRepair.trailingNewline = false;
@@ -2802,6 +2670,15 @@ export class SessionManager {
 					"newline repair fold refused without guarded ownership; degraded session stays read-only for writes",
 				);
 			}
+			if (this.startupMetadataBuffer.length > 0) {
+				// Single-line appends cannot overtake buffered startup metadata:
+				// only whole-tree publish branches above may proceed (they
+				// serialize buffered entries in tree order and clear the buffer).
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"startup metadata pending publish; single-line appends are locked until a whole-tree publish lands them",
+				);
+			}
 			const newlinePrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
 			const chunk = `${newlinePrefix}${JSON.stringify(entry)}\n`;
 			try {
@@ -2810,7 +2687,7 @@ export class SessionManager {
 				// Flag stays set and the anchor is invalidated: a retry must
 				// fail closed (resync) rather than glue JSON onto the old
 				// unterminated line or fold the newline twice.
-				this.#invalidateAnchor();
+				this.#markTranscriptWriteFailed();
 				throw error;
 			}
 			// Clear only after the append landed (V4-4, symmetric with replay).
@@ -2830,6 +2707,15 @@ export class SessionManager {
 	private _appendEntry(entry: SessionEntry, options?: { bumpGeneration?: boolean }): void {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
+		// V5-1: a failed transcript write blocks every later write until a
+		// full strict resync adopts the disk revision — appending onto a
+		// possibly torn tail would compound the corruption.
+		if (this.transcriptWriteFailed) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"transcript write previously failed; resync required before further writes",
+			);
+		}
 		const previousLeafId = this.leafId;
 		this.fileEntries.push(entry);
 		this.byId.set(entry.id, entry);
@@ -3294,6 +3180,7 @@ export class SessionManager {
 		const snapshotToolSummary = this.toolStateSummary;
 		const snapshotCodemode = this.codemodeSnapshot;
 		const snapshotAggregates = this.usageAggregates;
+		const snapshotWriteFailed = this.transcriptWriteFailed;
 		try {
 			this.fileEntries = stage.entries;
 			this.byId = stage.byId;
@@ -3325,8 +3212,10 @@ export class SessionManager {
 			this.residentSettings = this.#computeSettingsFromResidentPath();
 			if (stage.raw) {
 				this.#resetAnchorFromBytes(stage.raw);
+				// Verified external transcript adopted: write-failure state clears.
+				this.transcriptWriteFailed = false;
 			} else {
-				this.#invalidateAnchor();
+				this.#markTranscriptWriteFailed();
 			}
 			this.#bumpGeneration();
 			// The committed bytes come from an external verified transcript at the
@@ -3351,6 +3240,7 @@ export class SessionManager {
 			this.toolStateSummary = snapshotToolSummary;
 			this.codemodeSnapshot = snapshotCodemode;
 			this.usageAggregates = snapshotAggregates;
+			this.transcriptWriteFailed = snapshotWriteFailed;
 			throw error;
 		}
 	}
@@ -3391,7 +3281,8 @@ export class SessionManager {
 	 * of pairing stale resident entries with eviction eligibility.
 	 */
 	verifyAnchorAgainstDisk(): boolean {
-		if (this.contentAnchor === null) return true;
+		// Unknown anchor is never "verified": callers must resync (fail-closed).
+		if (this.contentAnchor === null) return false;
 		if (!this.persist || !this.sessionFile || !existsSync(this.sessionFile)) return false;
 		try {
 			return createHash("sha256").update(readFileSync(this.sessionFile)).digest("hex") === this.contentAnchor;
@@ -3685,6 +3576,8 @@ export class SessionManager {
 		this.anchorHashState = createHash("sha256").update(bytes);
 		this.contentAnchor = this.anchorHashState.copy().digest("hex");
 		this.ownership = "guarded";
+		// Disk adoption is the recovery point for write failures (V5-1).
+		this.transcriptWriteFailed = false;
 		this.residentSettings = this.#computeSettingsFromResidentPath();
 		this.#bumpGeneration();
 	}
@@ -3831,6 +3724,7 @@ export class SessionManager {
 	} {
 		const fail = (reason: string) => ({ evicted: false, droppedCount: this.droppedIds.size, reason });
 		if (this.ownership === "guardLost") return fail("guard-lost");
+		if (this.transcriptWriteFailed) return fail("write-failed");
 		if (!this.persist) return fail("not-persisted");
 		if (!this.flushed) return fail("not-flushed");
 		if (this.hasDeferredStartupRepairs()) return fail("deferred-repairs-pending");

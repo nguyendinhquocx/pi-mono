@@ -3,7 +3,7 @@ import { tmpdir } from "node:os";
 import { join, parse } from "node:path";
 import { fauxAssistantMessage, fauxToolCall, registerFauxProvider } from "@earendil-works/pi-ai/compat";
 import { Type } from "typebox";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import {
 	type CreateAgentSessionRuntimeFactory,
 	createAgentSessionFromServices,
@@ -522,6 +522,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const entriesBefore = runtime.session.sessionManager.getEntries();
 		const leafBefore = runtime.session.sessionManager.getLeafId();
 		const sessionBefore = runtime.session;
+		const disposeSpy = vi.spyOn(sessionBefore, "dispose");
 		const bytesBefore = readFileSync(rootFile);
 		await expect(runtime.fork("rootuser1")).rejects.toMatchObject({ code: "forkRequiresGuard" });
 		// No teardown happened: identical live session object, same file, no
@@ -532,6 +533,9 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(runtime.session.sessionManager.getLeafId()).toBe(leafBefore);
 		expect(readFileSync(rootFile).equals(bytesBefore)).toBe(true);
 		expect(readdirSync(sessionDir)).toEqual(filesBefore);
+		// V5-E1: refusal happened BEFORE teardown — dispose never ran.
+		expect(disposeSpy).not.toHaveBeenCalled();
+		disposeSpy.mockRestore();
 	});
 
 	it("duplicates the current active branch in-memory when forking at the current position", async () => {

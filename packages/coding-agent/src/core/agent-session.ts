@@ -6573,20 +6573,12 @@ export class AgentSession {
 				if (!(error instanceof SessionResidentRefusalError)) throw error;
 			}
 		}
-		// Replay buffered startup metadata (C5) only after repairs, so its
-		// lines land after the repaired transcript in fixed order. While
-		// truncate-class repairs are still pending (publish refused), skip
-		// replay entirely: the buffer stays locked and a later _ensure
-		// retries after a successful publish. Failure keeps the buffer
-		// (appends stay typed-locked) and degrades instead of failing open.
-		if (this.sessionManager.hasBufferedStartupMetadata() && !this.sessionManager.hasTruncateClassDeferredRepairs()) {
-			try {
-				this.sessionManager.replayStartupMetadataBuffer();
-			} catch {
-				this._sessionAccessUnguarded = true;
-				this.sessionManager.noteGuardLost();
-			}
-		}
+		// NOTE (C5/V5 Cách 2): there is deliberately no direct replay here.
+		// Buffered startup metadata lands only via the whole-tree publishes
+		// above (which serialize fileEntries including buffered entries and
+		// clear the buffer). Until then appends stay typed-locked at the
+		// manager gates — fail-closed degraded state, safe replay with
+		// journal semantics is dot-2 scope.
 	}
 
 	/** Publish pending truncate-class startup repairs while holding exclusive ownership. */

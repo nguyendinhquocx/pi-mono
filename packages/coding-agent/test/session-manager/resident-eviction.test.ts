@@ -1259,7 +1259,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.getBranch().map((e) => e.id)).toEqual(entries.map((e) => e.id));
 	});
 
-	it("V4-2 replay failure never truncates: competitor append survives, retry lands buffered lines exactly once", () => {
+	it("V4-2 Cách 2: competitor append survives; resync adopts it, whole-tree publish lands buffered lines exactly once", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v42-"));
 		roots.push(dir);
 		const file = join(dir, "v42.jsonl");
@@ -1269,36 +1269,46 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		const manager = SessionManager.open(file, dir); // unguarded
 		manager.appendThinkingLevelChange("high"); // buffered
 		manager.appendModelChange("anthropic", "m2"); // buffered
-		expect(manager.getBufferedStartupMetadataIds().length).toBe(2);
 		const bufferedIdsBefore = manager.getBufferedStartupMetadataIds();
+		expect(bufferedIdsBefore).toHaveLength(2);
 		markGuarded(manager);
-		chmodSync(file, 0o444);
-		try {
-			expect(() => manager.replayStartupMetadataBuffer()).toThrow();
-		} finally {
-			chmodSync(file, 0o644);
-		}
-		// Competitor appends a valid line while replay is poisoned.
+		// No direct replay path (Cách 2): single-line appends are typed-locked
+		// while the buffer is pending; disk stays untouched.
+		expect(() => manager.appendMessage(userMsg("blocked while buffered"))).toThrow(
+			expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+		);
+		expect(readFileSync(file, "utf8")).toBe(body);
+		// Competitor appends a valid line externally.
 		const competitorLine = `${JSON.stringify({ type: "session_info", id: "v42competitor", parentId: "aa260001", timestamp: "2026-01-01T00:00:02.000Z", name: "competitor" })}\n`;
 		appendFileSync(file, `\n${competitorLine}`);
-		// Retry reconciles from disk evidence: competitor bytes intact, buffered
-		// lines land after them exactly once (no truncate, no duplicate).
-		expect(manager.replayStartupMetadataBuffer()).toBe(2);
+		// Resync adopts the competitor revision and re-chains the buffer.
+		manager.resyncAfterGuardReacquired();
+		expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIdsBefore);
+		// Whole-tree publish (simulated guarded publish landing) serializes
+		// RAM — competitor included — and clears the buffer.
+		const candidatePath = join(dir, "v42-candidate.jsonl");
+		manager.serializeEntriesToTempFile(candidatePath);
+		writeFileSync(file, readFileSync(candidatePath));
+		manager.noteDeferredTruncateRepairsPublished(candidatePath);
 		expect(manager.hasBufferedStartupMetadata()).toBe(false);
+		manager.appendMessage(userMsg("after publish"));
 		const raw = readFileSync(file, "utf8");
 		const diskLines = raw.split("\n");
-		// Competitor line survives byte-for-byte as its own line (incl. position).
 		expect(diskLines).toContain(competitorLine.trim());
-		// Each buffered id lands exactly once (no duplicate replay, no loss).
 		const diskIds = diskLines.filter(Boolean).map((line) => (JSON.parse(line) as { id?: string }).id);
 		for (const bufferedId of bufferedIdsBefore) {
 			expect(diskIds.filter((id) => id === bufferedId)).toHaveLength(1);
 		}
 		expect(diskIds.filter((id) => id === "v42competitor")).toHaveLength(1);
+		// Disk order: competitor line precedes both buffered lines (V5-E3).
+		const competitorAt = diskIds.indexOf("v42competitor");
+		const bufferedAts = bufferedIdsBefore.map((id) => diskIds.indexOf(id));
+		expect(bufferedAts.every((at) => at > competitorAt)).toBe(true);
+		expect(bufferedAts[0]).toBeLessThan(bufferedAts[1]!);
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 	});
 
-	it("V4-2 torn tail after replay failure stays poisoned: retry refuses typed and writes nothing", () => {
+	it("V4-2 torn tail on disk: appends stay typed-locked and resync refuses honestly, nothing written", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v42torn-"));
 		roots.push(dir);
 		const header = { type: "session", version: 3, id: "v42torn", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
@@ -1309,93 +1319,110 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		manager2.appendThinkingLevelChange("high");
 		expect(manager2.hasBufferedStartupMetadata()).toBe(true);
 		markGuarded(manager2);
-		chmodSync(file2, 0o444);
-		try {
-			expect(() => manager2.replayStartupMetadataBuffer()).toThrow();
-		} finally {
-			chmodSync(file2, 0o644);
-		}
 		// Torn partial line at tail (simulating a partial append crash).
 		appendFileSync(file2, `{"type":"thinking_level_change","id":"torn`);
 		const tornBytes = readFileSync(file2);
+		// Buffer lock refuses before any write attempt; torn bytes untouched.
 		let caught: unknown;
 		try {
-			manager2.replayStartupMetadataBuffer();
+			manager2.appendMessage(userMsg("must not land"));
 		} catch (error) {
 			caught = error;
 		}
 		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
 		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
-		expect((caught as Error).message).toMatch(/torn tail/);
-		// Nothing written or truncated on the poisoned retry.
 		expect(readFileSync(file2).equals(tornBytes)).toBe(true);
 		expect(manager2.hasBufferedStartupMetadata()).toBe(true);
+		// Resync strict-parse refuses the torn transcript honestly (no repair).
+		expect(() => manager2.resyncAfterGuardReacquired()).toThrow();
+		expect(readFileSync(file2).equals(tornBytes)).toBe(true);
 	});
 
-	it("V4-2 reconcile refuses foreign buffered-id collisions (different content / duplicate / out-of-order) without writing", () => {
-		const scenarios: Array<
-			| "different-content"
-			| "duplicate-identical"
-			| "out-of-order-identical"
-			| "correct-then-wrong"
-			| "prefix-then-skip"
-		> = [
-			"different-content",
-			"duplicate-identical",
-			"out-of-order-identical",
-			"correct-then-wrong",
-			"prefix-then-skip",
-		];
-		for (const scenario of scenarios) {
-			const dir = mkdtempSync(join(tmpdir(), `pi-p1-v42c-${scenario}-`));
+	it("V4-2 adoption refuses foreign buffered-id collision (different content) without writing", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v42col-"));
+		roots.push(dir);
+		const file = join(dir, "v42col.jsonl");
+		const header = { type: "session", version: 3, id: "v42col", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa290001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body);
+		const manager = SessionManager.open(file, dir);
+		manager.appendThinkingLevelChange("high");
+		manager.appendModelChange("anthropic", "m2");
+		const bufferedIds = manager.getBufferedStartupMetadataIds();
+		const buffered0 = manager.getEntries().find((e) => e.id === bufferedIds[0])!;
+		markGuarded(manager);
+		appendFileSync(file, `\n${JSON.stringify({ ...buffered0, thinkingLevel: "low" })}\n`);
+		const bytesBefore = readFileSync(file);
+		let caught: unknown;
+		try {
+			manager.resyncAfterGuardReacquired();
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect((caught as Error).message).toMatch(/collides/);
+		expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
+	});
+
+	it("V4-2 duplicate buffered id on disk (identical twice / correct-then-wrong) makes resync refuse, buffer intact", () => {
+		for (const variant of ["duplicate-identical", "correct-then-wrong"] as const) {
+			const dir = mkdtempSync(join(tmpdir(), `pi-p1-v42dup-${variant}-`));
 			roots.push(dir);
-			const file = join(dir, "v42c.jsonl");
+			const file = join(dir, "v42dup.jsonl");
 			const header = {
 				type: "session",
 				version: 3,
-				id: `v42c-${scenario}`,
+				id: `v42dup-${variant}`,
 				timestamp: "2026-01-01T00:00:00.000Z",
 				cwd: dir,
 			};
-			const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa280001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
-			writeFileSync(file, body); // no trailing newline -> metadata buffers
+			const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa300001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+			writeFileSync(file, body);
 			const manager = SessionManager.open(file, dir);
 			manager.appendThinkingLevelChange("high");
-			manager.appendModelChange("anthropic", "m2");
-			manager.appendThinkingLevelChange("low");
 			const bufferedIds = manager.getBufferedStartupMetadataIds();
-			expect(bufferedIds).toHaveLength(3);
-			const bufferedEntries = manager.getEntries().filter((e) => bufferedIds.includes(e.id));
+			const buffered0 = manager.getEntries().find((e) => e.id === bufferedIds[0])!;
 			markGuarded(manager);
-			if (scenario === "different-content") {
-				const foreign = { ...bufferedEntries[0], thinkingLevel: "low" };
-				appendFileSync(file, `\n${JSON.stringify(foreign)}\n`);
-			} else if (scenario === "duplicate-identical") {
-				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(bufferedEntries[0])}\n`);
-			} else if (scenario === "correct-then-wrong") {
-				// First occurrence correct, second same-id occurrence wrong:
-				// first-occurrence-only scans missed this.
-				const wrong = { ...bufferedEntries[0], thinkingLevel: "wrong" };
-				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(wrong)}\n`);
-			} else if (scenario === "prefix-then-skip") {
-				// Disk has buffer[0] then buffer[2] (buffer[1] missing): landed
-				// prefix is 1, but refusal must NOT splice it off the buffer.
-				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(bufferedEntries[2])}\n`);
+			if (variant === "duplicate-identical") {
+				appendFileSync(file, `\n${JSON.stringify(buffered0)}\n${JSON.stringify(buffered0)}\n`);
 			} else {
-				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[1])}\n`);
+				appendFileSync(
+					file,
+					`\n${JSON.stringify(buffered0)}\n${JSON.stringify({ ...buffered0, thinkingLevel: "wrong" })}\n`,
+				);
 			}
 			const bytesBefore = readFileSync(file);
-			let caught: unknown;
-			try {
-				manager.replayStartupMetadataBuffer();
-			} catch (error) {
-				caught = error;
-			}
-			expect(caught, scenario).toBeInstanceOf(SessionResidentRefusalError);
-			expect((caught as SessionResidentRefusalError).code, scenario).toBe("rewriteRequiresOwnership");
-			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+			expect(() => manager.resyncAfterGuardReacquired()).toThrow();
+			expect(manager.getBufferedStartupMetadataIds(), variant).toEqual(bufferedIds);
 			expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 		}
+	});
+
+	it("V4-2 adoption with prefix copies on disk (buffer[0] then buffer[2]) refuses strict path validation, buffer intact", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v42pre-"));
+		roots.push(dir);
+		const file = join(dir, "v42pre.jsonl");
+		const header = { type: "session", version: 3, id: "v42pre", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa310001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body);
+		const manager = SessionManager.open(file, dir);
+		manager.appendThinkingLevelChange("high");
+		manager.appendModelChange("anthropic", "m2");
+		manager.appendThinkingLevelChange("low");
+		const bufferedIds = manager.getBufferedStartupMetadataIds();
+		expect(bufferedIds).toHaveLength(3);
+		const bufferedEntries = manager.getEntries().filter((e) => bufferedIds.includes(e.id));
+		markGuarded(manager);
+		// Disk carries identical copies of buffer[0] and buffer[2] but NOT
+		// buffer[1]: buffer[2]'s parent (buffer[1]) is missing on disk, so
+		// strict path resolution must refuse adoption (fail-closed).
+		appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(bufferedEntries[2])}\n`);
+		const bytesBefore = readFileSync(file);
+		expect(() => manager.resyncAfterGuardReacquired()).toThrow();
+		expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 	});
 
 	it("V4-4 newline fold append failure keeps the flag and invalidates the anchor; resync+retry lands exactly once", () => {
@@ -1418,6 +1445,18 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
 		expect(manager.getContentAnchor()).toBeNull();
 		expect(readFileSync(file, "utf8")).toBe(body);
+		// V5-1: write-failed state blocks ALL transcript writes (even after
+		// permissions restored) until resync — disk byte-identical meanwhile.
+		let caught: unknown;
+		try {
+			manager.appendMessage(userMsg("must not land"));
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as Error).message).toMatch(/write previously failed/);
+		expect(readFileSync(file, "utf8")).toBe(body);
+		expect(manager.verifyAnchorAgainstDisk()).toBe(false);
 		// Resync re-anchors from disk (flags recomputed), retry lands once.
 		manager.resyncAfterGuardReacquired();
 		manager.appendMessage(userMsg("second"));
@@ -1425,6 +1464,39 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(raw.startsWith(`${body}\n`)).toBe(true);
 		expect(raw).not.toContain("\n\n");
 		expect(raw.match(/second/g)?.length).toBe(1);
+		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
+	});
+
+	it("V5-1 first-flush write failure blocks writes until newSession recovery (no resync target)", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-v51ff-"));
+		roots.push(dir);
+		const manager = SessionManager.create(dir, dir);
+		// Deterministic first-flush failure: occupy the target path so the
+		// exclusive wx create fails (chmod on the directory is unreliable
+		// for the owner on Windows).
+		const blockedPath = manager.getSessionFile()!;
+		writeFileSync(blockedPath, "");
+		expect(() => manager.appendMessage(userMsg("first flush fails"))).toThrow();
+		// Write-failed state: retry refuses typed and creates no file.
+		let caught: unknown;
+		try {
+			manager.appendMessage(userMsg("retry must not land"));
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as Error).message).toMatch(/write previously failed/);
+		// Remove the blocker: still no new file from the refused retry.
+		rmSync(blockedPath);
+		expect(readdirSync(dir).filter((n) => n.endsWith(".jsonl"))).toEqual([]);
+		// Fresh session identity clears the failure; appends flow again.
+		manager.newSession();
+		manager.appendMessage(userMsg("recovered"));
+		const files = readdirSync(dir).filter((n) => n.endsWith(".jsonl"));
+		expect(files).toHaveLength(1);
+		const raw = readFileSync(join(dir, files[0]!), "utf8");
+		expect(raw).toContain("recovered");
+		expect(raw).not.toContain("retry must not land");
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 	});
 
@@ -1474,7 +1546,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		}
 	});
 
-	it("C5 replay stat failure before any write keeps newline flag and buffer; retry folds correctly", () => {
+	it("C5 Cách 2: buffered metadata locks appends until whole-tree publish; publish lands it in order", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-c5stat-"));
 		roots.push(dir);
 		const file = join(dir, "c5stat.jsonl");
@@ -1486,22 +1558,26 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(manager.hasBufferedStartupMetadata()).toBe(true);
 		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
 		markGuarded(manager);
-		// Failure before any write attempt: transcript disappears.
-		rmSync(file);
-		expect(() => manager.replayStartupMetadataBuffer()).toThrow();
-		// Flag and buffer survive; nothing poisoned (no write was attempted).
+		// No direct replay path (Cách 2): single-line appends refuse typed
+		// while buffered, disk and flags untouched.
+		expect(() => manager.appendMessage(userMsg("locked out"))).toThrow(
+			expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+		);
+		expect(readFileSync(file, "utf8")).toBe(body);
 		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
-		expect(manager.hasBufferedStartupMetadata()).toBe(true);
-		// Restore the transcript bytes; retry folds newline + buffered line.
-		writeFileSync(file, body);
-		expect(manager.replayStartupMetadataBuffer()).toBe(1);
-		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(false);
+		// Whole-tree publish (simulated guarded publish landing) writes the
+		// serialized tree incl. buffered entry and clears the buffer.
+		const candidatePath = join(dir, "c5-candidate.jsonl");
+		manager.serializeEntriesToTempFile(candidatePath);
+		writeFileSync(file, readFileSync(candidatePath));
+		manager.noteDeferredTruncateRepairsPublished(candidatePath);
+		expect(manager.hasBufferedStartupMetadata()).toBe(false);
+		manager.appendMessage(userMsg("after publish"));
 		const raw = readFileSync(file, "utf8");
-		expect(raw.startsWith(`${body}\n`)).toBe(true);
 		expect(raw).not.toContain("\n\n");
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 		const entries = parseSessionTranscriptStrict(raw).entries;
-		expect(entries.map((e) => e.type)).toEqual(["message", "thinking_level_change"]);
+		expect(entries.map((e) => e.type)).toEqual(["message", "thinking_level_change", "message"]);
 	});
 
 	it("A2 unguarded: newline-repair fold and repairs refuse typed rewriteRequiresOwnership; pure appends still allowed", () => {
