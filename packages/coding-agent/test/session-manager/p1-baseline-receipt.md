@@ -95,22 +95,26 @@ LIMITATION (same claim, read together): an EXIT trap CANNOT run
 after SIGKILL, a hard process/machine death, or if the restore
 itself is interrupted — those leave swapped files in place. Manual
 recovery then (all artifacts live INSIDE the interrupted run's own
-backup dir, never shared fixed paths): (1) identify the run as the
-newest `/tmp/p1-e2r3/backup-*` directory CONTAINING the
+backup dir, never shared fixed paths): (1) the interrupted run is
+the NEWEST `/tmp/p1-e2r3/backup-*` directory by epoch in its name
+(`ls -td /tmp/p1-e2r3/backup-* | head -1`); verify ITS
 `BACKUP-COMPLETE` marker (written only after backup + pre-swap
-status snapshot completed); if none has the marker, the newest
-backup is incomplete — do not recover from partial copies, report
-instead. (2) For each path in that dir's `files.txt`, restore via
-same-filesystem temp (`$f.restore-tmp`): copy backup -> temp,
-`cmp` temp vs backup, `mv` over the target. (3) ONLY after every
-listed destination byte-matches its backup, remove THIS run's own
-temp leftovers: for each listed path, `$f.tmp-swap` (swap phase)
-and `$f.restore-tmp` (restore phase) may remain if the run died
-mid-step — delete those exact paths (they derive from the run's
-`files.txt`); never delete same-named temps of files NOT in this
-run's list. (4) Capture scoped `git status` and `cmp` it against
-`$BACKUP_DIR/status-before.txt` from the SAME backup dir; only
-after that matches may the backup dir be deleted.
+status snapshot completed) — if the newest dir lacks the marker,
+its backup is incomplete: report that, never fall back to an older
+backup (its snapshot belongs to a different run). Let RUN_ID be
+the epoch suffix of that dir's name. (2) For each path in that
+dir's `files.txt`, restore via same-filesystem temp
+(`$f.restore-tmp.$RUN_ID`): copy backup -> temp, `cmp` temp vs
+backup, `mv` over the target. (3) ONLY after every listed
+destination byte-matches its backup, remove THIS run's own temp
+leftovers: for each listed path, `$f.tmp-swap.$RUN_ID` (swap
+phase) and `$f.restore-tmp.$RUN_ID` (restore phase) may remain if
+the run died mid-step — the run-id suffix ties them to this run
+(a foreign same-named temp without the suffix is never touched,
+and a listed path's temp is only removed once its destination
+verifies). (4) Capture scoped `git status` into that same backup
+dir and `cmp` it against its `status-before.txt`; only after that
+matches may the backup dir be deleted.
 (The recorded historical runs used the equivalent explicit
 swap/run/restore commands above plus post-hoc status verification;
 this wrapper is the hardened reproduction form.)
@@ -119,6 +123,8 @@ this wrapper is the hardened reproduction form.)
 BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
 test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
 mkdir -p "$BACKUP_DIR" || exit 1
+RUN_ID=$(basename "$BACKUP_DIR" | sed 's/^backup-//')
+echo "BACKUP_DIR=$BACKUP_DIR RUN_ID=$RUN_ID"
 cp /tmp/p1-e2r3/files-6175.txt "$BACKUP_DIR/files.txt" || exit 1
 while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < "$BACKUP_DIR/files.txt" || exit 1
 STATUS_BEFORE_FILE="$BACKUP_DIR/status-before.txt"
@@ -132,12 +138,13 @@ restore_all() {
   local list_file="$BACKUP_DIR/files.txt"
   [ -r "$list_file" ] || failed=1
   if [ "$failed" -eq 0 ]; then
-    while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || failed=1; done < "$list_file" || failed=1
+    while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp.$RUN_ID" && cmp "$f.restore-tmp.$RUN_ID" "$BACKUP_DIR/$f" && mv "$f.restore-tmp.$RUN_ID" "$f" || failed=1; done < "$list_file" || failed=1
   fi
   if [ "$failed" -eq 0 ]; then
-    # Drop only THIS run's temp leftovers (listed paths), now that every
-    # destination byte-matches its backup; foreign same-named temps stay.
-    while IFS= read -r f; do for t in "$f.tmp-swap" "$f.restore-tmp"; do if [ -e "$t" ] && cmp -s "$f" "$BACKUP_DIR/$f"; then rm -f "$t" || failed=1; fi; done; done < "$list_file" || failed=1
+    # Drop only THIS run's temp leftovers (run-id-suffixed temps of listed
+    # paths), now that every destination byte-matches its backup; foreign
+    # same-named temps without this run's suffix stay untouched.
+    while IFS= read -r f; do for t in "$f.tmp-swap.$RUN_ID" "$f.restore-tmp.$RUN_ID"; do if [ -e "$t" ] && cmp -s "$f" "$BACKUP_DIR/$f"; then rm -f "$t" || failed=1; fi; done; done < "$list_file" || failed=1
   fi
   git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
   cmp -s "$STATUS_BEFORE_FILE" "$STATUS_AFTER_FILE" || { echo "scoped status differs before/after restore" >&2; failed=1; }
@@ -145,7 +152,7 @@ restore_all() {
   exit $rc
 }
 trap restore_all EXIT
-while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f.tmp-swap" && mv "$f.tmp-swap" "$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
+while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f.tmp-swap.$RUN_ID" && mv "$f.tmp-swap.$RUN_ID" "$f" || exit 1; done < "$BACKUP_DIR/files.txt"
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"; TEST_RC=$?
 # EXIT trap restores all files here and re-exits with $TEST_RC (the test's
 # own status), so a failing test still fails the wrapper after restore.
