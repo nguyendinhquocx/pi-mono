@@ -1946,6 +1946,8 @@ export class SessionManager {
 	 * check for mutation paths that do not funnel through _appendEntry.
 	 */
 	private publishTransactionActive = false;
+	/** Capability token of the active publish transaction (W8-2): only its holder may complete the publish. */
+	private activePublishToken: { generation: number } | null = null;
 	/** Incremental hasher mirroring `contentAnchor` for append-only updates; null when the anchor is unknown/invalidated. */
 	private anchorHashState: Hash | null = null;
 	/** Ownership state reported by AgentSession's OS guard: eviction requires `guarded`. */
@@ -2071,18 +2073,24 @@ export class SessionManager {
 	 * sha256 fingerprint of the candidate bytes. Never touches the
 	 * transcript itself.
 	 */
-	/** Begin a guarded publish transaction; returns the pinned generation. Mutations refuse until {@link endGuardedPublish}. */
-	beginGuardedPublish(): number {
+	/**
+	 * Begin a guarded publish transaction; returns its capability token
+	 * (pinning the current generation). Mutations refuse until
+	 * {@link endGuardedPublish}; completion requires this exact token.
+	 */
+	beginGuardedPublish(): { generation: number } {
 		if (this.publishTransactionActive) {
 			throw new SessionResidentRefusalError("rewriteRequiresOwnership", "guarded publish already in progress");
 		}
 		this.publishTransactionActive = true;
-		return this.generation;
+		this.activePublishToken = { generation: this.generation };
+		return this.activePublishToken;
 	}
 
 	/** End a guarded publish transaction (success, refusal, or abort). */
 	endGuardedPublish(): void {
 		this.publishTransactionActive = false;
+		this.activePublishToken = null;
 	}
 
 	/** Refuse commit-class mutations while a guarded publish transaction is open. */
@@ -2095,9 +2103,14 @@ export class SessionManager {
 		}
 	}
 
-	/** True when the manager generation moved since the publish pin was taken. */
-	isPublishGenerationStale(pin: number): boolean {
-		return pin !== this.generation;
+	/** True when the manager generation moved since the publish token was issued. */
+	isPublishGenerationStale(token: { generation: number }): boolean {
+		return token.generation !== this.generation;
+	}
+
+	/** Exact serialized bytes of the current resident tree (single source for candidate + divergence checks). */
+	#serializeResidentBytes(): string {
+		return this.fileEntries.map((entry) => `${JSON.stringify(entry)}\n`).join("");
 	}
 
 	serializeEntriesToTempFile(tempPath: string): string {
@@ -2107,8 +2120,7 @@ export class SessionManager {
 				"guarded rewrite candidate refused while history payloads are evicted; resync full residency first",
 			);
 		}
-		const lines = this.fileEntries.map((entry) => `${JSON.stringify(entry)}\n`);
-		const bytes = lines.join("");
+		const bytes = this.#serializeResidentBytes();
 		writeFileSync(tempPath, bytes);
 		return createHash("sha256").update(bytes).digest("hex");
 	}
@@ -2116,11 +2128,31 @@ export class SessionManager {
 	/**
 	 * Complete a guarded truncate-class repair publish: the candidate at
 	 * `candidatePath` has been published over the transcript by the guard
-	 * helper under exclusive ownership. Re-anchors to the candidate bytes
-	 * and clears the truncate-class (and newline) repair flags.
+	 * helper under exclusive ownership. Requires the active transaction
+	 * token (W8-2) and re-verifies resident state against the candidate
+	 * bytes before stamping anything (W8-1): any divergence — however it
+	 * arose (including mutation through entry references handed out by
+	 * getters, which bypass the mutation gate) — refuses typed with
+	 * anchor/flags/buffer untouched. On success: re-anchors to the
+	 * candidate bytes and clears truncate-class (and newline) flags.
 	 */
-	noteDeferredTruncateRepairsPublished(candidatePath: string): void {
-		this.#resetAnchorFromBytes(readFileSync(candidatePath, "utf8"));
+	noteDeferredTruncateRepairsPublished(candidatePath: string, token: { generation: number }): void {
+		if (!this.publishTransactionActive || token !== this.activePublishToken) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"publish completion refused: not the active guarded publish transaction holder",
+			);
+		}
+		const candidateBytes = readFileSync(candidatePath, "utf8");
+		const candidateHash = createHash("sha256").update(candidateBytes).digest("hex");
+		const currentHash = createHash("sha256").update(this.#serializeResidentBytes()).digest("hex");
+		if (candidateHash !== currentHash) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"publish completion refused: resident state diverged from the published candidate",
+			);
+		}
+		this.#resetAnchorFromBytes(candidateBytes);
 		this.deferredStartupRepair.initializeEmptyFile = false;
 		this.deferredStartupRepair.migrationRewrite = false;
 		this.deferredStartupRepair.trailingNewline = false;

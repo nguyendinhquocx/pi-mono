@@ -6616,7 +6616,7 @@ export class AgentSession {
 				this.sessionManager.noteTruncateRepairPublishRefused();
 				return;
 			}
-			this.sessionManager.noteDeferredTruncateRepairsPublished(candidatePath);
+			this.sessionManager.noteDeferredTruncateRepairsPublished(candidatePath, pin);
 		} catch {
 			// Fail closed degraded: repairs stay pending, the sync rewrite
 			// fallback is blocked, and writes refuse typed.

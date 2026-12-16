@@ -1346,7 +1346,12 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		const candidatePath = join(dir, "v42-candidate.jsonl");
 		manager.serializeEntriesToTempFile(candidatePath);
 		writeFileSync(file, readFileSync(candidatePath));
-		manager.noteDeferredTruncateRepairsPublished(candidatePath);
+		const publishToken = manager.beginGuardedPublish();
+		try {
+			manager.noteDeferredTruncateRepairsPublished(candidatePath, publishToken);
+		} finally {
+			manager.endGuardedPublish();
+		}
 		expect(manager.hasBufferedStartupMetadata()).toBe(false);
 		manager.appendMessage(userMsg("after publish"));
 		const raw = readFileSync(file, "utf8");
@@ -1817,6 +1822,94 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		}
 	});
 
+	it("W8-1/W8-2 reference mutation during paused rewrite aborts publish at note; bogus token completion refuses", async () => {
+		if (!TranscriptWriteGuard.isPlatformSupported()) return;
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w8-"));
+		roots.push(dir);
+		const file = join(dir, "legacy.jsonl");
+		const legacy = [
+			JSON.stringify({ type: "session", id: "w8legacy", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "legacy", timestamp: 1 },
+			}),
+		];
+		writeFileSync(file, `${legacy.join("\n")}\n`);
+		const manager = SessionManager.open(file, dir);
+		manager.appendThinkingLevelChange("high"); // buffered (migration pending)
+		const bufferedIds = manager.getBufferedStartupMetadataIds();
+		const heldRef = manager.getEntries().find((e) => e.type === "message")!;
+		const anchorBefore = manager.getContentAnchor();
+		const session = await createLiteSession(manager, dir);
+		let heldGuard: TranscriptWriteGuard | undefined;
+		try {
+			const acquired = await TranscriptWriteGuard.acquire(file, { mode: "shared" });
+			expect(acquired.ok).toBe(true);
+			if (!acquired.ok) return;
+			const guard = acquired.guard;
+			heldGuard = guard;
+			let enteredResolve!: () => void;
+			const entered = new Promise<void>((resolve) => {
+				enteredResolve = resolve;
+			});
+			let releaseResolve!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseResolve = resolve;
+			});
+			const realRewrite = guard.rewrite.bind(guard);
+			guard.rewrite = (async (...args: Parameters<typeof realRewrite>) => {
+				enteredResolve();
+				await gate;
+				return realRewrite(...args);
+			}) as typeof realRewrite;
+			(session as unknown as { _sessionAccessGuard: unknown })._sessionAccessGuard = guard;
+			(session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded = false;
+			const publishPromise = (
+				session as unknown as { _applyDeferredStartupRepairsGuarded: () => Promise<void> }
+			)._applyDeferredStartupRepairsGuarded();
+			await entered; // candidate serialized + rewrite in flight (paused)
+			// W8-2: completion with a bogus token refuses, nothing stamped.
+			const bogusCandidate = join(dir, "bogus-candidate.jsonl");
+			manager.serializeEntriesToTempFile(bogusCandidate);
+			let caught: unknown;
+			try {
+				manager.noteDeferredTruncateRepairsPublished(bogusCandidate, { generation: 999 });
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+			expect((caught as Error).message).toMatch(/not the active guarded publish/);
+			expect(manager.getContentAnchor()).toBe(anchorBefore);
+			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
+			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+			// W8-1: mutate through a pre-publish entry reference (bypasses
+			// every mutation gate; generation unchanged).
+			if (heldRef.type === "message") (heldRef.message as { content: unknown }).content = "tampered";
+			releaseResolve();
+			await publishPromise;
+			// Publish aborted at note: candidate DID land on disk (rewrite
+			// already executed — chosen detection point is pre-note), but
+			// anchor/flags/buffer were NOT stamped; degraded fail-closed.
+			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(true);
+			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+			expect(manager.getContentAnchor()).toBe(anchorBefore);
+			const diskAfter = parseSessionTranscriptStrict(readFileSync(file, "utf8"));
+			const diskUser = diskAfter.entries.find((e) => e.type === "message")!;
+			expect(diskUser.type === "message" && (diskUser.message as { content?: unknown }).content).toBe("legacy");
+			// Resync adopts the landed candidate; tampered RAM content gone.
+			manager.resyncAfterGuardReacquired();
+			const adopted = manager.getEntries().find((e) => e.type === "message")!;
+			expect(adopted.type === "message" && (adopted.message as { content?: unknown }).content).toBe("legacy");
+			// Candidate already carried the buffered entry: adoption drops it
+			// from the buffer as landed (identical content).
+			expect(manager.getBufferedStartupMetadataIds()).toEqual([]);
+		} finally {
+			await heldGuard?.release().catch(() => undefined);
+			session.dispose();
+		}
+	});
+
 	it("W6-2 direct _persist call after a write failure refuses typed and writes nothing", () => {
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w62-"));
 		roots.push(dir);
@@ -2042,7 +2135,12 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		const candidatePath = join(dir, "c5-candidate.jsonl");
 		manager.serializeEntriesToTempFile(candidatePath);
 		writeFileSync(file, readFileSync(candidatePath));
-		manager.noteDeferredTruncateRepairsPublished(candidatePath);
+		const publishToken = manager.beginGuardedPublish();
+		try {
+			manager.noteDeferredTruncateRepairsPublished(candidatePath, publishToken);
+		} finally {
+			manager.endGuardedPublish();
+		}
 		expect(manager.hasBufferedStartupMetadata()).toBe(false);
 		manager.appendMessage(userMsg("after publish"));
 		const raw = readFileSync(file, "utf8");
