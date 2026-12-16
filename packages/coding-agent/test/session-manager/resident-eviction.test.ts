@@ -1333,10 +1333,18 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 	});
 
 	it("V4-2 reconcile refuses foreign buffered-id collisions (different content / duplicate / out-of-order) without writing", () => {
-		const scenarios: Array<"different-content" | "duplicate-identical" | "out-of-order-identical"> = [
+		const scenarios: Array<
+			| "different-content"
+			| "duplicate-identical"
+			| "out-of-order-identical"
+			| "correct-then-wrong"
+			| "prefix-then-skip"
+		> = [
 			"different-content",
 			"duplicate-identical",
 			"out-of-order-identical",
+			"correct-then-wrong",
+			"prefix-then-skip",
 		];
 		for (const scenario of scenarios) {
 			const dir = mkdtempSync(join(tmpdir(), `pi-p1-v42c-${scenario}-`));
@@ -1354,8 +1362,9 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			const manager = SessionManager.open(file, dir);
 			manager.appendThinkingLevelChange("high");
 			manager.appendModelChange("anthropic", "m2");
+			manager.appendThinkingLevelChange("low");
 			const bufferedIds = manager.getBufferedStartupMetadataIds();
-			expect(bufferedIds).toHaveLength(2);
+			expect(bufferedIds).toHaveLength(3);
 			const bufferedEntries = manager.getEntries().filter((e) => bufferedIds.includes(e.id));
 			markGuarded(manager);
 			if (scenario === "different-content") {
@@ -1363,6 +1372,15 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 				appendFileSync(file, `\n${JSON.stringify(foreign)}\n`);
 			} else if (scenario === "duplicate-identical") {
 				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(bufferedEntries[0])}\n`);
+			} else if (scenario === "correct-then-wrong") {
+				// First occurrence correct, second same-id occurrence wrong:
+				// first-occurrence-only scans missed this.
+				const wrong = { ...bufferedEntries[0], thinkingLevel: "wrong" };
+				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(wrong)}\n`);
+			} else if (scenario === "prefix-then-skip") {
+				// Disk has buffer[0] then buffer[2] (buffer[1] missing): landed
+				// prefix is 1, but refusal must NOT splice it off the buffer.
+				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[0])}\n${JSON.stringify(bufferedEntries[2])}\n`);
 			} else {
 				appendFileSync(file, `\n${JSON.stringify(bufferedEntries[1])}\n`);
 			}
@@ -1374,6 +1392,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 				caught = error;
 			}
 			expect(caught, scenario).toBeInstanceOf(SessionResidentRefusalError);
+			expect((caught as SessionResidentRefusalError).code, scenario).toBe("rewriteRequiresOwnership");
 			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
 			expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 		}
