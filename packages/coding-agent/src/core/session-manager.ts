@@ -2208,6 +2208,19 @@ export class SessionManager {
 			);
 		}
 		this.startupReplayPoisoned = false;
+		// Collision scan over ALL buffered ids before dropping/writing
+		// anything: a disk line reusing a buffered id with different content
+		// is not a landed entry, and appending ours would duplicate the id.
+		for (const buffered of this.startupMetadataBuffer) {
+			const at = diskIds.indexOf(buffered.id);
+			if (at >= 0 && diskLines[at] !== JSON.stringify(buffered)) {
+				this.startupReplayPoisoned = true;
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"startup metadata replay refused: buffered id collides with different disk content",
+				);
+			}
+		}
 		let landed = 0;
 		if (this.startupMetadataBuffer.length > 0) {
 			const firstAt = diskIds.indexOf(this.startupMetadataBuffer[0]!.id);
@@ -2216,21 +2229,22 @@ export class SessionManager {
 					landed < this.startupMetadataBuffer.length &&
 					diskIds[firstAt + landed] === this.startupMetadataBuffer[landed]!.id
 				) {
-					// Content must match too: a foreign line reusing our id is
-					// not a landed buffered entry, and appending ours would
-					// duplicate the id on disk. Poisoned refusal, no write.
-					if (diskLines[firstAt + landed] !== JSON.stringify(this.startupMetadataBuffer[landed])) {
-						this.startupReplayPoisoned = true;
-						throw new SessionResidentRefusalError(
-							"rewriteRequiresOwnership",
-							"startup metadata replay refused: buffered id collides with different disk content",
-						);
-					}
 					landed++;
 				}
 			}
 		}
 		if (landed > 0) this.startupMetadataBuffer.splice(0, landed);
+		// Any remaining buffered id already on disk (identical foreign copy
+		// outside the landed prefix) would duplicate if appended: refuse.
+		for (const buffered of this.startupMetadataBuffer) {
+			if (diskIds.includes(buffered.id)) {
+				this.startupReplayPoisoned = true;
+				throw new SessionResidentRefusalError(
+					"rewriteRequiresOwnership",
+					"startup metadata replay refused: buffered id already on disk out of order",
+				);
+			}
+		}
 		this.#resetAnchorFromBytes(text);
 		this.deferredStartupRepair.trailingNewline = text.length > 0 && !text.endsWith("\n");
 	}
@@ -2704,11 +2718,15 @@ export class SessionManager {
 		// Buffer startup metadata instead of throwing when startup repairs are
 		// pending without guarded ownership: ids/parentIds/order are already
 		// fixed in the RAM tree; disk lines replay after guard acquisition.
+		// While a buffer is pending, ALL unguarded metadata buffers too
+		// (even if repair flags already cleared): appending it directly
+		// would overtake the buffered prefix on disk.
 		if (
 			!this.replayingStartupBuffer &&
 			isStartupMetadata &&
 			this.ownership !== "guarded" &&
-			(this.deferredStartupRepair.migrationRewrite ||
+			(this.startupMetadataBuffer.length > 0 ||
+				this.deferredStartupRepair.migrationRewrite ||
 				this.deferredStartupRepair.trailingNewline ||
 				this.deferredStartupRepair.initializeEmptyFile)
 		) {
@@ -4343,8 +4361,22 @@ export class SessionManager {
 		const reservationFd = openSync(destPath, "wx");
 		// Identity from the reservation fd itself, before close: a pathname
 		// stat after close could describe a competitor's replacement file.
-		const reservedStat = fstatSync(reservationFd, { bigint: true });
-		closeSync(reservationFd);
+		// Failures here still trace the retained reservation path (V4-3).
+		let reservedStat: ReturnType<typeof fstatSync>;
+		try {
+			reservedStat = fstatSync(reservationFd, { bigint: true });
+			closeSync(reservationFd);
+		} catch (error) {
+			try {
+				closeSync(reservationFd);
+			} catch {
+				// Original failure propagates below with the retained path.
+			}
+			throw new Error(
+				`${error instanceof Error ? error.message : String(error)} (destination retained at ${destPath} for manual cleanup)`,
+				{ cause: error },
+			);
+		}
 		const emptyFingerprint = createHash("sha256").update("").digest("hex");
 		let candidateFingerprint: string | undefined;
 		let guard: TranscriptWriteGuard | undefined;
@@ -4617,8 +4649,21 @@ export class SessionManager {
 		// destination is our reservation; otherwise the artifact is kept
 		// fail-closed and the typed refusal propagates.
 		const reservationFd = openSync(newSessionFile, "wx");
-		const reservedStat = fstatSync(reservationFd, { bigint: true });
-		closeSync(reservationFd);
+		let reservedStat: ReturnType<typeof fstatSync>;
+		try {
+			reservedStat = fstatSync(reservationFd, { bigint: true });
+			closeSync(reservationFd);
+		} catch (error) {
+			try {
+				closeSync(reservationFd);
+			} catch {
+				// Original failure propagates below with the retained path.
+			}
+			throw new Error(
+				`${error instanceof Error ? error.message : String(error)} (destination retained at ${newSessionFile} for manual cleanup)`,
+				{ cause: error },
+			);
+		}
 		let guard: TranscriptWriteGuard | undefined;
 		let identityVerified = false;
 		let failure: unknown;

@@ -45,29 +45,32 @@ packages/coding-agent/src/modes/interactive/interactive-mode.ts
 packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
 
-Tag mapping: `6175` = `617512824e384d36d437b28cf9ae6060b1df556a`,
-`49dc` = `49dc3f6c2e`. File lists were generated with BOTH commands
-(each must succeed before any file is touched — the swap loops below
-only ran after the backup `cp` loop completed and `ls` showed every
-listed file present in the backup dir):
+Tag mapping: `6175` = `617512824e384d36d437b28cf9ae6060b1df556a`
+(file list: `/tmp/p1-e2r3/files-6175.txt`), `49dc` = `49dc3f6c2e`
+(file list: `/tmp/p1-e2r3/files-49dc.txt`). All loops below are
+fail-fast (`|| exit 1` / `&&` guards): a failed command aborts the
+sequence before any further file is touched, and swap writes go to
+a temp file first so a failing `git show` never truncates the
+destination. Note: the runs recorded above executed the equivalent
+loops with post-hoc status verification; these hardened forms are
+the safe reproduction procedure going forward.
 
 ```
-git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-6175.txt
-git diff --name-only 49dc3f6c2e HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-49dc.txt
+mkdir -p /tmp/p1-e2r3 && git diff --name-only 617512824e384d36d437b28cf9ae6060b1df556a HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-6175.txt && git diff --name-only 49dc3f6c2e HEAD -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts packages/coding-agent/test/suite/harness.ts > /tmp/p1-e2r3/files-49dc.txt
 ```
 
-Backup command (once, before any swap; files-6175.txt is the superset):
+Backup command (once, before any swap; files-6175.txt is the superset;
+every listed file is byte-compared against its backup, fail-fast):
 
 ```
-mkdir -p /tmp/p1-e2r3
-while IFS= read -r f; do mkdir -p "/tmp/p1-e2r3/backup/$(dirname "$f")"; cp "$f" "/tmp/p1-e2r3/backup/$f"; done < /tmp/p1-e2r3/files-6175.txt && ls /tmp/p1-e2r3/backup
+while IFS= read -r f; do mkdir -p "/tmp/p1-e2r3/backup/$(dirname "$f")" && cp "$f" "/tmp/p1-e2r3/backup/$f" && cmp "$f" "/tmp/p1-e2r3/backup/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
 ```
 
-Swap-in commands (concrete per tag):
+Swap-in commands (concrete per tag, temp-file + mv, fail-fast):
 
 ```
-while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f"; done < /tmp/p1-e2r3/files-6175.txt
-while IFS= read -r f; do git show 49dc3f6c2e:"$f" > "$f"; done < /tmp/p1-e2r3/files-49dc.txt
+while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f.tmp-swap" && mv "$f.tmp-swap" "$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
+while IFS= read -r f; do git show 49dc3f6c2e:"$f" > "$f.tmp-swap" && mv "$f.tmp-swap" "$f" || exit 1; done < /tmp/p1-e2r3/files-49dc.txt
 ```
 
 Test command (both baselines):
@@ -76,11 +79,11 @@ Test command (both baselines):
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"
 ```
 
-Restore commands (concrete per tag):
+Restore commands (concrete per tag, fail-fast + byte-compare):
 
 ```
-while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f"; done < /tmp/p1-e2r3/files-6175.txt
-while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f"; done < /tmp/p1-e2r3/files-49dc.txt
+while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f" && cmp "$f" "/tmp/p1-e2r3/backup/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
+while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f" && cmp "$f" "/tmp/p1-e2r3/backup/$f" || exit 1; done < /tmp/p1-e2r3/files-49dc.txt
 git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
 

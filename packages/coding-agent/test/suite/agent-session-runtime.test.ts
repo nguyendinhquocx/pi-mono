@@ -522,6 +522,7 @@ describe("AgentSessionRuntime characterization", () => {
 		const entriesBefore = runtime.session.sessionManager.getEntries();
 		const leafBefore = runtime.session.sessionManager.getLeafId();
 		const sessionBefore = runtime.session;
+		const bytesBefore = readFileSync(rootFile);
 		await expect(runtime.fork("rootuser1")).rejects.toMatchObject({ code: "forkRequiresGuard" });
 		// No teardown happened: identical live session object, same file, no
 		// destination created anywhere in the session directory.
@@ -529,7 +530,7 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(runtime.session.sessionFile).toBe(rootFile);
 		expect(runtime.session.sessionManager.getEntries()).toEqual(entriesBefore);
 		expect(runtime.session.sessionManager.getLeafId()).toBe(leafBefore);
-		expect(readFileSync(rootFile, "utf8")).toContain("rootuser1");
+		expect(readFileSync(rootFile).equals(bytesBefore)).toBe(true);
 		expect(readdirSync(sessionDir)).toEqual(filesBefore);
 	});
 
