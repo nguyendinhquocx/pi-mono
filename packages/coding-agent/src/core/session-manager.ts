@@ -2132,29 +2132,37 @@ export class SessionManager {
 		this.replayingStartupBuffer = true;
 		try {
 			// A pending newline repair is folded into the first replayed line
-			// (same rule as _persist) so buffered lines never glue.
-			const newlinePrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
-			this.deferredStartupRepair.trailingNewline = false;
-			let pendingPrefix = newlinePrefix;
+			// (same rule as _persist) so buffered lines never glue. The flag
+			// clears only after the first append actually lands: a failure
+			// before/during it (e.g. stat) must leave the repair pending.
+			let pendingPrefix = this.deferredStartupRepair.trailingNewline ? "\n" : "";
 			while (this.startupMetadataBuffer.length > 0) {
 				const entry = this.startupMetadataBuffer[0]!;
 				const line = `${pendingPrefix}${JSON.stringify(entry)}\n`;
-				pendingPrefix = "";
-				const sizeBefore = statSync(this.sessionFile).size;
+				let sizeBefore: number | undefined;
 				try {
+					sizeBefore = statSync(this.sessionFile).size;
 					appendFileSync(this.sessionFile, line);
 				} catch (error) {
-					// Partial write: roll the file back to the pre-append size
-					// best-effort and poison replay so a retry cannot duplicate
-					// a torn line. Disk adoption (resync) clears the poison.
-					try {
-						truncateSync(this.sessionFile, sizeBefore);
-					} catch {
-						// Anchor invalidation below still fails closed.
+					if (sizeBefore !== undefined) {
+						// Append may have partially landed: roll back to the
+						// pre-append size best-effort and poison replay so a
+						// retry cannot duplicate a torn line. Disk adoption
+						// (resync) clears the poison. A stat failure before any
+						// write attempt (sizeBefore undefined) poisons nothing.
+						try {
+							truncateSync(this.sessionFile, sizeBefore);
+						} catch {
+							// Anchor invalidation below still fails closed.
+						}
+						this.startupReplayPoisoned = true;
+						this.#invalidateAnchor();
 					}
-					this.startupReplayPoisoned = true;
-					this.#invalidateAnchor();
 					throw error;
+				}
+				if (pendingPrefix) {
+					this.deferredStartupRepair.trailingNewline = false;
+					pendingPrefix = "";
 				}
 				this.#appendToAnchor(line);
 				this.startupMetadataBuffer.shift();

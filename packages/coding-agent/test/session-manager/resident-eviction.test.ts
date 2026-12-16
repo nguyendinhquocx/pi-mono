@@ -1304,6 +1304,36 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		}
 	});
 
+	it("C5 replay stat failure before any write keeps newline flag and buffer; retry folds correctly", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-c5stat-"));
+		roots.push(dir);
+		const file = join(dir, "c5stat.jsonl");
+		const header = { type: "session", version: 3, id: "c5stat", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa240001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body); // no trailing newline
+		const manager = SessionManager.open(file, dir); // unguarded
+		manager.appendThinkingLevelChange("high"); // buffered (newline pending)
+		expect(manager.hasBufferedStartupMetadata()).toBe(true);
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
+		markGuarded(manager);
+		// Failure before any write attempt: transcript disappears.
+		rmSync(file);
+		expect(() => manager.replayStartupMetadataBuffer()).toThrow();
+		// Flag and buffer survive; nothing poisoned (no write was attempted).
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
+		expect(manager.hasBufferedStartupMetadata()).toBe(true);
+		// Restore the transcript bytes; retry folds newline + buffered line.
+		writeFileSync(file, body);
+		expect(manager.replayStartupMetadataBuffer()).toBe(1);
+		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(false);
+		const raw = readFileSync(file, "utf8");
+		expect(raw.startsWith(`${body}\n`)).toBe(true);
+		expect(raw).not.toContain("\n\n");
+		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
+		const entries = parseSessionTranscriptStrict(raw).entries;
+		expect(entries.map((e) => e.type)).toEqual(["message", "thinking_level_change"]);
+	});
+
 	it("A2 unguarded: newline-repair fold and repairs refuse typed rewriteRequiresOwnership; pure appends still allowed", () => {
 		// File without trailing newline -> pending newline repair at open.
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-a2-"));

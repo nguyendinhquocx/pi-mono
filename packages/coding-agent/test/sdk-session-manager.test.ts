@@ -138,6 +138,14 @@ describe("createAgentSession session manager defaults", () => {
 			expect(sessionManager.hasBufferedStartupMetadata()).toBe(true);
 			const buffered = sessionManager.getEntries().filter((e) => e.type === "thinking_level_change");
 			expect(buffered).toHaveLength(1);
+			// Snapshot the full buffer-time chain (ids + parentIds) pre-bind:
+			// disk after replay must reproduce it verbatim, not a re-chained copy.
+			const chainBefore = sessionManager
+				.getEntries()
+				.map((e) => ({ id: e.id, parentId: e.parentId ?? null, type: e.type }));
+			const userEntry = chainBefore.find((e) => e.type === "message")!;
+			const assistantBefore = chainBefore.find((e) => e.type === "message" && e.id !== userEntry.id)!;
+			expect(assistantBefore.parentId).toBe(userEntry.id);
 
 			// Guard acquisition at bind publishes repairs and lands the buffer.
 			await session.bindExtensions({});
@@ -156,11 +164,14 @@ describe("createAgentSession session manager defaults", () => {
 			for (const entry of entries) {
 				if (entry.parentId) expect(reopened.getEntry(entry.parentId)).toBeDefined();
 			}
-			// Buffer-time parentIds survive on disk verbatim (no re-chaining):
+			// Buffer-time chain survives on disk verbatim (no re-chaining):
 			const diskEntries = parseSessionTranscriptStrict(readFileSync(sessionFile, "utf8")).entries;
 			const diskThinking = diskEntries.find((e) => e.type === "thinking_level_change")!;
 			expect(diskThinking.id).toBe(thinking.id);
 			expect(diskThinking.parentId).toBe(assistant.id);
+			expect(diskEntries.map((e) => ({ id: e.id, parentId: e.parentId ?? null, type: e.type }))).toEqual(
+				chainBefore,
+			);
 			expect(() => parseSessionTranscriptStrict(readFileSync(sessionFile, "utf8"))).not.toThrow();
 		} finally {
 			await (session as unknown as { _sessionAccessGuard?: { release: () => Promise<void> } })._sessionAccessGuard
