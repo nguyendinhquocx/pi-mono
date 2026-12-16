@@ -79,11 +79,36 @@ Test command (both baselines):
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"
 ```
 
-Restore commands (concrete per tag, fail-fast + byte-compare):
+Restore procedure (concrete per tag): each file is restored via a
+same-filesystem temp copy that is byte-compared against the backup
+BEFORE `mv` replaces the target, and the whole swap/test sequence
+runs under a `trap ... EXIT` wrapper so an interruption at any step
+(git show, mv, or the test run) still triggers restore; restore
+failure is reported loudly on stderr and exits 99 instead of being
+masked by the interrupted step's status. Refusing to overwrite an
+existing backup dir guards against clobbering the only good copies.
+(The recorded historical runs used the equivalent explicit
+swap/run/restore commands above plus post-hoc status verification;
+this wrapper is the hardened reproduction form.)
 
 ```
-while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f" && cmp "$f" "/tmp/p1-e2r3/backup/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
-while IFS= read -r f; do cp "/tmp/p1-e2r3/backup/$f" "$f" && cmp "$f" "/tmp/p1-e2r3/backup/$f" || exit 1; done < /tmp/p1-e2r3/files-49dc.txt
+BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
+test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
+mkdir -p "$BACKUP_DIR" && while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
+restore_all() {
+  local rc=$?
+  trap - EXIT
+  local failed=0
+  while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || failed=1; done < /tmp/p1-e2r3/files-6175.txt
+  git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
+  if [ "$failed" -ne 0 ]; then echo "RESTORE FAILED — backups intact at $BACKUP_DIR" >&2; exit 99; fi
+  exit $rc
+}
+trap restore_all EXIT
+while IFS= read -r f; do git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$f.tmp-swap" && mv "$f.tmp-swap" "$f" || exit 1; done < /tmp/p1-e2r3/files-6175.txt
+npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"
+# EXIT trap restores all files here, whatever happened above (49dc run: same wrapper with files-49dc.txt and rev 49dc3f6c2e).
+while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || exit 1; done < /tmp/p1-e2r3/files-49dc.txt
 git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
 ```
 

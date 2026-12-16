@@ -36,6 +36,43 @@ import { VIRTUAL_MODEL_API } from "../../src/core/virtual-models.ts";
 import { createInMemoryModelRegistry, getModelRuntime } from "../model-runtime-test-utils.ts";
 import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, userMsg } from "../utilities.ts";
 
+// W6-E1 partial-write fault injection: when armed, the next fs append/fd
+// write lands only a prefix of the bytes, then throws — a REAL torn write
+// through the same fs seam the manager uses. Inactive (pure passthrough)
+// for every other test in this file.
+const partialWriteState = vi.hoisted(() => ({ armed: false, used: false }));
+vi.mock("fs", async (importOriginal) => {
+	const actual = await importOriginal<typeof import("fs")>();
+	const realAppend = actual.appendFileSync.bind(actual);
+	const realWrite = actual.writeFileSync.bind(actual);
+	return {
+		...actual,
+		appendFileSync: (path: unknown, data: unknown, options?: unknown) => {
+			if (partialWriteState.armed && !partialWriteState.used) {
+				partialWriteState.used = true;
+				const text = String(data);
+				realAppend(path as string, text.slice(0, Math.floor(text.length / 2)), options as never);
+				throw new Error("injected partial append failure");
+			}
+			return (realAppend as (...a: unknown[]) => void)(path, data, options);
+		},
+		writeFileSync: (...args: unknown[]) => {
+			const [target, data] = args;
+			if (partialWriteState.armed && !partialWriteState.used && typeof target === "number") {
+				partialWriteState.used = true;
+				const text = String(data);
+				(realWrite as (...a: unknown[]) => void)(
+					target,
+					text.slice(0, Math.floor(text.length / 2)),
+					...args.slice(2),
+				);
+				throw new Error("injected partial fd write failure");
+			}
+			return (realWrite as (...a: unknown[]) => void)(...args);
+		},
+	};
+});
+
 /**
  * P1 resident-eviction matrix (SPEC-2026-12-15-li-session-history-resident).
  *
@@ -71,8 +108,9 @@ import { assistantMsg, createTestExtensionsResult, createTestResourceLoader, use
  * - Token propagation: FALLBACK branch chosen (suite locks baseline
  *   surface). Internal pending transaction/backoff/pendingFailed/lazy
  *   trigger: NOT IMPLEMENTED (gap, see fallback suite header).
- * - Startup metadata buffer (C5): IMPLEMENTED (buffer + ordered replay
- *   after guard; SDK catches typed only when the entry buffered).
+ * - Startup metadata buffer (C5, Cách 2): IMPLEMENTED as buffer +
+ *   whole-tree-publish landing (direct replay locked out by design;
+ *   SDK catches typed only when the entry buffered).
  * - RPC dist-spawn e2e: NOT run (needs dist + API key; rpc.test.ts skips).
  *   Session-layer RPC contract test below mirrors rpc-mode handlers.
  * - Retained/Latency ABBA measurement: NOT MEASURED (INCONCLUSIVE).
@@ -1278,6 +1316,11 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			expect.objectContaining({ code: "rewriteRequiresOwnership" }),
 		);
 		expect(readFileSync(file, "utf8")).toBe(body);
+		// W6-E4: another append type (label) is equally locked while buffered.
+		expect(() => manager.appendLabelChange("aa260001", "checkpoint")).toThrow(
+			expect.objectContaining({ code: "rewriteRequiresOwnership" }),
+		);
+		expect(readFileSync(file, "utf8")).toBe(body);
 		// Competitor appends a valid line externally.
 		const competitorLine = `${JSON.stringify({ type: "session_info", id: "v42competitor", parentId: "aa260001", timestamp: "2026-01-01T00:00:02.000Z", name: "competitor" })}\n`;
 		appendFileSync(file, `\n${competitorLine}`);
@@ -1288,8 +1331,10 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		const rechained = manager.getEntries().filter((e) => bufferedIdsBefore.includes(e.id));
 		expect(rechained[0]!.parentId).toBe("v42competitor");
 		expect(rechained[1]!.parentId).toBe(rechained[0]!.id);
-		// Whole-tree publish (simulated guarded publish landing) serializes
-		// RAM — competitor included — and clears the buffer.
+		// Whole-tree publish (FI-simulated landing via serialize+write here;
+		// the production guarded publish path is covered by the C4/C5
+		// real-guard tests) serializes RAM — competitor included — and
+		// clears the buffer.
 		const candidatePath = join(dir, "v42-candidate.jsonl");
 		manager.serializeEntriesToTempFile(candidatePath);
 		writeFileSync(file, readFileSync(candidatePath));
@@ -1361,6 +1406,10 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		markGuarded(manager);
 		appendFileSync(file, `\n${JSON.stringify({ ...buffered0, thinkingLevel: "low" })}\n`);
 		const bytesBefore = readFileSync(file);
+		const entriesBefore = manager.getEntries();
+		const leafBefore = manager.getLeafId();
+		const ownershipBefore = (manager as unknown as { ownership: string }).ownership;
+		const flagsBefore = manager.getDeferredRepairKinds();
 		let caught: unknown;
 		try {
 			manager.resyncAfterGuardReacquired();
@@ -1370,6 +1419,11 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
 		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
 		expect((caught as Error).message).toMatch(/collides/);
+		// Atomic refusal: full manager state snapshot unchanged.
+		expect(manager.getEntries()).toEqual(entriesBefore);
+		expect(manager.getLeafId()).toBe(leafBefore);
+		expect((manager as unknown as { ownership: string }).ownership).toBe(ownershipBefore);
+		expect(manager.getDeferredRepairKinds()).toEqual(flagsBefore);
 		expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
 		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
 	});
@@ -1519,6 +1573,184 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 	});
 
+	it("W6-1 append during paused guarded publish refuses typed; publish then lands cleanly and appends resume", async () => {
+		if (!TranscriptWriteGuard.isPlatformSupported()) return;
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w61-"));
+		roots.push(dir);
+		const file = join(dir, "legacy.jsonl");
+		const legacy = [
+			JSON.stringify({ type: "session", id: "w61legacy", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir }),
+			JSON.stringify({
+				type: "message",
+				timestamp: "2026-01-01T00:00:01.000Z",
+				message: { role: "user", content: "legacy", timestamp: 1 },
+			}),
+		];
+		writeFileSync(file, `${legacy.join("\n")}\n`);
+		const manager = SessionManager.open(file, dir);
+		manager.appendThinkingLevelChange("high"); // buffered (migration pending)
+		const bufferedIds = manager.getBufferedStartupMetadataIds();
+		expect(bufferedIds).toHaveLength(1);
+		const entriesBefore = manager.getEntries();
+		const session = await createLiteSession(manager, dir);
+		let heldGuard: TranscriptWriteGuard | undefined;
+		try {
+			const acquired = await TranscriptWriteGuard.acquire(file, { mode: "shared" });
+			expect(acquired.ok).toBe(true);
+			if (!acquired.ok) return;
+			const guard = acquired.guard;
+			heldGuard = guard;
+			let enteredResolve!: () => void;
+			const entered = new Promise<void>((resolve) => {
+				enteredResolve = resolve;
+			});
+			let releaseResolve!: () => void;
+			const gate = new Promise<void>((resolve) => {
+				releaseResolve = resolve;
+			});
+			const realRewrite = guard.rewrite.bind(guard);
+			guard.rewrite = (async (...args: Parameters<typeof realRewrite>) => {
+				enteredResolve();
+				await gate;
+				return realRewrite(...args);
+			}) as typeof realRewrite;
+			(session as unknown as { _sessionAccessGuard: unknown })._sessionAccessGuard = guard;
+			(session as unknown as { _sessionAccessUnguarded: boolean })._sessionAccessUnguarded = false;
+			const publishPromise = (
+				session as unknown as { _applyDeferredStartupRepairsGuarded: () => Promise<void> }
+			)._applyDeferredStartupRepairsGuarded();
+			await entered; // serialized candidate computed, rewrite paused
+			// Mutation during the window: typed refusal, nothing kept, buffer intact.
+			let caught: unknown;
+			try {
+				manager.appendMessage(userMsg("during publish"));
+			} catch (error) {
+				caught = error;
+			}
+			expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+			expect((caught as Error).message).toMatch(/guarded publish in progress/);
+			expect(manager.getEntries()).toEqual(entriesBefore);
+			expect(manager.getBufferedStartupMetadataIds()).toEqual(bufferedIds);
+			releaseResolve();
+			await publishPromise;
+			// Publish landed cleanly: buffer cleared, disk strict-parses, no loss.
+			expect(manager.hasBufferedStartupMetadata()).toBe(false);
+			expect(manager.getDeferredRepairKinds().migrationRewrite).toBe(false);
+			const published = parseSessionTranscriptStrict(readFileSync(file, "utf8"));
+			expect(published.entries.map((e) => e.type)).toEqual(["message", "thinking_level_change"]);
+			// Append after the transaction flows again, on top of published state.
+			manager.appendMessage(userMsg("after publish"));
+			const reopened = SessionManager.open(file, dir);
+			expect(reopened.getEntries().map((e) => e.type)).toEqual(["message", "thinking_level_change", "message"]);
+		} finally {
+			await heldGuard?.release().catch(() => undefined);
+			session.dispose();
+		}
+	});
+
+	it("W6-2 direct _persist call after a write failure refuses typed and writes nothing", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w62-"));
+		roots.push(dir);
+		const file = join(dir, "w62.jsonl");
+		const header = { type: "session", version: 3, id: "w62session", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir };
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa320001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}`;
+		writeFileSync(file, body); // no trailing newline -> fold path
+		const manager = SessionManager.open(file, dir);
+		markGuarded(manager);
+		chmodSync(file, 0o444);
+		try {
+			expect(() => manager.appendMessage(userMsg("fails"))).toThrow();
+		} finally {
+			chmodSync(file, 0o644);
+		}
+		const fakeEntry = {
+			type: "message",
+			id: "w62direct",
+			parentId: "aa320001",
+			timestamp: "2026-01-01T00:00:02.000Z",
+			message: { role: "user", content: "direct", timestamp: 2 },
+		} as never;
+		let caught: unknown;
+		try {
+			(manager as unknown as { _persist: (e: unknown) => void })._persist(fakeEntry);
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(file, "utf8")).toBe(body);
+	});
+
+	it("W6-E1 real partial append lands torn bytes: retry refuses typed with disk untouched, resync refuses honestly", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w6e1-"));
+		roots.push(dir);
+		const file = join(dir, "partial.jsonl");
+		const header = {
+			type: "session",
+			version: 3,
+			id: "w6e1session",
+			timestamp: "2026-01-01T00:00:00.000Z",
+			cwd: dir,
+		};
+		const body = `${JSON.stringify(header)}\n${JSON.stringify({ type: "message", id: "aa330001", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "first", timestamp: 1 } })}\n`;
+		writeFileSync(file, body);
+		const manager = SessionManager.open(file, dir);
+		markGuarded(manager);
+		partialWriteState.armed = true;
+		partialWriteState.used = false;
+		try {
+			expect(() => manager.appendMessage(userMsg("partial target"))).toThrow(/injected partial/);
+		} finally {
+			partialWriteState.armed = false;
+		}
+		expect(partialWriteState.used).toBe(true);
+		const tornBytes = readFileSync(file);
+		// A real torn prefix landed on disk (body + partial chunk, no newline).
+		expect(tornBytes.toString("utf8").startsWith(body)).toBe(true);
+		expect(tornBytes.toString("utf8").endsWith("\n")).toBe(false);
+		// Retry refuses typed (write-failed latch) and changes nothing.
+		let caught: unknown;
+		try {
+			manager.appendMessage(userMsg("retry must not land"));
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(file).equals(tornBytes)).toBe(true);
+		// Resync honestly refuses the torn transcript (no silent repair).
+		expect(() => manager.resyncAfterGuardReacquired()).toThrow();
+		expect(readFileSync(file).equals(tornBytes)).toBe(true);
+	});
+
+	it("W6-E1 real partial first-flush lands torn header bytes: retry refuses typed, disk preserved", () => {
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-w6e1ff-"));
+		roots.push(dir);
+		const manager = SessionManager.create(dir, dir);
+		partialWriteState.armed = true;
+		partialWriteState.used = false;
+		try {
+			expect(() => manager.appendMessage(userMsg("flush partial"))).toThrow(/injected partial/);
+		} finally {
+			partialWriteState.armed = false;
+		}
+		expect(partialWriteState.used).toBe(true);
+		const files = readdirSync(dir).filter((n) => n.endsWith(".jsonl"));
+		expect(files).toHaveLength(1);
+		const tornBytes = readFileSync(join(dir, files[0]!));
+		// Header line itself was torn mid-write (partial prefix only).
+		expect(tornBytes.toString("utf8").endsWith("\n")).toBe(false);
+		let caught: unknown;
+		try {
+			manager.appendMessage(userMsg("retry must not land"));
+		} catch (error) {
+			caught = error;
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("rewriteRequiresOwnership");
+		expect(readFileSync(join(dir, files[0]!)).equals(tornBytes)).toBe(true);
+	});
+
 	it("FAULT-INJECTION C4 downgrade failure after guarded publish enters guard-lost degraded path", async () => {
 		if (!TranscriptWriteGuard.isPlatformSupported()) return;
 		const dir = mkdtempSync(join(tmpdir(), "pi-p1-c4-"));
@@ -1574,6 +1806,7 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		writeFileSync(file, body); // no trailing newline
 		const manager = SessionManager.open(file, dir); // unguarded
 		manager.appendThinkingLevelChange("high"); // buffered (newline pending)
+		const bufferedThinkingEntry = manager.getEntries().find((e) => e.type === "thinking_level_change")!;
 		expect(manager.hasBufferedStartupMetadata()).toBe(true);
 		expect(manager.getDeferredRepairKinds().trailingNewline).toBe(true);
 		markGuarded(manager);
@@ -1597,6 +1830,9 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 		expect(() => parseSessionTranscriptStrict(raw)).not.toThrow();
 		const entries = parseSessionTranscriptStrict(raw).entries;
 		expect(entries.map((e) => e.type)).toEqual(["message", "thinking_level_change", "message"]);
+		// Full content of the landed buffered entry matches the buffered object.
+		const diskThinking = entries.find((e) => e.type === "thinking_level_change")!;
+		expect(diskThinking).toEqual(bufferedThinkingEntry);
 	});
 
 	it("A2 unguarded: newline-repair fold and repairs refuse typed rewriteRequiresOwnership; pure appends still allowed", () => {
@@ -1892,7 +2128,7 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 			expect(manager.getLeafId()).toBe(navTarget.parentId);
 			const owners = session.getRestoredToolOwners();
 			expect(owners.names).toContain("alpha");
-			expect(owners.owners["alpha"]).toBe("ns-alpha");
+			expect(owners.owners.alpha).toBe("ns-alpha");
 			const back = await session.navigateTree(headLeaf);
 			expect(back.cancelled).toBe(false);
 			expect(manager.getLeafId()).toBe(headLeaf);

@@ -523,6 +523,10 @@ describe("AgentSessionRuntime characterization", () => {
 		const leafBefore = runtime.session.sessionManager.getLeafId();
 		const sessionBefore = runtime.session;
 		const disposeSpy = vi.spyOn(sessionBefore, "dispose");
+		const teardownSpy = vi.spyOn(
+			runtime as unknown as { teardownCurrent: (...args: unknown[]) => Promise<unknown> },
+			"teardownCurrent",
+		);
 		const bytesBefore = readFileSync(rootFile);
 		await expect(runtime.fork("rootuser1")).rejects.toMatchObject({ code: "forkRequiresGuard" });
 		// No teardown happened: identical live session object, same file, no
@@ -533,8 +537,11 @@ describe("AgentSessionRuntime characterization", () => {
 		expect(runtime.session.sessionManager.getLeafId()).toBe(leafBefore);
 		expect(readFileSync(rootFile).equals(bytesBefore)).toBe(true);
 		expect(readdirSync(sessionDir)).toEqual(filesBefore);
-		// V5-E1: refusal happened BEFORE teardown — dispose never ran.
+		// V5-E1/W6-E3: refusal happened BEFORE teardown — neither the
+		// teardown sequence (abort/shutdown/release) nor dispose ran.
+		expect(teardownSpy).not.toHaveBeenCalled();
 		expect(disposeSpy).not.toHaveBeenCalled();
+		teardownSpy.mockRestore();
 		disposeSpy.mockRestore();
 	});
 

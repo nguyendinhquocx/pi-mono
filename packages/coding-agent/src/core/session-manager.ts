@@ -1937,6 +1937,15 @@ export class SessionManager {
 	 * resync adopts the disk revision (the only clearing path).
 	 */
 	private transcriptWriteFailed = false;
+	/**
+	 * Guarded-publish transaction gate (W6-1): while a guarded publish is
+	 * between fingerprint/serialize and rewrite+note, central mutations
+	 * refuse typed — otherwise an append landing mid-window would be
+	 * overwritten by the stale candidate (or its _persist rewrite would
+	 * race the exclusive publish). Generation pin is the belt-and-braces
+	 * check for mutation paths that do not funnel through _appendEntry.
+	 */
+	private publishTransactionActive = false;
 	/** Incremental hasher mirroring `contentAnchor` for append-only updates; null when the anchor is unknown/invalidated. */
 	private anchorHashState: Hash | null = null;
 	/** Ownership state reported by AgentSession's OS guard: eviction requires `guarded`. */
@@ -2062,6 +2071,25 @@ export class SessionManager {
 	 * sha256 fingerprint of the candidate bytes. Never touches the
 	 * transcript itself.
 	 */
+	/** Begin a guarded publish transaction; returns the pinned generation. Mutations refuse until {@link endGuardedPublish}. */
+	beginGuardedPublish(): number {
+		if (this.publishTransactionActive) {
+			throw new SessionResidentRefusalError("rewriteRequiresOwnership", "guarded publish already in progress");
+		}
+		this.publishTransactionActive = true;
+		return this.generation;
+	}
+
+	/** End a guarded publish transaction (success, refusal, or abort). */
+	endGuardedPublish(): void {
+		this.publishTransactionActive = false;
+	}
+
+	/** True when the manager generation moved since the publish pin was taken. */
+	isPublishGenerationStale(pin: number): boolean {
+		return pin !== this.generation;
+	}
+
 	serializeEntriesToTempFile(tempPath: string): string {
 		if (!this.isFullyResident()) {
 			throw new SessionResidentRefusalError(
@@ -2607,6 +2635,14 @@ export class SessionManager {
 		this.#refuseIfGated();
 		this.#refuseIfGuardLost();
 		if (!this.persist || !this.sessionFile) return;
+		// Write-boundary invariant (W6-2): the write-failed latch is enforced
+		// here too, not only at _appendEntry callers.
+		if (this.transcriptWriteFailed) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"transcript write previously failed; resync required before further writes",
+			);
+		}
 
 		// Startup-buffer ordering lock (C5/V5 Cách 2): while buffered startup
 		// metadata is pending, unguarded non-metadata appends refuse typed.
@@ -2755,6 +2791,12 @@ export class SessionManager {
 			throw new SessionResidentRefusalError(
 				"rewriteRequiresOwnership",
 				"transcript write previously failed; resync required before further writes",
+			);
+		}
+		if (this.publishTransactionActive) {
+			throw new SessionResidentRefusalError(
+				"rewriteRequiresOwnership",
+				"guarded publish in progress; mutations are refused until it settles",
 			);
 		}
 		const previousLeafId = this.leafId;

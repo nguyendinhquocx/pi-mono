@@ -6590,6 +6590,11 @@ export class AgentSession {
 		}
 		const snapshotPath = this._snapshotPath("repair-fingerprint");
 		const candidatePath = this._snapshotPath("repair-candidate");
+		// Mutation gate + generation pin across the whole transaction
+		// (W6-1): no same-manager mutation may commit between fingerprint,
+		// serialize, publish, and note — an append landing here would
+		// either be overwritten by the stale candidate or race it.
+		const pin = this.sessionManager.beginGuardedPublish();
 		try {
 			const observed = await fingerprintThroughGuard(guard, snapshotPath, {
 				timeoutMs: guardSnapshotTimeoutMs(statSync(guard.path).size),
@@ -6600,6 +6605,12 @@ export class AgentSession {
 				return;
 			}
 			this.sessionManager.serializeEntriesToTempFile(candidatePath);
+			if (this.sessionManager.isPublishGenerationStale(pin)) {
+				// A mutation outside the gate moved generation: abort stale
+				// BEFORE rewrite. Repairs stay pending for the next _ensure;
+				// this is not an ownership refusal, so no latch is set.
+				return;
+			}
 			const rewritten = await guard.rewrite(candidatePath);
 			if (!rewritten.ok) {
 				this.sessionManager.noteTruncateRepairPublishRefused();
@@ -6611,6 +6622,7 @@ export class AgentSession {
 			// fallback is blocked, and writes refuse typed.
 			this.sessionManager.noteTruncateRepairPublishRefused();
 		} finally {
+			this.sessionManager.endGuardedPublish();
 			rmSync(snapshotPath, { force: true });
 			rmSync(candidatePath, { force: true });
 			// Downgrade failure means ownership state is uncertain (the guard
