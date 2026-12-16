@@ -108,11 +108,12 @@ status snapshot completed); never substitute another run's backup.
 Let RUN_ID be the epoch suffix of that dir's name. (2) For each
 path in that dir's `files.txt`, restore via same-filesystem temp
 (`$f.restore-tmp.$RUN_ID`): if the temp path already exists, STOP
-and report (foreign leftover — never overwrite); otherwise create
-it exclusively (`set -C` noclobber), record it in the run's
-`temps.txt` manifest, `cmp` temp vs backup, `mv` over the target.
-Record manual-recovery temps in the same manifest as you create
-them. (3) ONLY after a listed destination byte-matches its backup,
+and report (foreign leftover — never overwrite); otherwise record
+the temp path in the run's `temps.txt` manifest FIRST (so a temp
+whose content write then fails is still owned by cleanup), then
+create it exclusively (`set -C` noclobber), `cmp` temp vs backup,
+`mv` over the target. Record manual-recovery temps in the same
+manifest as you create them. (3) ONLY after a listed destination byte-matches its backup,
 remove temps recorded in THIS run's `temps.txt` (each gated on its
 own destination `cmp`-matching the backup); a temp not in the
 manifest is never touched, whatever its name looks like. (4)
@@ -148,8 +149,11 @@ restore_all() {
     while IFS= read -r f; do
       local tmp="$f.restore-tmp.$RUN_ID"
       if [ -e "$tmp" ]; then echo "restore temp already exists, refusing to overwrite: $tmp" >&2; failed=1; break; fi
-      ( set -C; cat "$BACKUP_DIR/$f" > "$tmp" ) && printf '%s
-' "$tmp" >> "$TEMPS_MANIFEST" && cmp "$tmp" "$BACKUP_DIR/$f" && mv "$tmp" "$f" || failed=1
+      # Manifest FIRST: a temp whose content write then fails is still
+      # recorded, so cleanup below owns it (never orphaned).
+      printf '%s
+' "$tmp" >> "$TEMPS_MANIFEST" || failed=1
+      ( set -C; cat "$BACKUP_DIR/$f" > "$tmp" ) && cmp "$tmp" "$BACKUP_DIR/$f" && mv "$tmp" "$f" || failed=1
     done < "$list_file" || failed=1
   fi
   if [ "$failed" -eq 0 ]; then
@@ -171,9 +175,11 @@ trap restore_all EXIT
 while IFS= read -r f; do
   tmp="$f.tmp-swap.$RUN_ID"
   [ ! -e "$tmp" ] || { echo "swap temp already exists, refusing to overwrite: $tmp" >&2; exit 1; }
-  ( set -C; git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" ) || exit 1
+  # Manifest FIRST: a temp whose content write then fails is still recorded,
+  # so trap cleanup owns it instead of orphaning it in the source tree.
   printf '%s
 ' "$tmp" >> "$TEMPS_MANIFEST" || exit 1
+  ( set -C; git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" ) || exit 1
   mv "$tmp" "$f" || exit 1
 done < "$BACKUP_DIR/files.txt"
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"; TEST_RC=$?
