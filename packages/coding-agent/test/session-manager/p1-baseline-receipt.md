@@ -104,8 +104,12 @@ restore_all() {
   local rc=$?
   trap - EXIT
   local failed=0
-  while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || failed=1; done < /tmp/p1-e2r3/files-6175.txt
-  git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts
+  local list_file=/tmp/p1-e2r3/files-6175.txt
+  [ -r "$list_file" ] || failed=1
+  if [ "$failed" -eq 0 ]; then
+    while IFS= read -r f; do cp "$BACKUP_DIR/$f" "$f.restore-tmp" && cmp "$f.restore-tmp" "$BACKUP_DIR/$f" && mv "$f.restore-tmp" "$f" || failed=1; done < "$list_file" || failed=1
+  fi
+  git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts || failed=1
   if [ "$failed" -ne 0 ]; then echo "RESTORE FAILED — backups intact at $BACKUP_DIR" >&2; exit 99; fi
   exit $rc
 }
