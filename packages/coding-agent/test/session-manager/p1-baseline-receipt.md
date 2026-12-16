@@ -105,39 +105,59 @@ zero -> nothing unresolved, report; more than one -> STOP, list
 the candidates, do not choose. The chosen dir must contain its
 own `BACKUP-COMPLETE` marker (written only after backup + pre-swap
 status snapshot completed); never substitute another run's backup.
-Let RUN_ID be the epoch suffix of that dir's name. (2) For each
-path in that dir's `files.txt`, restore via same-filesystem temp
-(`$f.restore-tmp.$RUN_ID`): if the temp path already exists, STOP
-and report (foreign leftover — never overwrite); otherwise record
-the temp path in the run's `temps.txt` manifest FIRST (so a temp
-whose content write then fails is still owned by cleanup), then
-create it exclusively (`set -C` noclobber), `cmp` temp vs backup,
-`mv` over the target. Record manual-recovery temps in the same
-manifest as you create them. (3) ONLY after a listed destination byte-matches its backup,
-remove temps recorded in THIS run's `temps.txt` (each gated on its
-own destination `cmp`-matching the backup); a temp not in the
-manifest is never touched, whatever its name looks like. (4)
-Capture scoped `git status` into that same backup dir and `cmp`
-it against its `status-before.txt`; on match write `RECOVERED`
-there — only then may the backup dir be deleted. A new wrapper run
-refuses to start while any backup dir has `BACKUP-COMPLETE`
-without `RECOVERED` (unresolved recovery blocks new runs, so a
-fresh run can never snapshot an already-swapped tree).
+Let RUN_ID be the epoch suffix of that dir's name. Also remove a
+stale wrapper lock if present: `/tmp/p1-e2r3/wrapper.lock` holding
+a dead pid (check the `owner` file's pid with `kill -0`) may be
+deleted manually ONLY after confirming no wrapper process lives;
+the wrapper itself never removes a foreign lock. (2) Process this
+run's temps by MANIFEST ownership: every temp this run created
+exclusively was recorded in `temps.txt` AFTER successful creation
+(creation is the ownership point; a crash between exclusive
+create and manifest append leaves an unrecorded leftover — accepted
+rac, recovery never deletes it). Delete every temp listed in
+`temps.txt` (ownership proven by manifest-after-create, regardless
+of destination state); a temp NOT in the manifest is never touched
+— stop and report if the restore below needs its path. (3) For
+each path in that dir's `files.txt`, restore via same-filesystem
+temp (`$f.restore-tmp.$RUN_ID`): if the temp path already exists,
+STOP and report; otherwise create it exclusively (`set -C`
+noclobber empty create — successful creation is the ownership
+point), then record it in `temps.txt`, write the backup content,
+`cmp` temp vs backup, `mv` over the target. (4) Capture scoped
+`git status` into that same backup dir and `cmp` it against its
+`status-before.txt`; on match write `RECOVERED` there — only then
+may the backup dir be deleted. A new wrapper run refuses to start
+while any backup dir has `BACKUP-COMPLETE` without `RECOVERED`.
+Scope of the no-fresh-snapshot guarantee: it holds only among
+wrapper instances honoring the same `/tmp/p1-e2r3/wrapper.lock`
+mutex; manual swaps performed outside the wrapper are not covered.
+(The recorded historical runs used the equivalent explicit
+swap/run/restore commands above plus post-hoc status verification;
+this wrapper is the hardened reproduction form.)
+
 ```
-for d in /tmp/p1-e2r3/backup-*; do [ -d "$d" ] || continue; if [ -e "$d/BACKUP-COMPLETE" ] && [ ! -e "$d/RECOVERED" ]; then echo "unresolved backup from an interrupted run: $d — run manual recovery first" >&2; exit 1; fi; done
+# Exclusive whole-wrapper mutex (atomic mkdir). Held from before the
+# unresolved-backup pre-check until after RECOVERED is written; the
+# EXIT trap releases it on every normal exit path. A second wrapper
+# cannot interleave its pre-check/backup/snapshot/swap with this one.
+LOCKDIR=/tmp/p1-e2r3/wrapper.lock
+if ! mkdir "$LOCKDIR" 2>/dev/null; then echo "wrapper lock held by: $(cat "$LOCKDIR/owner" 2>/dev/null) — refusing to start; stale-lock manual removal per receipt recovery section" >&2; exit 1; fi
+printf 'pid=%s epoch=%s created=%s\n' "$$" "$(date +%s)" "$(date -Is)" > "$LOCKDIR/owner" || { rmdir "$LOCKDIR"; exit 1; }
+for d in /tmp/p1-e2r3/backup-*; do [ -d "$d" ] || continue; if [ -e "$d/BACKUP-COMPLETE" ] && [ ! -e "$d/RECOVERED" ]; then echo "unresolved backup from an interrupted run: $d — run manual recovery first" >&2; rm -rf "$LOCKDIR"; exit 1; fi; done
+mkdir -p /tmp/p1-e2r3 || { rm -rf "$LOCKDIR"; exit 1; }
 BACKUP_DIR=/tmp/p1-e2r3/backup-$(date +%s)
-test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; exit 1; }
-mkdir -p "$BACKUP_DIR" || exit 1
+test ! -e "$BACKUP_DIR" || { echo "backup dir exists, refusing to overwrite: $BACKUP_DIR" >&2; rm -rf "$LOCKDIR"; exit 1; }
+mkdir -p "$BACKUP_DIR" || { rm -rf "$LOCKDIR"; exit 1; }
 RUN_ID=$(basename "$BACKUP_DIR" | sed 's/^backup-//')
 echo "BACKUP_DIR=$BACKUP_DIR RUN_ID=$RUN_ID"
 TEMPS_MANIFEST="$BACKUP_DIR/temps.txt"
-: > "$TEMPS_MANIFEST" || exit 1
-cp /tmp/p1-e2r3/files-6175.txt "$BACKUP_DIR/files.txt" || exit 1
-while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || exit 1; done < "$BACKUP_DIR/files.txt" || exit 1
+: > "$TEMPS_MANIFEST" || { rm -rf "$LOCKDIR"; exit 1; }
+cp /tmp/p1-e2r3/files-6175.txt "$BACKUP_DIR/files.txt" || { rm -rf "$LOCKDIR"; exit 1; }
+while IFS= read -r f; do mkdir -p "$BACKUP_DIR/$(dirname "$f")" && cp "$f" "$BACKUP_DIR/$f" && cmp "$f" "$BACKUP_DIR/$f" || { rm -rf "$LOCKDIR"; exit 1; }; done < "$BACKUP_DIR/files.txt" || { rm -rf "$LOCKDIR"; exit 1; }
 STATUS_BEFORE_FILE="$BACKUP_DIR/status-before.txt"
 STATUS_AFTER_FILE="$BACKUP_DIR/status-after.txt"
-git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_BEFORE_FILE" || exit 1
-: > "$BACKUP_DIR/BACKUP-COMPLETE" || exit 1
+git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_BEFORE_FILE" || { rm -rf "$LOCKDIR"; exit 1; }
+: > "$BACKUP_DIR/BACKUP-COMPLETE" || { rm -rf "$LOCKDIR"; exit 1; }
 restore_all() {
   local rc=$?
   trap - EXIT
@@ -149,37 +169,34 @@ restore_all() {
     while IFS= read -r f; do
       local tmp="$f.restore-tmp.$RUN_ID"
       if [ -e "$tmp" ]; then echo "restore temp already exists, refusing to overwrite: $tmp" >&2; failed=1; break; fi
-      # Manifest FIRST: a temp whose content write then fails is still
-      # recorded, so cleanup below owns it (never orphaned).
-      printf '%s
-' "$tmp" >> "$TEMPS_MANIFEST" || { failed=1; break; }
-      ( set -C; cat "$BACKUP_DIR/$f" > "$tmp" ) && cmp "$tmp" "$BACKUP_DIR/$f" && mv "$tmp" "$f" || failed=1
+      # Exclusive create FIRST (ownership point), manifest record after:
+      # a crash between them leaves an unrecorded leftover that cleanup
+      # never touches (accepted rac, not a wrong deletion).
+      ( set -C; : > "$tmp" ) || { failed=1; break; }
+      printf '%s\n' "$tmp" >> "$TEMPS_MANIFEST" || { failed=1; rm -f "$tmp"; break; }
+      cat "$BACKUP_DIR/$f" > "$tmp" && cmp "$tmp" "$BACKUP_DIR/$f" && mv "$tmp" "$f" || failed=1
     done < "$list_file" || failed=1
   fi
   if [ "$failed" -eq 0 ]; then
-    # Drop only temps recorded in THIS run's manifest, each gated on its
-    # own destination cmp-matching the backup; unlisted temps stay.
-    while IFS= read -r t; do
-      local dest
-      dest=$(printf '%s' "$t" | sed -E 's/\.(tmp-swap|restore-tmp)\.[0-9]+$//')
-      if [ -e "$t" ] && cmp -s "$dest" "$BACKUP_DIR/$dest"; then rm -f "$t" || failed=1; fi
-    done < "$TEMPS_MANIFEST" || failed=1
+    # Drop only temps recorded in THIS run's manifest (ownership proven by
+    # exclusive-create-then-record); unlisted temps are never touched.
+    while IFS= read -r t; do rm -f "$t" || failed=1; done < "$TEMPS_MANIFEST" || failed=1
   fi
   git status --porcelain -- packages/coding-agent/src packages/coding-agent/test/suite/agent-session-runtime.test.ts > "$STATUS_AFTER_FILE" || failed=1
   cmp -s "$STATUS_BEFORE_FILE" "$STATUS_AFTER_FILE" || { echo "scoped status differs before/after restore" >&2; failed=1; }
-  if [ "$failed" -ne 0 ]; then echo "RESTORE FAILED — backups intact at $BACKUP_DIR" >&2; exit 99; fi
-  : > "$BACKUP_DIR/RECOVERED" || { echo "RESTORE OK but RECOVERED marker write failed — backups intact at $BACKUP_DIR" >&2; exit 99; }
+  if [ "$failed" -ne 0 ]; then echo "RESTORE FAILED — backups intact at $BACKUP_DIR" >&2; rm -rf "$LOCKDIR"; exit 99; fi
+  : > "$BACKUP_DIR/RECOVERED" || { echo "RESTORE OK but RECOVERED marker write failed — backups intact at $BACKUP_DIR" >&2; rm -rf "$LOCKDIR"; exit 99; }
+  rm -rf "$LOCKDIR" || { echo "lock release failed: $LOCKDIR" >&2; exit 99; }
   exit $rc
 }
 trap restore_all EXIT
 while IFS= read -r f; do
   tmp="$f.tmp-swap.$RUN_ID"
   [ ! -e "$tmp" ] || { echo "swap temp already exists, refusing to overwrite: $tmp" >&2; exit 1; }
-  # Manifest FIRST: a temp whose content write then fails is still recorded,
-  # so trap cleanup owns it instead of orphaning it in the source tree.
-  printf '%s
-' "$tmp" >> "$TEMPS_MANIFEST" || exit 1
-  ( set -C; git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" ) || exit 1
+  # Exclusive create FIRST (ownership point), manifest record after.
+  ( set -C; : > "$tmp" ) || exit 1
+  printf '%s\n' "$tmp" >> "$TEMPS_MANIFEST" || { rm -f "$tmp"; exit 1; }
+  git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" || exit 1
   mv "$tmp" "$f" || exit 1
 done < "$BACKUP_DIR/files.txt"
 npm exec --workspace packages/coding-agent -- vitest run test/suite/agent-session-runtime.test.ts -t "settles the active response"; TEST_RC=$?
