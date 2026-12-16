@@ -116,9 +116,13 @@ verified, before its `mv` (the manifest line is removed right
 after a successful `mv`, freeing the pathname). For each pair:
 if the temp path no longer exists, skip it (normal after `mv`);
 if it exists and its current sha256 matches the recorded hash,
-delete it (provably the file this run created — even if a foreign
-process recreated the same pathname, differing content will not
-match); if the hash differs, STOP and report that path — never
+delete it (hash equality proves CONTENT identity with the temp
+this run recorded — a foreign recreation with identical bytes is
+indistinguishable and deleting it is harmless, while differing
+content will not match; provenance against a concurrent foreign
+writer racing between the hash check and the delete is NOT
+proven and remains a documented residual race); if the hash
+differs, STOP and report that path — never
 delete it. A temp NOT in the manifest is never touched (a crash
 between exclusive create and manifest append leaves such an
 unrecorded leftover — accepted rac, recovery leaves it alone).
@@ -146,6 +150,7 @@ this wrapper is the hardened reproduction form.)
 # unresolved-backup pre-check until after RECOVERED is written; the
 # EXIT trap releases it on every normal exit path. A second wrapper
 # cannot interleave its pre-check/backup/snapshot/swap with this one.
+set -o pipefail
 LOCKDIR=/tmp/p1-e2r3/wrapper.lock
 if ! mkdir "$LOCKDIR" 2>/dev/null; then echo "wrapper lock held by: $(cat "$LOCKDIR/owner" 2>/dev/null) — refusing to start; stale-lock manual removal per receipt recovery section" >&2; exit 1; fi
 printf 'pid=%s epoch=%s created=%s\n' "$$" "$(date +%s)" "$(date -Is)" > "$LOCKDIR/owner" || { echo "owner record write failed; releasing own lock" >&2; rm -rf "$LOCKDIR"; exit 1; }
@@ -182,15 +187,19 @@ restore_all() {
       cat "$BACKUP_DIR/$f" > "$tmp" && cmp "$tmp" "$BACKUP_DIR/$f" || { failed=1; break; }
       local tmphash
       tmphash=$(sha256sum "$tmp" | cut -d' ' -f1) || { failed=1; break; }
-      printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { failed=1; rm -f "$tmp"; break; }
-      mv "$tmp" "$f" || failed=1
-      awk -v t="$tmp" '$1 != t' "$TEMPS_MANIFEST" > "$TEMPS_MANIFEST.tmp" && mv "$TEMPS_MANIFEST.tmp" "$TEMPS_MANIFEST" || failed=1
+      printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { h=$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1); [ "$h" = "$tmphash" ] && rm -f "$tmp"; failed=1; break; }
+      if mv "$tmp" "$f"; then
+        awk -v t="$tmp" '$1 != t' "$TEMPS_MANIFEST" > "$TEMPS_MANIFEST.tmp" && mv "$TEMPS_MANIFEST.tmp" "$TEMPS_MANIFEST" || failed=1
+      else
+        failed=1; break
+      fi
     done < "$list_file" || failed=1
   fi
   if [ "$failed" -eq 0 ]; then
     # Drop only manifest-recorded temps whose CURRENT sha256 still matches
-    # the hash recorded at creation (same file this run made; a recreated
-    # pathname with different content is reported, never deleted).
+    # the hash recorded at creation (content-identical to this run's temp;
+    # a recreated pathname with different content is reported, never
+    # deleted; the hash->rm window itself remains a documented race).
     while IFS="$(printf '\t')" read -r t expected_hash; do
       [ -e "$t" ] || continue
       local actual_hash
@@ -215,7 +224,7 @@ while IFS= read -r f; do
   git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" > "$tmp" || exit 1
   git show 617512824e384d36d437b28cf9ae6060b1df556a:"$f" | cmp - "$tmp" || exit 1
   tmphash=$(sha256sum "$tmp" | cut -d' ' -f1) || exit 1
-  printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { rm -f "$tmp"; exit 1; }
+  printf '%s\t%s\n' "$tmp" "$tmphash" >> "$TEMPS_MANIFEST" || { h=$(sha256sum "$tmp" 2>/dev/null | cut -d' ' -f1); [ "$h" = "$tmphash" ] && rm -f "$tmp"; exit 1; }
   mv "$tmp" "$f" || exit 1
   awk -v t="$tmp" '$1 != t' "$TEMPS_MANIFEST" > "$TEMPS_MANIFEST.tmp" || exit 1
   mv "$TEMPS_MANIFEST.tmp" "$TEMPS_MANIFEST" || exit 1
