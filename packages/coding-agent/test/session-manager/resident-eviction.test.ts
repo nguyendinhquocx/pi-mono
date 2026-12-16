@@ -15,7 +15,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { Agent } from "@earendil-works/pi-agent-core";
 import { streamSimple } from "@earendil-works/pi-ai/compat";
-import { afterEach, describe, expect, it } from "vitest";
+import { afterEach, describe, expect, it, vi } from "vitest";
 import { APP_NAME, VERSION } from "../../src/config.ts";
 import { AgentSession } from "../../src/core/agent-session.ts";
 import { AuthStorage } from "../../src/core/auth-storage.ts";
@@ -1665,6 +1665,40 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		expect(manager.getSessionId()).toBe(sessionIdBefore);
 		expect(manager.getLeafId()).toBe(leafBefore);
 		expect(readFileSync(file).equals(bytesBefore)).toBe(true);
+	});
+
+	it("FAULT-INJECTION C3 competitor replaces the reservation with another empty file before acquire: identity gate refuses and keeps it", async () => {
+		if (!TranscriptWriteGuard.isPlatformSupported()) return;
+		offBranchSink.length = 0;
+		const fixture = buildFixture();
+		const { manager } = fixture;
+		const realAcquire = TranscriptWriteGuard.acquire.bind(TranscriptWriteGuard);
+		const spy = vi.spyOn(TranscriptWriteGuard, "acquire").mockImplementation(async (...args) => {
+			const path = args[0] as string;
+			// Competitor: delete our wx reservation and leave a NEW empty file
+			// (distinct birthtime/file-index), then let the real acquire proceed.
+			rmSync(path, { force: true });
+			await new Promise((resolve) => setTimeout(resolve, 15));
+			writeFileSync(path, "");
+			return realAcquire(...args);
+		});
+		let caught: unknown;
+		try {
+			await SessionManager.forkBranchedSessionGuarded(manager, manager.getLeafId()!);
+		} catch (error) {
+			caught = error;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("forkRequiresGuard");
+		// Competitor's replacement file survives untouched (still empty).
+		const sessionsDir = join(fixture.root, "sessions");
+		const destName = readdirSync(sessionsDir).find(
+			(n) => n.endsWith(".jsonl") && join(sessionsDir, n) !== fixture.file,
+		);
+		expect(destName).toBeDefined();
+		expect(readFileSync(join(sessionsDir, destName!), "utf8")).toBe("");
 	});
 
 	it("A4 guarded fork: unknown leaf rejects before any destination is reserved", async () => {

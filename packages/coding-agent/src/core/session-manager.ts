@@ -1877,6 +1877,29 @@ async function listSessionsFromDir(
  * Use buildSessionContext() to get the resolved message list for the LLM, which
  * handles compaction summaries and follows the path from root to current leaf.
  */
+/**
+ * Prove the guard's held handle is the exact file captured by `reservedStat`
+ * (Node statSync at reservation time): creation-time (FILETIME ticks vs
+ * birthtimeMs, 2ms tolerance for ms truncation), file index vs Node `ino`
+ * when it is a safe integer, and byte length. Catches a pathname replaced
+ * between reservation and guard acquisition.
+ */
+async function heldIdentityMatchesReserved(
+	guard: TranscriptWriteGuard,
+	reservedStat: { ino: number; birthtimeMs: number; size: number },
+): Promise<boolean> {
+	const stat = await guard.statHeld();
+	if (!stat.ok) return false;
+	if (stat.byteLength !== reservedStat.size) return false;
+	const creationMs = Number(BigInt(stat.creationTimeTicks) / 10000n) - 11644473600000;
+	if (Math.abs(creationMs - reservedStat.birthtimeMs) > 2) return false;
+	if (Number.isSafeInteger(reservedStat.ino)) {
+		const combined = (BigInt(stat.fileIndexHigh) << 32n) | BigInt(stat.fileIndexLow);
+		if (combined !== BigInt(reservedStat.ino)) return false;
+	}
+	return true;
+}
+
 export class SessionManager {
 	private sessionId: string = "";
 	private sessionFile: string | undefined;
@@ -4080,6 +4103,7 @@ export class SessionManager {
 		const emptyFingerprint = createHash("sha256").update("").digest("hex");
 		let candidateFingerprint: string | undefined;
 		let guard: TranscriptWriteGuard | undefined;
+		let identityVerified = false;
 		let failure: unknown;
 		try {
 			const acquired = await TranscriptWriteGuard.acquire(destPath, { mode: "exclusive" });
@@ -4090,6 +4114,17 @@ export class SessionManager {
 				);
 			}
 			guard = acquired.guard;
+			// Identity gate (C3): the held handle must be our reserved file.
+			// A competitor who replaced the pathname between wx reservation
+			// and acquire owns the current file; refuse and keep it untouched
+			// (the catch path below also skips rewrite/delete on mismatch).
+			identityVerified = await heldIdentityMatchesReserved(guard, reservedStat);
+			if (!identityVerified) {
+				throw new SessionResidentRefusalError(
+					"forkRequiresGuard",
+					"fork destination reservation was replaced before ownership acquisition; refusing to publish over a foreign file",
+				);
+			}
 			const snapshotPath = join(dir, `.${basename(destPath)}.fork-fingerprint-${randomUUID()}.tmp`);
 			try {
 				const observed = await fingerprintThroughGuard(guard, snapshotPath, {
@@ -4156,6 +4191,7 @@ export class SessionManager {
 						timeoutMs: guardSnapshotTimeoutMs(0),
 					});
 					const ours =
+						identityVerified &&
 						observed.ok &&
 						(observed.fingerprint === emptyFingerprint || observed.fingerprint === candidateFingerprint);
 					if (ours) {

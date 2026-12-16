@@ -97,6 +97,11 @@ interface WireResponse {
 	guardId?: string;
 	held?: boolean;
 	byteLength?: number;
+	/** Held-handle identity (stat op): FILETIME creation ticks as decimal string. */
+	creationTimeTicks?: string;
+	volumeSerial?: number;
+	fileIndexHigh?: number;
+	fileIndexLow?: number;
 	/** Helper handle generation: increments only when the guard handle is (re)opened. */
 	gen?: number;
 	/** Echo of the per-request correlation id; responses without it cannot be matched. */
@@ -123,7 +128,24 @@ $state = @{ Stream = $null; GuardId = $null; Mode = $null; RangeEnd = 0; HandleG
 $kernel32 = Add-Type -MemberDefinition @'
 [DllImport("kernel32.dll", SetLastError=true, CharSet=CharSet.Unicode, EntryPoint="CreateFileW")]
 public static extern Microsoft.Win32.SafeHandles.SafeFileHandle CreateFile(string path, uint desiredAccess, uint shareMode, IntPtr securityAttributes, uint creationDisposition, uint flagsAndAttributes, IntPtr templateFile);
+[StructLayout(LayoutKind.Sequential)]
+public struct BY_HANDLE_FILE_INFORMATION {
+  public uint dwFileAttributes;
+  public System.Runtime.InteropServices.ComTypes.FILETIME ftCreationTime;
+  public System.Runtime.InteropServices.ComTypes.FILETIME ftLastAccessTime;
+  public System.Runtime.InteropServices.ComTypes.FILETIME ftLastWriteTime;
+  public uint dwVolumeSerialNumber;
+  public uint nFileSizeHigh;
+  public uint nFileSizeLow;
+  public uint nNumberOfLinks;
+  public uint nFileIndexHigh;
+  public uint nFileIndexLow;
+}
+[DllImport("kernel32.dll", SetLastError=true)]
+public static extern bool GetFileInformationByHandle(Microsoft.Win32.SafeHandles.SafeFileHandle hFile, out BY_HANDLE_FILE_INFORMATION lpFileInformation);
 '@ -Name GuardKernel32 -Namespace PiTranscriptGuard -PassThru
+# Add-Type may also emit the nested struct type; keep only the method class.
+$kernel32 = $kernel32 | Where-Object { $_.Name -eq 'GuardKernel32' } | Select-Object -First 1
 
 function Respond($obj) {
   [Console]::Out.WriteLine(($obj | ConvertTo-Json -Compress -Depth 4))
@@ -281,6 +303,16 @@ while ($true) {
       }
       $state.Stream.Position = 0
       Respond @{ ok = $true; byteLength = $read; reqId = $reqId }
+    } elseif ($op -eq 'stat') {
+      # Identity of the file behind the HELD handle (not the path): volume
+      # serial + file index + creation time, so callers can prove the guard
+      # acquired the exact file they reserved before a path replacement.
+      if ($null -eq $state.Stream) { throw 'guard not held' }
+      $info = [PiTranscriptGuard.GuardKernel32+BY_HANDLE_FILE_INFORMATION]::new()
+      $okStat = $kernel32::GetFileInformationByHandle($state.Stream.SafeFileHandle, [ref]$info)
+      if (-not $okStat) { throw [System.ComponentModel.Win32Exception]::new([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()) }
+      $creationTicks = ([uint64]$info.ftCreationTime.dwHighDateTime -shl 32) -bor [uint64]$info.ftCreationTime.dwLowDateTime
+      Respond @{ ok = $true; creationTimeTicks = [string]$creationTicks; byteLength = [int64]$state.Stream.Length; volumeSerial = $info.dwVolumeSerialNumber; fileIndexHigh = $info.nFileIndexHigh; fileIndexLow = $info.nFileIndexLow; reqId = $reqId }
     } elseif ($op -eq 'release') {
       if ($null -ne $state.Stream) { $state.Stream.Dispose(); $state.Stream = $null }
       Respond @{ ok = $true; reqId = $reqId }
@@ -787,6 +819,61 @@ export class TranscriptWriteGuard {
 				};
 			}
 			return { ok: true, guardId: this.#guardId, byteLength: response.byteLength };
+		} catch (error) {
+			return {
+				ok: false,
+				code: "io_error",
+				message: error instanceof Error ? error.message : String(error),
+			};
+		}
+	}
+
+	/**
+	 * Identity of the file behind the held handle (volume serial, file
+	 * index, creation time ticks, length), read through the helper's own
+	 * handle — lets callers prove the guard acquired the exact file they
+	 * reserved even if the pathname was replaced beforehand.
+	 */
+	async statHeld(): Promise<
+		| {
+				ok: true;
+				creationTimeTicks: string;
+				byteLength: number;
+				volumeSerial: number;
+				fileIndexHigh: number;
+				fileIndexLow: number;
+		  }
+		| TranscriptGuardFailure
+	> {
+		if (this.#uncertain) return this.#uncertainRefusal();
+		if (!this.isHeld) {
+			return { ok: false, code: "writer_conflict", message: "guard is no longer held; refusing stat" };
+		}
+		try {
+			const response = await this.#requestWithSpawnGuard({ op: "stat" });
+			if (!response.ok) {
+				return {
+					ok: false,
+					code: classifyHresult(response.hresult, response.error ?? ""),
+					message: response.error ?? "held-handle stat failed",
+				};
+			}
+			if (
+				typeof response.creationTimeTicks !== "string" ||
+				typeof response.byteLength !== "number" ||
+				typeof response.fileIndexHigh !== "number" ||
+				typeof response.fileIndexLow !== "number"
+			) {
+				return { ok: false, code: "write_guard_unavailable", message: "held-handle stat response malformed" };
+			}
+			return {
+				ok: true,
+				creationTimeTicks: response.creationTimeTicks,
+				byteLength: response.byteLength,
+				volumeSerial: response.volumeSerial ?? 0,
+				fileIndexHigh: response.fileIndexHigh,
+				fileIndexLow: response.fileIndexLow,
+			};
 		} catch (error) {
 			return {
 				ok: false,
