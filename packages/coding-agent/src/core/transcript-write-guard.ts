@@ -311,7 +311,7 @@ while ($true) {
       $info = [PiTranscriptGuard.GuardKernel32+BY_HANDLE_FILE_INFORMATION]::new()
       $okStat = $kernel32::GetFileInformationByHandle($state.Stream.SafeFileHandle, [ref]$info)
       if (-not $okStat) { throw [System.ComponentModel.Win32Exception]::new([System.Runtime.InteropServices.Marshal]::GetLastWin32Error()) }
-      $creationTicks = ([uint64]$info.ftCreationTime.dwHighDateTime -shl 32) -bor [uint64]$info.ftCreationTime.dwLowDateTime
+      $creationTicks = (([uint64]([int64]$info.ftCreationTime.dwHighDateTime -band 4294967295)) -shl 32) -bor ([uint64]([int64]$info.ftCreationTime.dwLowDateTime -band 4294967295))
       Respond @{ ok = $true; creationTimeTicks = [string]$creationTicks; byteLength = [int64]$state.Stream.Length; volumeSerial = $info.dwVolumeSerialNumber; fileIndexHigh = $info.nFileIndexHigh; fileIndexLow = $info.nFileIndexLow; reqId = $reqId }
     } elseif ($op -eq 'release') {
       if ($null -ne $state.Stream) { $state.Stream.Dispose(); $state.Stream = $null }

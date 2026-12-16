@@ -51,3 +51,13 @@ comment claim alone.
   same file-swap method earlier in the run (EP transcript evidence).
 - `test/session-context-edit.test.ts` "omits a target only from model
   projection" (`toBe` identity) — red at `617512824e`, same method.
+
+## interactive resume "continues the original" — also pre-existing
+
+`test/interactive-mode-resume-missing-cwd.test.ts` case "continues the
+original session in the current cwd without writing a file" fails with
+`TypeError: this.bumpPromptEditorGeneration is not a function` at both
+HEAD (post-C2) and with `interactive-mode.ts` swapped to `49dc3f6c2e`
+(single-test run `-t "continues the original"`, 1 failed | 3 skipped).
+The continue path does not call forkFrom; the fake context lacks the
+prototype helper. Pre-existing, excluded from the P1 gate.
