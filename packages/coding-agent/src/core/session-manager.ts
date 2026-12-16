@@ -2172,6 +2172,11 @@ export class SessionManager {
 		this.flushed = true;
 	}
 
+	/** True while a refused exclusive publish blocks the sync rewrite fallback. */
+	isTruncateRepairPublishRefused(): boolean {
+		return this.truncateRepairPublishRefused;
+	}
+
 	/** Record a refused exclusive publish of truncate-class repairs (blocks the sync rewrite fallback). */
 	noteTruncateRepairPublishRefused(): void {
 		this.truncateRepairPublishRefused = true;

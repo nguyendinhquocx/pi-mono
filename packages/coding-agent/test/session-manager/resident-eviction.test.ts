@@ -1897,11 +1897,12 @@ describe("write-safety fault injection through real callers (FAULT-INJECTION)", 
 			const diskAfter = parseSessionTranscriptStrict(readFileSync(file, "utf8"));
 			const diskUser = diskAfter.entries.find((e) => e.type === "message")!;
 			expect(diskUser.type === "message" && (diskUser.message as { content?: unknown }).content).toBe("legacy");
-			// Next guarded open detects the anchor mismatch and resyncs
-			// through the production _sync path (not a direct resync call).
-			(
-				session as unknown as { _syncManagerOwnershipAfterGuard: (o?: { revalidateAnchor?: boolean }) => void }
-			)._syncManagerOwnershipAfterGuard({ revalidateAnchor: true });
+			// Next _ensure with the guard STILL HELD recovers: the held branch
+			// revalidates (publish-refused latch set) and resync-adopts the
+			// landed candidate — production path, not a direct resync call.
+			expect(manager.isTruncateRepairPublishRefused()).toBe(true);
+			await (session as unknown as { _ensureSessionAccessGuard: () => Promise<void> })._ensureSessionAccessGuard();
+			expect(manager.isTruncateRepairPublishRefused()).toBe(false);
 			const adopted = manager.getEntries().find((e) => e.type === "message")!;
 			expect(adopted.type === "message" && (adopted.message as { content?: unknown }).content).toBe("legacy");
 			// Candidate already carried the buffered entry: adoption drops it

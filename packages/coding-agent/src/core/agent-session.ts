@@ -6425,7 +6425,12 @@ export class AgentSession {
 		if (this._sessionAccessGuard?.isHeld) {
 			// Strict/bridge owners re-read the registry above; cached process-local guards
 			// cannot survive a successor claim just because the OS shared lock is still held.
-			await this._applyDeferredStartupRepairsGuarded();
+			// Recovery (W8): after a publish refusal/abort the anchor may be
+			// stale vs disk — only then pay the revalidation hash and resync
+			// adopt; steady-state held ensures stay hash-free.
+			await this._applyDeferredStartupRepairsGuarded(
+				this.sessionManager.isTruncateRepairPublishRefused() ? { revalidateAnchor: true } : undefined,
+			);
 			return;
 		}
 		this._acquireSessionOpenLeaseIfNeeded();
