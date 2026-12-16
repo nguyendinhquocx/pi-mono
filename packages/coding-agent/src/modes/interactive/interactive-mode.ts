@@ -6451,7 +6451,7 @@ export class InteractiveMode {
 		cwd: string,
 		options?: Parameters<ExtensionCommandContext["switchSession"]>[1],
 	): Promise<{ cancelled: boolean }> {
-		const fork = SessionManager.forkFrom(sourcePath, cwd, this.sessionManager.getSessionDir());
+		const fork = await SessionManager.forkFrom(sourcePath, cwd, this.sessionManager.getSessionDir());
 		const forkPath = fork.getSessionFile()!;
 		let result: { cancelled: boolean };
 		try {

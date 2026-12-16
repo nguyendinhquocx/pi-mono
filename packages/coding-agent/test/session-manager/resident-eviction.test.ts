@@ -1701,6 +1701,36 @@ describe("navigate and loadout after evict (AgentSession cold paths)", () => {
 		expect(readFileSync(join(sessionsDir, destName!), "utf8")).toBe("");
 	});
 
+	it("FAULT-INJECTION C2 competitor writes between forkFrom reserve and acquire: typed refusal, competitor bytes survive", async () => {
+		if (!TranscriptWriteGuard.isPlatformSupported()) return;
+		const dir = mkdtempSync(join(tmpdir(), "pi-p1-c2-"));
+		roots.push(dir);
+		const sourcePath = join(dir, "source.jsonl");
+		writeFileSync(
+			sourcePath,
+			`${JSON.stringify({ type: "session", version: 3, id: "c2source", timestamp: "2026-01-01T00:00:00.000Z", cwd: dir })}\n${JSON.stringify({ type: "message", id: "c2msg1", parentId: null, timestamp: "2026-01-01T00:00:01.000Z", message: { role: "user", content: "hi", timestamp: 1 } })}\n`,
+		);
+		const competitorBytes = `${JSON.stringify({ type: "session_info", id: "competitor", parentId: null, timestamp: "2026-01-01T00:00:02.000Z", name: "competitor" })}\n`;
+		const realAcquire = TranscriptWriteGuard.acquire.bind(TranscriptWriteGuard);
+		const spy = vi.spyOn(TranscriptWriteGuard, "acquire").mockImplementation(async (...args) => {
+			writeFileSync(args[0] as string, competitorBytes);
+			return realAcquire(...args);
+		});
+		let caught: unknown;
+		try {
+			await SessionManager.forkFrom(sourcePath, dir, dir);
+		} catch (error) {
+			caught = error;
+		} finally {
+			spy.mockRestore();
+		}
+		expect(caught).toBeInstanceOf(SessionResidentRefusalError);
+		expect((caught as SessionResidentRefusalError).code).toBe("forkRequiresGuard");
+		const destName = readdirSync(dir).find((n) => n.endsWith(".jsonl") && join(dir, n) !== sourcePath);
+		expect(destName).toBeDefined();
+		expect(readFileSync(join(dir, destName!), "utf8")).toBe(competitorBytes);
+	});
+
 	it("A4 guarded fork: unknown leaf rejects before any destination is reserved", async () => {
 		offBranchSink.length = 0;
 		const fixture = buildFixture();

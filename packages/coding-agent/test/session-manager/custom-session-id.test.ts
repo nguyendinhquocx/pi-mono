@@ -96,7 +96,7 @@ describe("SessionManager.newSession with custom id", () => {
 		expect(session.getHeader()!.id).toBe(session.getSessionId());
 	});
 
-	it("generates a UUIDv7 id when forking from another session file", () => {
+	it("generates a UUIDv7 id when forking from another session file", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-session-manager-"));
 		const sourcePath = join(tempDir, "source.jsonl");
 		writeFileSync(
@@ -136,14 +136,14 @@ describe("SessionManager.newSession with custom id", () => {
 `,
 		);
 
-		const forked = SessionManager.forkFrom(sourcePath, tempDir, tempDir);
+		const forked = await SessionManager.forkFrom(sourcePath, tempDir, tempDir);
 		const header = forked.getHeader();
 		expect(header).not.toBeNull();
 		expect(header!.id).toMatch(UUID_V7_RE);
 		expect(header!.parentSession).toBe(sourcePath);
 	});
 
-	it("uses the provided id when forking from another session file", () => {
+	it("uses the provided id when forking from another session file", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-session-manager-"));
 		const sourcePath = join(tempDir, "source.jsonl");
 		writeFileSync(
@@ -157,7 +157,7 @@ describe("SessionManager.newSession with custom id", () => {
 			})}\n`,
 		);
 
-		const forked = SessionManager.forkFrom(sourcePath, tempDir, tempDir, { id: "forked-session-id" });
+		const forked = await SessionManager.forkFrom(sourcePath, tempDir, tempDir, { id: "forked-session-id" });
 		const header = forked.getHeader();
 		expect(header).not.toBeNull();
 		expect(header!.id).toBe("forked-session-id");
@@ -169,7 +169,7 @@ describe("SessionManager.newSession with custom id", () => {
 });
 
 describe("SessionManager.forkFrom", () => {
-	it("copies all entries unchanged into the forked session", () => {
+	it("copies all entries unchanged into the forked session", async () => {
 		const tempDir = mkdtempSync(join(tmpdir(), "pi-session-manager-"));
 		try {
 			const sourcePath = join(tempDir, "source.jsonl");
@@ -198,7 +198,7 @@ describe("SessionManager.forkFrom", () => {
 			}
 			writeFileSync(sourcePath, `${lines.join("\n")}\n`);
 
-			const forked = SessionManager.forkFrom(sourcePath, tempDir, join(tempDir, "sessions"));
+			const forked = await SessionManager.forkFrom(sourcePath, tempDir, join(tempDir, "sessions"));
 
 			const written = readFileSync(forked.getSessionFile()!, "utf8").trimEnd().split("\n");
 			expect(written).toHaveLength(51);

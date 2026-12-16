@@ -4321,12 +4321,12 @@ export class SessionManager {
 	 * @param targetCwd Target working directory (where the new session will be stored)
 	 * @param sessionDir Optional session directory. If omitted, uses default for targetCwd.
 	 */
-	static forkFrom(
+	static async forkFrom(
 		sourcePath: string,
 		targetCwd: string,
 		sessionDir?: string,
 		options?: NewSessionOptions,
-	): SessionManager {
+	): Promise<SessionManager> {
 		const resolvedSourcePath = resolvePath(sourcePath);
 		const resolvedTargetCwd = resolvePath(targetCwd);
 		const sourceEntries = loadEntriesFromFile(resolvedSourcePath);
@@ -4344,7 +4344,6 @@ export class SessionManager {
 			mkdirSync(dir, { recursive: true });
 		}
 
-		// Create new session file with new ID but forked content
 		if (options?.id !== undefined) {
 			assertValidSessionId(options.id);
 		}
@@ -4353,7 +4352,6 @@ export class SessionManager {
 		const fileTimestamp = timestamp.replace(/[:.]/g, "-");
 		const newSessionFile = join(dir, `${fileTimestamp}_${newSessionId}.jsonl`);
 
-		// Write new header pointing to source as parent, with updated cwd
 		const newHeader: SessionHeader = {
 			type: "session",
 			version: CURRENT_SESSION_VERSION,
@@ -4362,40 +4360,130 @@ export class SessionManager {
 			cwd: resolvedTargetCwd,
 			parentSession: resolvedSourcePath,
 		};
-		// Write the header and all non-header entries through one fd. Reopening the file per entry
-		// is slow where open/close is expensive (e.g. filesystem security monitors).
-		const fd = openSync(newSessionFile, "wx");
+		const candidateBytes = [
+			JSON.stringify(newHeader),
+			...sourceEntries.filter((e) => e.type !== "session").map((e) => JSON.stringify(e)),
+		]
+			.map(
+				(line) => `${line}
+`,
+			)
+			.join("");
+		const candidateFingerprint = createHash("sha256").update(candidateBytes).digest("hex");
+		const emptyFingerprint = createHash("sha256").update("").digest("hex");
+
+		// Guarded publish protocol (C2): wx reservation -> exclusive ownership
+		// -> held-handle identity + empty fingerprint -> guard rewrite of the
+		// candidate -> fingerprint + strict validation, all before release.
+		// Rollback deletes only while identity+fingerprint still prove the
+		// destination is our reservation; otherwise the artifact is kept
+		// fail-closed and the typed refusal propagates.
+		const reservationFd = openSync(newSessionFile, "wx");
+		closeSync(reservationFd);
+		const reservedStat = statSync(newSessionFile);
+		let guard: TranscriptWriteGuard | undefined;
+		let identityVerified = false;
+		let failure: unknown;
 		try {
-			writeFileSync(fd, `${JSON.stringify(newHeader)}\n`);
-			for (const entry of sourceEntries) {
-				if (entry.type !== "session") {
-					writeFileSync(fd, `${JSON.stringify(entry)}\n`);
+			const acquired = await TranscriptWriteGuard.acquire(newSessionFile, { mode: "exclusive" });
+			if (!acquired.ok) {
+				throw new SessionResidentRefusalError(
+					"forkRequiresGuard",
+					`fork destination ownership refused: ${acquired.message}`,
+				);
+			}
+			guard = acquired.guard;
+			identityVerified = await heldIdentityMatchesReserved(guard, reservedStat);
+			if (!identityVerified) {
+				throw new SessionResidentRefusalError(
+					"forkRequiresGuard",
+					"fork destination reservation was replaced before ownership acquisition; refusing to publish over a foreign file",
+				);
+			}
+			const fingerprintPath = join(dir, `.${basename(newSessionFile)}.forkfrom-fingerprint-${randomUUID()}.tmp`);
+			try {
+				const observed = await fingerprintThroughGuard(guard, fingerprintPath, {
+					timeoutMs: guardSnapshotTimeoutMs(0),
+				});
+				if (!observed.ok || observed.fingerprint !== emptyFingerprint) {
+					throw new SessionResidentRefusalError(
+						"forkRequiresGuard",
+						"fork destination reservation changed before publish; refusing to overwrite",
+					);
+				}
+			} finally {
+				rmSync(fingerprintPath, { force: true });
+			}
+			const candidatePath = join(dir, `.${basename(newSessionFile)}.forkfrom-candidate-${randomUUID()}.tmp`);
+			const validatePath = join(dir, `.${basename(newSessionFile)}.forkfrom-validate-${randomUUID()}.tmp`);
+			try {
+				writeFileSync(candidatePath, candidateBytes);
+				const rewritten = await guard.rewrite(candidatePath);
+				if (!rewritten.ok) {
+					throw new SessionResidentRefusalError("forkRequiresGuard", `fork publish refused: ${rewritten.message}`);
+				}
+				const published = await fingerprintThroughGuard(guard, validatePath, {
+					timeoutMs: guardSnapshotTimeoutMs(Buffer.byteLength(candidateBytes)),
+				});
+				if (!published.ok || published.fingerprint !== candidateFingerprint) {
+					throw new SessionResidentRefusalError(
+						"forkRequiresGuard",
+						"published fork bytes do not match the candidate fingerprint",
+					);
+				}
+				const parsed = parseSessionTranscriptStrict(readFileSync(validatePath, "utf8"));
+				if (parsed.header.id !== newSessionId) {
+					throw new SessionResidentRefusalError(
+						"forkRequiresGuard",
+						"published fork transcript identity does not match the candidate",
+					);
+				}
+			} finally {
+				rmSync(candidatePath, { force: true });
+				rmSync(validatePath, { force: true });
+			}
+		} catch (error) {
+			failure = error;
+			if (guard && identityVerified) {
+				const rollbackPath = join(dir, `.${basename(newSessionFile)}.forkfrom-rollback-${randomUUID()}.tmp`);
+				const rollbackFpPath = join(dir, `.${basename(newSessionFile)}.forkfrom-rollback-fp-${randomUUID()}.tmp`);
+				try {
+					const observed = await fingerprintThroughGuard(guard, rollbackFpPath, {
+						timeoutMs: guardSnapshotTimeoutMs(0),
+					});
+					const ours =
+						observed.ok &&
+						(observed.fingerprint === emptyFingerprint || observed.fingerprint === candidateFingerprint);
+					if (ours) {
+						writeFileSync(rollbackPath, "");
+						await guard.rewrite(rollbackPath);
+					}
+				} catch {
+					// Best effort; identity+fingerprint gates below still guard deletion.
+				} finally {
+					rmSync(rollbackPath, { force: true });
+					rmSync(rollbackFpPath, { force: true });
 				}
 			}
-		} catch (error) {
-			// A failed write must not leave our reserved partial destination.
+		} finally {
+			await guard?.release();
+		}
+		if (failure !== undefined) {
 			try {
-				closeSync(fd);
+				if (existsSync(newSessionFile)) {
+					const currentStat = statSync(newSessionFile);
+					if (currentStat.ino === reservedStat.ino && currentStat.birthtimeMs === reservedStat.birthtimeMs) {
+						const current = createHash("sha256").update(readFileSync(newSessionFile)).digest("hex");
+						if (current === emptyFingerprint || current === candidateFingerprint) {
+							rmSync(newSessionFile, { force: true });
+						}
+					}
+				}
 			} catch {
-				// Already closed; cleanup continues below.
+				// Keep the artifact fail-closed; the typed refusal propagates.
 			}
-			rmSync(newSessionFile, { force: true });
-			throw error;
+			throw failure;
 		}
-		closeSync(fd);
-
-		// Validate the wx-reserved destination strictly before publishing it:
-		// a malformed fork must not leave a half-written session behind.
-		try {
-			const parsed = parseSessionTranscriptStrict(readFileSync(newSessionFile, "utf8"));
-			if (parsed.header.id !== newSessionId) {
-				throw new Error(`fork validation failed: destination session id does not match ${newSessionId}`);
-			}
-		} catch (error) {
-			rmSync(newSessionFile, { force: true });
-			throw error;
-		}
-
 		return new SessionManager(resolvedTargetCwd, dir, newSessionFile, true);
 	}
 
