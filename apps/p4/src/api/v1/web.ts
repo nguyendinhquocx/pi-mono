@@ -62,6 +62,7 @@ export {
 	HistoryIcon,
 	HomeIcon,
 	HowToVoteIcon,
+	InboxIcon,
 	InfoIcon,
 	InkEraserIcon,
 	KeepIcon,
@@ -74,7 +75,10 @@ export {
 	LinkIcon,
 	LockIcon,
 	LogoutIcon,
+	MemoryIcon,
+	MenuBookIcon,
 	MenuIcon,
+	MonitoringIcon,
 	MoreHorizIcon,
 	MoveUpIcon,
 	NeurologyIcon,
@@ -83,6 +87,7 @@ export {
 	PersonIcon,
 	PersonRemoveIcon,
 	PlugConnectIcon,
+	PublicIcon,
 	RedoIcon,
 	RefreshIcon,
 	ReplyIcon,
@@ -95,11 +100,14 @@ export {
 	StepsIcon,
 	StopCircleIcon,
 	SubdirectoryArrowRightIcon,
+	TaskAltIcon,
 	TerminalIcon,
 	TitleIcon,
 	UnarchiveIcon,
 	UndoIcon,
 	UploadFileIcon,
+	ViewAgendaIcon,
+	ViewColumn2Icon,
 	VisibilityIcon,
 	VisibilityOffIcon,
 	WarningIcon,
@@ -222,7 +230,7 @@ export { CheckRow } from "../../things/row-tokens.ts";
 // Other languages' titles and descriptions of plugins, which a translation plugin contributes.
 export { PluginTexts, type PluginTextsEntry } from "../../things/shown-plugins.ts";
 export type { InterfaceHeading } from "../../things/thing-page.ts";
-export { useFilePolicy } from "../../things/use-file-policy.ts";
+export { type LockedFields, useFilePolicy, useLockedFields } from "../../things/use-file-policy.ts";
 export type { Access, Held, Owned, PlainAccess, Read, ReadData, ValueOf } from "./web/access.ts";
 export { type Action, type Result, useAction } from "./web/action.ts";
 export { type CodeColors, type ShownLines, useCodeColors, useWarmCodeColors } from "./web/code-colors.ts";
@@ -311,3 +319,14 @@ export type WebPlugin<P extends string> = Plugin<P> & {
 	 */
 	pageSlot<T extends SlotValue>(short: string, options: { readonly initial: T; readonly stored?: never }): PageSlot<T>;
 };
+
+// A request type's one form in the transcript and in the answering sheet.
+export {
+	ChoiceForm,
+	type ChoiceFormProps,
+	RequestCard,
+	type RequestFormProps,
+	RequestSheet,
+	requestForm,
+} from "../../things/request-forms.ts";
+export { useRequest } from "../../things/use-request.ts";

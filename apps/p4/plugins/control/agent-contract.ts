@@ -59,9 +59,9 @@ export const AgentConfig = obj({ files: arr(ConfigFileReport), checked: bool() }
 export type AgentConfig = Static<typeof AgentConfig>;
 
 /**
- * A plugin as the agents' list shows it, as `p4 plugin list --json` prints it: its name, title and description, where it
- * comes from, its switch (`null`: refused or shadowed), its state on the Plugins page (its kind), the plugins it
- * requires and those of them that are off.
+ * A plugin as the agents' list shows it, as `pi-roam plugin list --json` prints it: its name, title and description,
+ * where it comes from, its switch (`null`: refused or shadowed), its state on the Plugins page (its kind), the plugins
+ * it requires and those of them that are off.
  */
 export const AgentPluginRow = obj({
 	name: PluginName,
@@ -87,8 +87,9 @@ export type AgentPluginList = Static<typeof AgentPluginList>;
  * the server's log, which says why. `apply()` builds the changed plugins and rolls them out (the server, the running
  * workers, this one too, the page) and answers the record; `restart()` answers, then the server closes and its
  * supervisor starts it again. Both refuse unless the session's agents hold Work on This device (`forbidden`);
- * `restart()` also on a server no supervisor runs (`unavailable`: it would only stop), and where the checkout would not
- * start (`unavailable`, each problem with what to run: `ServerRuntime.startCheck`). `config({ check? })` answers the
+ * `restart()` also on a server no supervisor runs (`unavailable`: it would only stop), and where the start would not
+ * serve (`unavailable`: the checkout, each problem with what to run, or the device policy's problems:
+ * `ServerRuntime.startCheck`). `config({ check? })` answers the
  * config files' report (`check`: read everything again and wait for the owners' reports), also only with Work on This
  * device. Version 2: `failedStarts`, `log`; version 3: `config`.
  */
@@ -134,8 +135,8 @@ const AgentPluginsV5 = evolve(AgentPluginsV4, (e) =>
 const AgentPluginsV6 = evolve(AgentPluginsV5, (e) => e.result("switch", SwitchedAnswer));
 
 /**
- * A new plugin's answer (the agents' `new`, `p4 plugin new` through the control plugin's `plugin-new`): the folder the
- * scaffold made, always, with its files; the install of it as a folder source as the sources answered it, or
+ * A new plugin's answer (the agents' `new`, `pi-roam plugin new` through the control plugin's `plugin-new`): the folder
+ * the scaffold made, always, with its files; the install of it as a folder source as the sources answered it, or
  * `not_known` (its answer was lost: the sources object released, a disconnect); the lines the command prints and the
  * tool shows after the made folder, and whether it failed (`sourceAnswer`'s verdict; `not_known` always).
  */

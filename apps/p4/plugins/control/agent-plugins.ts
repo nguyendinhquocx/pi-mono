@@ -1,7 +1,8 @@
 // `pi.control.agent-plugins { session }` on the server: a session's agents' apply, restart, config report, plugin list,
 // switch, plugin sources and new plugin, held by its worker only.
 // Each call asks whether the session's agents hold Work on This device, the server's machine: the power of a shell
-// there, where `p4 apply`, `p4 restart` and `p4 plugin` run. Asked at the call, so a role taken back refuses the next call.
+// there, where `pi-roam apply`, `pi-roam restart` and `pi-roam plugin` run. Asked at the call, so a role taken back
+// refuses the next call.
 
 import {
 	allow,
@@ -19,6 +20,7 @@ import { agentsHoldWork } from "./contract.server.ts";
 import { messages } from "./messages.ts";
 import { makeAndInstall } from "./new-plugin.ts";
 import { pluginList, switchedAnswer } from "./plugin-list.ts";
+import { namedBy } from "./plugin-names.ts";
 import { restartSupervised } from "./restart.ts";
 import { SourcesObject } from "./sources-object.ts";
 import { RESTART_TOOL } from "./tool-names.ts";
@@ -34,7 +36,7 @@ const NO_WORK =
 
 /** What a restart on a server no supervisor runs says. */
 const NO_SUPERVISOR =
-	"control: this server runs without a supervisor (`p4 server`), so a restart would only stop it: ask a person to " +
+	"control: this server runs without a supervisor (`pi-roam server`), so a restart would only stop it: ask a person to " +
 	"restart it";
 
 /** Serves `pi.control.agent-plugins` on `host`. */
@@ -55,8 +57,10 @@ export function serveAgentPlugins(host: FacetHost<P4Principal>): void {
 				log: constant(runtime.value.log),
 				apply: async (_args, ctx) => {
 					await mayControl(ctx);
+					const before = runtime.value.plugins.rows();
 					const applied = await runtime.value.apply(ctx);
-					return { plugins: pluginsOf(applied), record: applied.record };
+					const named = namedBy(runtime.value.plugins.rows(), before);
+					return { plugins: pluginsOf(applied).map(named), record: applied.record };
 				},
 				restart: async (_args, ctx) => {
 					await mayControl(ctx);

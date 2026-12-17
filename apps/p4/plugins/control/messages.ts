@@ -69,9 +69,19 @@ export const messages = controlPlugin.messages({
 		cardRetryFailed: "Retry failed",
 		cardRetries: (count: number) =>
 			count === 1 ? "Retried a plugin source" : `Retried plugin sources ${count} times`,
+		cardInstallingSource: (source: string) => `Installing ${source}`,
+		cardInstalledSource: (source: string) => `Installed ${source}`,
+		cardRemovingSource: (source: string) => `Removing ${source}`,
+		cardRemovedSource: (source: string) => `Removed ${source}`,
+		cardUpdatingSource: (source: string) => `Updating ${source}`,
+		cardUpdatedSource: (source: string) => `Updated ${source}`,
+		cardRetryingSource: (source: string) => `Retrying ${source}`,
+		cardRetriedSource: (source: string) => `Retried ${source}`,
 		cardMaking: "Making a new plugin",
 		cardMade: "Made a new plugin",
 		cardMakeFailed: "Making the plugin failed",
 		cardMakes: (count: number) => (count === 1 ? "Made a new plugin" : `Made ${count} new plugins`),
+		// Its tools kind's title in Settings (`switchesPage`).
+		toolsTitle: "Plugin tools",
 	},
 });

@@ -124,7 +124,7 @@ export class AllRefused extends Error {
 	}[];
 
 	constructor(outcomes: AllRefused["outcomes"]) {
-		super("p4: every plugin source change was refused");
+		super("pi-roam: every plugin source change was refused");
 		this.outcomes = outcomes;
 	}
 }
@@ -512,8 +512,10 @@ export function installedRecord(
 		targetCopy: undefined,
 		pending: "none",
 		pendingWhy: undefined,
-		failedRequest: record?.failedRequest,
-		failedWhy: record?.failedWhy,
+		// A failed request that runs now (a Retry, an update to it) is no longer failed: a lost copy of it is recovered.
+		...(record?.failedRequest === staged.request
+			? { failedRequest: undefined, failedWhy: undefined }
+			: { failedRequest: record?.failedRequest, failedWhy: record?.failedWhy }),
 		publishedAt: now,
 		boundary: record?.boundary ?? [],
 	};

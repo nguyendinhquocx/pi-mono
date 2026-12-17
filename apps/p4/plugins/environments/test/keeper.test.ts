@@ -12,12 +12,14 @@
 // `home`) is its kept host's. A second contribution to `MachineConnections` is reported, the keeper's kept. A machine
 // its judgement holds back (`ThingBlocks`: here its place archived, gone to server code) is never reached: its
 // connection closes, a connect under way is abandoned, a reach is refused, and once it is let in the next reach
-// connects; the keeper holds the judgement only while it keeps the machine's connection. A reach waiting for the
+// connects; the keeper holds the judgement only while it keeps the machine's connection. Under device policy's real
+// block (`make: "none"` on the machines' interface) the same, refused with the policy's reason, and once relaxed the
+// next reach connects. A reach waiting for the
 // judgement joins the connection kept then: a drop meanwhile refuses it and starts nothing; it connects through the
-// connector of now; cancelled as the only one, the hold goes.
+// connector of now; finding the connector withdrawn, or cancelled as the only one, its hold goes.
 
 import assert from "node:assert/strict";
-import { mkdtemp, realpath, rm } from "node:fs/promises";
+import { mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, it } from "node:test";
@@ -31,7 +33,7 @@ import {
 } from "@earendil-works/p4/v1";
 import { makeThing, OneThing, ThingBlocks, Things } from "@earendil-works/p4/v1/server";
 import { ids, thingsStore, within } from "@earendil-works/p4/v1/testing";
-import { deviceRuntime } from "../../../test/device-runtime.ts";
+import { deviceRuntime, type PolicedConfig, policedConfig } from "../../../test/device-runtime.ts";
 import { BOX_HOME, BoxConnects, connectedBoxes, TestBox } from "../../../test/test-machine.ts";
 import { BY } from "../../../test/things/kind-server.ts";
 import { TestArea } from "../../../test/things/kinds.ts";
@@ -468,6 +470,57 @@ describe("a machine device policy holds back (its judgement, ThingBlocks)", () =
 	});
 });
 
+describe("a machine device policy restricts", () => {
+	let admin: string;
+	let reader: PolicedConfig | undefined;
+
+	/** Writes device policy's pi.json with `kinds`. */
+	const policy = (kinds: object) => writeFile(join(admin, "pi.json"), JSON.stringify({ kinds }), { mode: 0o600 });
+
+	beforeEach(async () => {
+		// This describe's own world, its runtime reading a device policy folder of the test's own.
+		await w.close(context);
+		admin = await realpath(await mkdtemp(join(tmpdir(), "p4-keeper-admin-")));
+		reader = await policedConfig(dir, admin, context);
+		w = await world(context, [deviceRuntime(dir, () => w.host, reader), ENVIRONMENTS, connectedBoxes(boxes)]);
+		open = w;
+		box = await makeBox("Build box");
+	});
+
+	afterEach(async () => {
+		await open?.close(context);
+		open = undefined;
+		reader?.close();
+		await rm(admin, { recursive: true, force: true });
+	});
+
+	it("is never reached while the machines' interface may not be made, and connects again once relaxed", async () => {
+		const host = await reachBox();
+		const blocks = await w.host.get(ThingBlocks, { thing: box, kind: TestBox.name }, context);
+		await policy({ [MachineV1.name]: { make: "none" } });
+		await until(
+			blocks.judged,
+			({ block }) => block?.reason === "noMake",
+			within("held back by device policy", context),
+		);
+		await eventually(() => {
+			if (boxes.made[0]?.closes !== 1) throw new Error("the connection closed under the policy");
+		});
+		assert.equal(await reachBox(), undefined, "no machine to the server while restricted");
+		await assert.rejects(
+			(await keep()).reach(box, TestBox.name, context),
+			(error: { readonly details?: { readonly message?: { readonly key?: string } } }) =>
+				error.details?.message?.key === "policyNoMake",
+			"the keeper's reach refused with the policy's reason",
+		);
+		assert.equal(boxes.connects, 1, "no connect while restricted");
+		await policy({});
+		await until(blocks.judged, ({ block }) => block === null, within("let in again", context));
+		assert.notEqual(await reachBox(), host, "connected anew once relaxed");
+		blocks.release();
+	});
+});
+
 describe("a reach waiting for the machine's judgement", () => {
 	it("is refused when the connection it joined is dropped meanwhile, starting nothing", async () => {
 		const keeper = await keep();
@@ -491,6 +544,22 @@ describe("a reach waiting for the machine's judgement", () => {
 		await first;
 		await keeper.reach(box, TestBox.name, context);
 		assert.deepEqual([boxes.connects, replacement.connects], [0, 1], "only the replacement connects, once");
+	});
+
+	it("finding its connector withdrawn once judged, answers none and lets go of the judgement", async () => {
+		const keeper = await keep();
+		const before = w.host.references(ThingBlocks).value.length;
+		const first = keeper.reach(box, TestBox.name, context);
+		// The box kind's connector withdrawn (contributed for another kind) while the first judgement comes.
+		boxes.contributed!.set({ ...boxes.connector(), kind: ids.kind("test.other") });
+		assert.equal(await first, undefined, "nothing to reach");
+		boxes.contributed!.set(boxes.connector());
+		await keeper.reach(await makeBox("Other"), TestBox.name, context);
+		await eventually(() => {
+			const holds = w.host.references(ThingBlocks).value.length - before;
+			if (holds !== 1) throw new Error(`the withdrawn reach's hold let go: ${holds} holds, not 1`);
+		});
+		assert.equal(boxes.connects, 1, "only the other machine connected");
 	});
 
 	it("cancelled as the only one, lets go of the judgement nobody else holds", async () => {

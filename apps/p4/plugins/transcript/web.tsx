@@ -46,6 +46,7 @@ import { ConversationModels } from "./conversation-model.ts";
 import { DetailLevel } from "./detail.ts";
 import { DetailPicker } from "./detail-picker.tsx";
 import { TranscriptDockView } from "./dock.tsx";
+import { FilesAtSendHold } from "./files-at-send.tsx";
 import { RowEstimator } from "./list/estimate.ts";
 import { KeptHeights } from "./list/heights.ts";
 import { FRAMES } from "./live-store.ts";
@@ -53,6 +54,7 @@ import { MessageMentionPart } from "./mention-chip.tsx";
 import { DetailCommandHold, menuCommands } from "./menu-commands.tsx";
 import { MessageSenderLine } from "./message-sender.tsx";
 import { messages } from "./messages.ts";
+import { requestEntries } from "./request-entries.tsx";
 import { WorkingMarkView } from "./rows/working-mark.tsx";
 import { ScriptDetail } from "./script-detail.tsx";
 import { SessionCommandsView } from "./session-commands.tsx";
@@ -93,6 +95,7 @@ export default defineFacet((host, self) => {
 		componentOf(MessageMention, MessageMentionPart),
 	]);
 	toolCard(self, CODEMODE_TOOL, { ...codemodeWords, detail: ScriptDetail });
+	requestEntries(self);
 	self.contribute(SessionParts, [
 		sidePart({
 			token: StepsPane,
@@ -115,6 +118,8 @@ export default defineFacet((host, self) => {
 	menuCommands(self);
 	compactCompletion(self);
 	pageHold(self, DetailCommandHold);
+	// Held files a send outside a session uploads, rendered by the page: the send goes on when its composer goes.
+	pageHold(self, FilesAtSendHold);
 	preferenceView(self, {
 		preference: DetailLevel,
 		title: messages.message("detail"),

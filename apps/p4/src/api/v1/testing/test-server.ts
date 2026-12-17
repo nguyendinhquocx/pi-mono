@@ -31,6 +31,7 @@ import {
 	forbidden,
 	LocaleChoice,
 	type PluginName,
+	type PluginOrigin,
 	Server,
 	Session,
 	type SessionId,
@@ -47,6 +48,8 @@ import { idlePluginsView } from "../../../idle-plugins-view.ts";
 import { CHECKOUT, INSTALLED, PLUGIN_API, PLUGIN_API_FILES, PLUGINS, ROOT, version, WORKER } from "../../../install.ts";
 import { PluginFailures } from "../../../plugin-failures.ts";
 import { pluginPolicyOf } from "../../../plugin-policy.ts";
+import { PluginSelection } from "../../../plugin-selection.ts";
+import { SelectionHook, type SelectionInputs } from "../../../selection-hook.ts";
 import {
 	admitRoute,
 	IDLE_MS,
@@ -302,15 +305,30 @@ function workerStubs(
 
 /**
  * The worker scripts of the plugins in `root` (a directory of plugins, as a Pi's roots are), built as a Pi builds them:
- * what a runner's start and reload ship, for a runner's or a wrap's tests without a server. A root that does not exist
+ * what a runner's start and reload ship, for a runner's or a wrap's tests without a server. The root is judged as a
+ * test server's tested root is (required as a whole, `origin` its plugins' origin: `"earendil"` for p4's own): a folder
+ * the manifest's rules refuse (no `plugin.json`, a name it may not take) rejects, naming it. A root that does not exist
  * or holds a plugin discovery refuses rejects, naming the problems; a plugin whose build fails is in the set as its
  * failed build, as a Pi ships it.
  */
-export async function workerScripts(root: string, context: Context): Promise<readonly PluginScript[]> {
+export async function workerScripts(
+	root: string,
+	context: Context,
+	origin: PluginOrigin = "yours",
+): Promise<readonly PluginScript[]> {
+	// A root that doesn't exist yet stays as given: the discovery's problem names it.
+	const path = await realpath(root).catch(() => root);
+	const selection = new PluginSelection(
+		[{ path, origin, required: true, layer: undefined, installed: false }],
+		() => origin,
+		"test",
+	);
+	const hook = new SelectionHook(selection, NO_SWITCHES);
 	// One build, closed at once: the watcher it starts has nothing to report before then.
 	const plugins = createPlugins(
 		{
 			roots: [{ path: root, required: true }],
+			select: hook.select,
 			api: PLUGIN_API,
 			kinds: KINDS,
 			...(FACET_CACHE === undefined ? {} : { cache: FACET_CACHE }),
@@ -330,6 +348,13 @@ export async function workerScripts(root: string, context: Context): Promise<rea
 	}
 }
 
+/** No switch set anywhere: what a root judged alone selects by (each plugin's manifest default). */
+const NO_SWITCHES: SelectionInputs = {
+	denied: new Map(),
+	file: { off: new Map(), on: new Map() },
+	switches: new Map(),
+};
+
 /** The base's own test plugins, named `pi.*`: loaded from the shipped test root wherever `plugins` names them. */
 const BASE_TEST_PLUGINS = [TEST_MODEL_PROVIDER, TEST_PLACES];
 
@@ -346,7 +371,7 @@ export type TestServerOptions = {
 	 * `plugins` load so too: they are named `pi.test-model-provider` and `pi.test-places`.
 	 */
 	readonly shipped?: readonly string[];
-	/** A copy of the built-in plugins that the test edits and applies; p4's own by default. */
+	/** A copy of the built-in plugins that the test edits and applies; Pi Roam's own by default. */
 	readonly builtIn?: string;
 	/**
 	 * A checkout records its bases by default. For applies that only exercise plugins, "installed" skips recording
@@ -378,13 +403,14 @@ export type TestServerOptions = {
 	readonly admin?: { readonly folder: string };
 	/**
 	 * A shared plugin root of the test's own, the family folder's `plugins/` (`~/.config/pi/plugins`) every Pi of a
-	 * machine loads: given, it and the Pi's own root (`userRoot`) are one stack, the Pi's own first, as `p4 server` lays
-	 * them out (of two copies of a plugin's name, the Pi's own loads and the shared one is shadowed); none by default.
+	 * machine loads: given, it and the Pi's own root (`userRoot`) are one stack, the Pi's own first, as `pi-roam server`
+	 * lays them out (of two copies of a plugin's name, the Pi's own loads and the shared one is shadowed); none by
+	 * default.
 	 */
 	readonly sharedRoot?: string;
 };
 
-/** A test's server: p4's real one, on its own data directory. */
+/** A test's server: Pi Roam's real one, on its own data directory. */
 export type TestServer = {
 	readonly dataDir: string;
 	/** This device's home on this server (the server option `home`): a folder in its own temporary root. */
@@ -425,8 +451,8 @@ export type TestServer = {
 	/** Each session's worker as the runner the base uses sees it (the one runner with the wraps over it). */
 	workers(context: Context): Promise<Readonly<Record<SessionId, WorkerState>>>;
 	/**
-	 * Builds the changed plugins and rolls them out through the base's one apply path, as `p4 apply` does: the rollout,
-	 * the base files that need a restart, whether every base was compared, and the apply's record.
+	 * Builds the changed plugins and rolls them out through the base's one apply path, as `pi-roam apply` does: the
+	 * rollout, the base files that need a restart, whether every base was compared, and the apply's record.
 	 */
 	apply(context: Context): Promise<ApplyResult>;
 	/**
@@ -444,7 +470,7 @@ export type TestServer = {
 };
 
 /**
- * Starts p4's real server in this process on a new temporary data directory (or on `options.dataDir`): the built-in
+ * Starts Pi Roam's real server in this process on a new temporary data directory (or on `options.dataDir`): the built-in
  * plugins, the plugins under test and the data directory's user root, built as a Pi builds them; its session workers
  * forked as real processes. This device's home is a folder in a temporary root of its own (kept across a restart),
  * so its sessions never work in the real home; its close removes that root and the data directory, nothing beside
@@ -680,40 +706,21 @@ export async function builtInRoot(
 
 /**
  * The manifest names of the checkout's built-ins a test server's root `builtIn` runs without: the folders `leaveOut`
- * names, and those a partial copy doesn't hold. What the required set leaves out; a copy of a built-in folder keeps its
- * name, so a copy missing a required facet is still judged.
+ * names, and those a partial copy doesn't hold (by the folder's presence: a copy's folder whose `plugin.json` is broken
+ * is still there, and judged). What the required set leaves out.
  */
 export async function omittedNames(builtIn: string, leaveOut: readonly string[]): Promise<ReadonlySet<PluginName>> {
 	const left = new Set(leaveOut);
 	const names = new Set<PluginName>();
 	for (const entry of await readdir(PLUGINS, { withFileTypes: true })) {
 		if (!entry.isDirectory()) continue;
-		const name = await manifestName(join(PLUGINS, entry.name));
-		if (name === undefined) continue;
-		if (
-			left.has(entry.name) ||
-			(builtIn !== PLUGINS && (await manifestName(join(builtIn, entry.name))) === undefined)
-		)
-			names.add(name);
+		const manifest = await readFile(join(PLUGINS, entry.name, "plugin.json"), "utf8").catch(() => undefined);
+		if (manifest === undefined) continue;
+		const held = builtIn === PLUGINS || (await stat(join(builtIn, entry.name)).catch(() => undefined))?.isDirectory();
+		// The checkout's own manifests: well formed (`test/built-in-manifests.test.ts`).
+		if (left.has(entry.name) || held !== true) names.add((JSON.parse(manifest) as { name: PluginName }).name);
 	}
 	return names;
-}
-
-/** The name in `folder`'s `plugin.json`, if it has one. */
-async function manifestName(folder: string): Promise<PluginName | undefined> {
-	const text = await readFile(join(folder, "plugin.json"), "utf8").catch(() => undefined);
-	// A trust boundary: a built-in root's file (a test's copy may hold any).
-	const name = text === undefined ? undefined : (parsedJson(text) as { readonly name?: unknown } | undefined)?.name;
-	return typeof name === "string" ? (name as PluginName) : undefined;
-}
-
-/** `text` as JSON, or `undefined` when it isn't. */
-function parsedJson(text: string): unknown {
-	try {
-		return JSON.parse(text);
-	} catch {
-		return undefined;
-	}
 }
 
 /**

@@ -1,5 +1,6 @@
 // The control plugin's contract (`@earendil-works/p4/v1/control`): the owner's live view of plugins and Apply.
-// Data only: each plugin's state and the chip's status are worked out on the server by the one rule (refused and
+// Data, and the one pass/fail rule of a rollout and a source change every surface shares (the page, the command, the
+// agents' tools): each plugin's state and the chip's status are worked out on the server by the one rule (refused and
 // shadowed folders first; failed wins over changed; a failure counts only while it is a running host's current one).
 // Every field of a row is bounded: a plugin's warnings, requirements, files and topics come per plugin on demand.
 
@@ -49,6 +50,7 @@ import {
 	UpdateCheck,
 	union,
 } from "@earendil-works/p4/v1";
+import { toolSwitches } from "@earendil-works/p4/v1/harness";
 import { controlPlugin } from "./plugin.ts";
 
 // The plugin's message catalog, for translations (`translations-de`).
@@ -108,7 +110,7 @@ export const PluginEntry = obj({
 	switch: union([nul(), PluginSwitch]),
 });
 
-/** A plugin's state's kind (see `PluginEntryState`): what a switch's answer and `p4 plugin list` say of it. */
+/** A plugin's state's kind (see `PluginEntryState`): what a switch's answer and `pi-roam plugin list` say of it. */
 export const PluginEntryStateKind = oneOf(
 	"refused",
 	"refused_running",
@@ -240,7 +242,7 @@ export type SourceListing = Static<typeof SourceListing>;
 /**
  * How a plugin source stands on the page: ready; being looked up, fetched, installed, published or removed; committed
  * but not on disk yet (`pending`: a link that failed to change, a change Windows makes at the next start); its last
- * attempt failed; its folder gone; refused by device policy; its copy asking for another p4; a folder source whose
+ * attempt failed; its folder gone; refused by device policy; its copy asking for another Pi Roam version; a folder source whose
  * dependencies changed (run npm install there, then restart).
  */
 export const SourceState = union([
@@ -421,7 +423,7 @@ const ControlPluginsV4 = controlPlugin.remote("plugins", {
 		supervised: bool(),
 	},
 	methods: {
-		/** Builds the changed plugins and rolls them out, as `p4 apply` does: the record's number. */
+		/** Builds the changed plugins and rolls them out, as `pi-roam apply` does: the record's number. */
 		apply: method(obj({}), obj({ seq: int() })),
 		restart: method(obj({}), obj({})),
 		/** Loads the next window of `plugins`. */
@@ -478,3 +480,45 @@ const ControlPluginsV8 = evolve(ControlPluginsV7, (e) =>
  * and the folders claiming its name, answered applied or refused with why (`RecheckAnswer`: nothing built).
  */
 export const ControlPlugins = evolve(ControlPluginsV8, (e) => e.addMethod("recheck", PluginRowKey, RecheckAnswer));
+
+/**
+ * Whether an apply's record failed somewhere: it stopped, a host failed, or a plugin failed on one (a host that stopped
+ * during it, a session's worker ending, did not fail).
+ */
+export function recordFailed(record: ApplyRecord): boolean {
+	return (
+		record.stopped !== null ||
+		record.steps.some(({ hosts }) =>
+			hosts.some((host) => host.kind === "failed" || (host.kind === "reloaded" && host.failed.length > 0)),
+		)
+	);
+}
+
+/** Whether a source change's `outcome` leaves its source other than asked: refused, failed, or not on disk yet. */
+export function outcomeUnsettled(
+	outcome: SourceOutcome,
+): outcome is Extract<SourceOutcome, { kind: "refused" | "failed" | "pending" }> {
+	return outcome.kind === "refused" || outcome.kind === "failed" || outcome.kind === "pending";
+}
+
+/** The plugin tools' switches, in the order Settings shows them: each the last part of its tool's name. */
+export const PLUGIN_SWITCHES = [
+	"apply",
+	"restart",
+	"config",
+	"list",
+	"switch",
+	"sources",
+	"check_updates",
+	"install",
+	"remove",
+	"update",
+	"retry",
+	"new",
+] as const;
+
+/**
+ * The plugin tools (`pi.control.tools`): one switch per tool, seeded in Pi with every tool on; Use gives the agents
+ * those switched on (`toolSwitches`). Each call still needs Work on This device.
+ */
+export const PluginToolsKind = controlPlugin.thing("tools", toolSwitches(PLUGIN_SWITCHES, "Plugin tools"));

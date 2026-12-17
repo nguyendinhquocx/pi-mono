@@ -71,9 +71,18 @@ export const catalog = {
 		cardRetryFailed: "Erneuter Versuch fehlgeschlagen",
 		cardRetries: (count: number) =>
 			count === 1 ? "Plugin-Quelle erneut versucht" : `${count}-mal Plugin-Quellen erneut versucht`,
+		cardInstallingSource: (source: string) => `${source} wird installiert`,
+		cardInstalledSource: (source: string) => `${source} installiert`,
+		cardRemovingSource: (source: string) => `${source} wird entfernt`,
+		cardRemovedSource: (source: string) => `${source} entfernt`,
+		cardUpdatingSource: (source: string) => `${source} wird aktualisiert`,
+		cardUpdatedSource: (source: string) => `${source} aktualisiert`,
+		cardRetryingSource: (source: string) => `${source} wird erneut versucht`,
+		cardRetriedSource: (source: string) => `${source} erneut versucht`,
 		cardMaking: "Neues Plugin wird angelegt",
 		cardMade: "Neues Plugin angelegt",
 		cardMakeFailed: "Anlegen des Plugins fehlgeschlagen",
 		cardMakes: (count: number) => (count === 1 ? "Neues Plugin angelegt" : `${count} neue Plugins angelegt`),
+		toolsTitle: "Plugin-Werkzeuge",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

@@ -7,20 +7,37 @@
 // has it. An admin's one-repository folder, and a git source into a copy, are installed and linked by the plugin
 // sources' start before discovery, required and recorded as the device policy's (a changed request it can't install
 // keeps the earlier copy serving); one the start can't install, with nothing earlier serving, refuses the start; its
-// folder gone, the next apply is refused by name while the set that runs stays, and the folder back, accepted. None of
-// the built-ins is loaded: each case starts a server of its own, on its own files.
+// folder gone, the next apply is refused by name while the set that runs stays, and the folder back, accepted. An owner's
+// source the device policy no longer admits keeps its link and record but runs nowhere, after a restart and an Apply; a
+// bad folder in an admin's folder of repositories refuses the start naming the source and file; a restart is refused
+// when the device policy goes bad during its checks. The Pi's own keys and a section that can't apply refuse the start,
+// as does a test's own folder that is no plugin; the last device policy file removed is reported as running until a
+// restart. None of the built-ins is loaded: each case starts a server of its
+// own, on its own files.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rename, rm, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readlink, realpath, rename, rm, unlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { describe, it, type TestContext } from "node:test";
 import { BACKGROUND_CONTEXT as context, type PluginName, type PluginsPolicy } from "@earendil-works/p4/v1";
-import { ServerRuntime, type SourcesListing } from "@earendil-works/p4/v1/server";
+import { type ListedState, ServerRuntime, type SourcesListing } from "@earendil-works/p4/v1/server";
 import { type TestServer, testServer } from "@earendil-works/p4/v1/testing";
+import { ConfigRefused } from "../src/config/config-reader.ts";
+import { sourceDirs } from "../src/files.ts";
+import { PolicyRefused } from "../src/plugin-policy.ts";
 import { SourcesRefused } from "../src/plugin-sources/plugin-sources.ts";
 import { RequiredRefused } from "../src/required-plugins.ts";
-import { folders, gitRepository, plugin as sourcePlugin } from "./plugin-sources/sources-server.ts";
+import {
+	folders,
+	followed,
+	gitRepository,
+	listing,
+	plugin as sourcePlugin,
+	sourcesOf,
+	staged,
+	write,
+} from "./plugin-sources/sources-server.ts";
 import { onlyBuiltIns } from "./support.ts";
 import { eventually } from "./until.ts";
 
@@ -133,6 +150,27 @@ describe("deny", () => {
 	});
 });
 
+describe("pi-roam config check", () => {
+	// Astra, final review: a pending edit of deny hid a denied name in force that matches no plugin; the check passed.
+	it("still reports a denied name that matches no plugin when another name is added", async (t) => {
+		const at = await pi(t);
+		await policy(at.admin, { deny: ["ana.missing"] });
+		const server = await started(t, at);
+		const { config } = await runtimeOf(server);
+		const unmatched = async () => {
+			const answer = await config.check(context);
+			assert.equal(answer.checked, true);
+			const file = answer.files.find(({ name }) => name === "pi.json");
+			return file?.entries.some(
+				({ at: pointer, status }) => pointer === "/plugins/deny/0" && status === "not-applied",
+			);
+		};
+		assert.equal(await unmatched(), true);
+		await policy(at.admin, { deny: ["ana.missing", "ana.added"] });
+		assert.equal(await unmatched(), true, "still, while the edit waits for a restart");
+	});
+});
+
 describe("the admin's sources and required names", () => {
 	it("loads an admin's folder of repositories, every plugin of it required by its source", async (t) => {
 		const at = await pi(t);
@@ -217,6 +255,19 @@ describe("the admin's installed sources", () => {
 		assert.ok((await rowOf(second, "acme.gittools")) !== undefined, "its earlier copy serves");
 	});
 
+	// Final review (Astra 1): `allowSources` gates the owner's sources, never the device policy's own.
+	it("installs the device policy's own source under allowSources: [], which gates only the owner's", async (t) => {
+		const at = await pi(t);
+		const { temp, clean } = folders();
+		t.after(clean);
+		const repository = await gitRepository("locked", sourcePlugin("acme.locked"), temp);
+		await policy(at.admin, { sources: [repository.source], allowSources: [] });
+		const server = await started(t, at);
+		const [source] = (await readyListing(server)).sources;
+		assert.deepEqual([source?.layer, source?.case], ["admin", "current"]);
+		assert.ok((await rowOf(server, "acme.locked")) !== undefined);
+	});
+
 	it("puts back the earlier copy of a changed request whose plugins would break the set, before anything loads", async (t) => {
 		const at = await pi(t);
 		const { temp, clean } = folders();
@@ -247,7 +298,129 @@ describe("the admin's installed sources", () => {
 		assert.ok((await rowOf(second, "acme.checked")) !== undefined);
 	});
 
-	it("marks a provisional copy failed when its plugins fail to load; the next start serves the earlier copy", async (t) => {
+	// Final review (Astra 2): an update to a commit breaking the required set committed, and every later start failed.
+	it("refuses an update of the device policy's source that would break the required set: the next start runs it", async (t) => {
+		const at = await pi(t);
+		const { temp, clean } = folders();
+		t.after(clean);
+		const repository = await gitRepository("chain", sourcePlugin("acme.chain"), temp);
+		await policy(at.admin, { sources: [repository.source] });
+		const first = await started(t, at);
+		const [view] = (await readyListing(first)).sources;
+		await repository.commit({
+			"plugin.json": JSON.stringify({
+				name: "acme.chain",
+				version: "2.0.0",
+				title: "Chain",
+				description: "Chain.",
+				requires: ["acme.absent"],
+			}),
+		});
+		const sources = (await runtimeOf(first)).plugins.sources;
+		const next = staged(await sources.stage(view!.request, undefined, context));
+		const result = await sources.submit([{ kind: "update", staged: next }], context);
+		assert.deepEqual(
+			result.changes.map(({ outcome }) => outcome.kind),
+			["refused"],
+		);
+		assert.match(result.changes[0]?.outcome.kind === "refused" ? result.changes[0].outcome.why : "", /acme\.absent/);
+		const second = await first.restart(context);
+		t.after(() => second.close(context));
+		assert.deepEqual((await readyListing(second)).sources[0]?.running, view?.running);
+	});
+
+	// Final review, round 2 (Astra 1 and 2): a pending update the start linked was judged once, then Retry committed
+	// what the required set refuses; one that failed to load was linked again at every start.
+	for (const fails of ["required", "load"] as const)
+		it(`serves the earlier copy when the device policy's pending update fails the ${fails === "load" ? "load" : "required set"}, Retry keeping it pending`, async (t) => {
+			const at = await pi(t);
+			const { temp, clean } = folders();
+			t.after(clean);
+			const repository = await gitRepository(`pending-${fails}`, sourcePlugin("acme.pending"), temp);
+			await policy(at.admin, { sources: [repository.source] });
+			const first = await started(t, at);
+			const [view] = (await readyListing(first)).sources;
+			await repository.commit(
+				fails === "load"
+					? {
+							"server.ts":
+								'import { defineFacet } from "@earendil-works/p4/v1";\nexport default defineFacet(() => { throw new Error("boom"); });\n',
+						}
+					: sourcePlugin("acme.other", "2.0.0"),
+			);
+			const sources = (await runtimeOf(first)).plugins.sources;
+			const next = staged(await sources.stage(view!.request, undefined, context));
+			// Something else holds the link's name: the flip fails, the update stays pending with its copy.
+			const link = join(sourceDirs(at.dataDir).sources, view!.repository);
+			await unlink(link);
+			await writeFile(link, "occupied");
+			const result = await sources.submit([{ kind: "update", staged: next }], context);
+			assert.equal(result.changes[0]?.outcome.kind, "pending");
+			await first.stop(context);
+			await unlink(link);
+			if (fails === "load") await assert.rejects(started(t, at));
+			else await policy(at.admin, { sources: [repository.source], required: ["acme.pending"] });
+			const second = await started(t, at);
+			const [listed] = (await readyListing(second)).sources;
+			assert.deepEqual([listed?.running, listed?.state.kind], [view?.running, "failed"]);
+			if (fails === "required") {
+				const retried = await (await runtimeOf(second)).plugins.sources.submit(
+					[{ kind: "follow", source: listed!.source, revision: listed!.revision, staged: undefined }],
+					context,
+				);
+				assert.deepEqual(
+					retried.changes.map(({ outcome }) => outcome.kind),
+					["refused"],
+				);
+			}
+			await second.stop(context);
+			const third = await started(t, at);
+			const [last] = (await readyListing(third)).sources;
+			assert.deepEqual([last?.running, last?.pending?.kind], [view?.running, "install"]);
+		});
+
+	// Final review (Astra 3): the startup commit wrote the plan's change of a pending update and skipped the install
+	// the start made, so the record said 1 while the link served what was installed.
+	for (const after of ["kept", "superseded", "lost"] as const)
+		it(`records what the start linked for the device policy's pending update (its target ${after})`, async (t) => {
+			const at = await pi(t);
+			const { temp, clean } = folders();
+			t.after(clean);
+			const repository = await gitRepository(`pending-${after}`, sourcePlugin("acme.pending"), temp);
+			await policy(at.admin, { sources: [repository.source] });
+			const first = await started(t, at);
+			const [view] = (await readyListing(first)).sources;
+			await repository.commit(sourcePlugin("acme.pending", "2.0.0"));
+			const sources = (await runtimeOf(first)).plugins.sources;
+			const next = staged(await sources.stage(view!.request, undefined, context));
+			// Something else holds the link's name: the flip fails, the update stays pending with its copy.
+			const link = join(sourceDirs(at.dataDir).sources, view!.repository);
+			await unlink(link);
+			await writeFile(link, "occupied");
+			const result = await sources.submit([{ kind: "update", staged: next }], context);
+			assert.deepEqual(
+				result.changes.map(({ outcome }) => outcome.kind),
+				["pending"],
+			);
+			await first.stop(context);
+			await unlink(link);
+			if (after === "lost") await rm(join(sourceDirs(at.dataDir).copies, next.copy!), { recursive: true });
+			if (after === "superseded") {
+				await repository.commit(sourcePlugin("acme.pending", "3.0.0"));
+				await policy(at.admin, { sources: [`${repository.source}@${repository.head()}`] });
+			}
+			const second = await started(t, at);
+			const [listed] = (await readyListing(second)).sources;
+			assert.equal(listed?.case, "current");
+			const commit = listed?.running?.kind === "git" ? listed.running.commit : undefined;
+			assert.equal(commit, repository.head());
+			// The target linked already is not fetched again.
+			if (after === "kept")
+				assert.equal(await readlink(link), join(sourceDirs(at.dataDir).copies, next.copy!, "package"));
+		});
+
+	// Final review (Astra 5, Opus M2): the row said ready, so the page offered no Retry.
+	it("marks a provisional copy failed when its plugins fail to load; the next starts serve the earlier copy, its row failed", async (t) => {
 		const at = await pi(t);
 		const { temp, clean } = folders();
 		t.after(clean);
@@ -270,6 +443,85 @@ describe("the admin's installed sources", () => {
 			"the earlier copy serves",
 		);
 		assert.ok((await rowOf(third, "acme.loaded")) !== undefined);
+		const failed = (state: ListedState | undefined) => (state?.kind === "failed" ? state.why : undefined);
+		assert.match(failed(source?.state) ?? "", /failed to load at the last start; the device policy's earlier copy/);
+		await third.stop(context);
+		const fourth = await started(t, at);
+		const [again] = (await readyListing(fourth)).sources;
+		assert.equal(again?.running?.kind === "git" ? again.running.commit : undefined, earlier);
+		assert.equal(failed(again?.state), failed(source?.state), "said at every start until a Retry");
+	});
+
+	// Final review (Astra 4a): the mark was read only through the link, which a start stopped before its commit had
+	// already pointed back at the earlier copy: the next start tried the failed request again.
+	it("keeps a failed load's mark through a start another source stopped before its commit", async (t) => {
+		const at = await pi(t);
+		const { temp, clean } = folders();
+		t.after(clean);
+		const repository = await gitRepository("marked", sourcePlugin("acme.marked"), temp);
+		await policy(at.admin, { sources: [`${repository.source}@${repository.head()}`] });
+		const first = await started(t, at);
+		const [view] = (await readyListing(first)).sources;
+		await first.stop(context);
+		await repository.commit({
+			"server.ts":
+				'import { defineFacet } from "@earendil-works/p4/v1";\nexport default defineFacet(() => { throw new Error("boom"); });\n',
+		});
+		await policy(at.admin, { sources: [repository.source] });
+		await assert.rejects(started(t, at));
+		const other = await gitRepository("other", sourcePlugin("acme.other"), temp);
+		other.unreachable();
+		await policy(at.admin, { sources: [repository.source, other.source] });
+		await assert.rejects(started(t, at), SourcesRefused);
+		await policy(at.admin, { sources: [repository.source] });
+		const fallback = await started(t, at);
+		assert.deepEqual((await readyListing(fallback)).sources[0]?.running, view?.running, "the earlier copy serves");
+	});
+
+	// Opus, ERNDL-1737 final review (M1): a Retry kept the request's failedRequest, so its lost copy was never recovered.
+	it("retried, then its copy lost (a restored backup), is recovered exactly at the next start", async (t) => {
+		const at = await pi(t);
+		const { temp, clean } = folders();
+		t.after(clean);
+		const repository = await gitRepository("flaky", sourcePlugin("acme.flaky"), temp);
+		await policy(at.admin, { sources: [repository.source] });
+		const first = await started(t, at);
+		await readyListing(first);
+		// The next commit's server facet fails while the flag is set (a transient failure).
+		await repository.commit({
+			"server.ts":
+				'import { defineFacet } from "@earendil-works/p4/v1";\nexport default defineFacet(() => { if (process.env.P4_TEST_FLAKY === "1") throw new Error("flaky"); });\n',
+		});
+		process.env.P4_TEST_FLAKY = "1";
+		t.after(() => delete process.env.P4_TEST_FLAKY);
+		await policy(at.admin, { sources: [`${repository.source}@${repository.head()}`] });
+		await assert.rejects(first.restart(context));
+		const third = await started(t, at);
+		const [view] = (await readyListing(third)).sources;
+		assert.equal(view?.case, "changed");
+		// The failure has passed: Retry (the design's way to try a failed device policy request again).
+		delete process.env.P4_TEST_FLAKY;
+		const sources = (await runtimeOf(third)).plugins.sources;
+		const result = await sources.stage(view!.request, undefined, context);
+		assert.equal(result.kind, "staged");
+		const submitted = await sources.submit(
+			[{ kind: "follow", source: view!.source, staged: staged(result), revision: view!.revision }],
+			context,
+		);
+		assert.deepEqual(
+			submitted.changes.map(({ outcome }) => outcome.kind),
+			["retried"],
+		);
+		const after = await eventually(
+			async () => (await readyListing(third)).sources[0],
+			(each) => each?.case === "current",
+		);
+		assert.equal(after?.case, "current");
+		await third.stop(context);
+		await rm(sourceDirs(third.dataDir).copies, { recursive: true, force: true });
+		const fourth = await started(t, at);
+		const row = (await runtimeOf(fourth)).plugins.rows().byName("acme.flaky" as PluginName);
+		assert.ok(row !== undefined, "its committed artifact recovered exactly, as for any lost copy");
 	});
 
 	it("refuses the start when an admin's source can't be installed and no earlier copy serves", async (t) => {
@@ -330,3 +582,119 @@ async function readyListing(server: TestServer): Promise<Extract<SourcesListing,
 	assert.ok(listed?.kind === "ready");
 	return listed;
 }
+
+describe("the owner's sources", () => {
+	for (const rule of [{ ownFolder: false }, { allowSources: [] }]) {
+		// Astra, final review: the list said a source wasn't admitted while its plugins kept running.
+		it(`run while admitted and not once ${JSON.stringify(rule)} denies them, their source kept`, async (t) => {
+			const at = await pi(t);
+			const repository = await folder(t, "p4-ana-source-");
+			await write(repository, sourcePlugin("ana.plugin"));
+			const server = await started(t, at);
+			const sources = await sourcesOf(server);
+			await listing(sources);
+			const first = staged(await sources.stage(repository, undefined, context));
+			await sources.submit([{ kind: "add", staged: first, turnOn: [] }], context);
+			const running = async (on: TestServer) =>
+				(await followed((await runtimeOf(on)).plugins.applied, () => true)).kinds.server?.map(({ name }) => name);
+			assert.deepEqual(await running(server), ["ana.plugin"]);
+			await policy(at.admin, rule);
+			const again = await server.restart(context);
+			t.after(() => again.close(context));
+			const listed = await listing((await runtimeOf(again)).plugins.sources);
+			assert.equal(listed.sources[0]?.admitted, false, "listed, not admitted");
+			const row = (await runtimeOf(again)).plugins
+				.rows()
+				.all.find(({ manifest }) => manifest?.name === "ana.plugin");
+			assert.match(row?.verdict.kind === "refused" ? row.verdict.reason : "", /device policy/);
+			await again.apply(context);
+			assert.deepEqual(await running(again), [], "not after a restart, nor after Apply");
+		});
+	}
+});
+
+describe("a bad folder in an admin's folder of repositories", () => {
+	// Astra, final review: the start failed as "see the log", with neither the reason nor the device policy's file.
+	it("refuses the start naming the source and the device policy's file", async (t) => {
+		const at = await pi(t);
+		const acme = await folder(t, "p4-acme-plugins-");
+		await mkdir(join(acme, "mine"));
+		await writeFile(join(acme, "mine", "server.ts"), "export default {};\n");
+		await policy(at.admin, { sources: [acme] });
+		const [problem] = await refusedStart(t, at);
+		assert.match(problem!, new RegExp(`from ${acme} \\(${join(at.admin, "pi.json")}\\): no plugin\\.json`));
+	});
+});
+
+describe("a restart", () => {
+	// Astra, final review: a restart went on when the device policy went bad while the checkout's check ran.
+	it("is refused when the device policy goes bad while the checkout is checked (its start check answers policy)", async (t) => {
+		const at = await pi(t);
+		const server = await started(t, at);
+		const runtime = await runtimeOf(server);
+		const checking = runtime.startCheck(context);
+		await policy(at.admin, { deny: ["pi.chrome"] });
+		await runtime.config.reconcile(context);
+		const check = await checking;
+		assert.equal(check.kind, "policy", JSON.stringify(check));
+	});
+});
+
+describe("the start's refusals", () => {
+	it("refuses the Pi's own keys in the device policy with a hint, as its published schema does", async (t) => {
+		const at = await pi(t);
+		await policy(at.admin, { off: ["pi.ssh"] });
+		await assert.rejects(started(t, at), (error: unknown) => {
+			assert.ok(error instanceof ConfigRefused, String(error));
+			assert.match(error.message, /\/plugins\/off: unknown key: use deny \(never loads\)/);
+			return true;
+		});
+	});
+
+	it("refuses a section whose meaning can't apply, each problem with its place", async (t) => {
+		const at = await pi(t);
+		await policy(at.admin, { required: ["acme.tools"], deny: ["acme.tools"] });
+		await assert.rejects(started(t, at), (error: unknown) => {
+			assert.ok(error instanceof PolicyRefused, String(error));
+			assert.deepEqual(
+				error.problems.map(({ at: pointer, text }) => `${pointer}: ${text}`),
+				["/plugins/deny/0: acme.tools is both required and denied"],
+			);
+			return true;
+		});
+	});
+
+	it("refuses a test's own folder that is no plugin: its root is required", async (t) => {
+		const dir = join(await folder(t, "p4-tested-"), "broken");
+		await mkdir(dir);
+		await writeFile(join(dir, "server.ts"), "export default {};\n");
+		const start = testServer({ plugins: [dir], leaveOut: onlyBuiltIns(), bases: "installed" }, context);
+		await assert.rejects(
+			start.then(async (server) => {
+				await server.close(context);
+				return server;
+			}),
+			/is refused: no plugin\.json/,
+		);
+	});
+});
+
+describe("the last device policy file removed", () => {
+	it("reports ownFolder: false as running until a restart, and nothing after it", async (t) => {
+		const at = await pi(t);
+		await policy(at.admin, { ownFolder: false });
+		const server = await started(t, at);
+		await rm(join(at.admin, "pi.json"));
+		const entries = async (on: TestServer) => {
+			const answer = await (await runtimeOf(on)).config.check(context);
+			return answer.files
+				.find(({ name }) => name === "pi.json")
+				?.entries.filter(({ reporter }) => reporter === "pi.plugin-policy")
+				.map(({ at: pointer, status, running, effective }) => [pointer, status, running, effective]);
+		};
+		assert.deepEqual(await entries(server), [["/plugins/ownFolder", "next-start", false, true]]);
+		const again = await server.restart(context);
+		t.after(() => again.close(context));
+		assert.deepEqual(await entries(again), []);
+	});
+});

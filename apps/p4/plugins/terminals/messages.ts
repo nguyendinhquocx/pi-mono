@@ -94,7 +94,8 @@ export const messages = terminalsPlugin.messages({
 		/** A turn's terminal tool calls, counted. */
 		cardTerminals: (count: number) => (count === 1 ? "Used a terminal" : `Used terminals ${count} times`),
 		/** A tool card's link to the terminal its call used, by its window number. */
-		cardOpenTerminal: (window: number) => `Open terminal ${window}`,
+		cardTerminalTitle: (window: number) => `Terminal ${window}`,
+		cardOpen: "Open",
 		/** The server's refusals. */
 		restarting: "Terminals are restarting. Try again in a moment.",
 		noKeptTerminals: "This machine can't keep terminals: it needs a newer pi-env daemon.",
@@ -112,5 +113,7 @@ export const messages = terminalsPlugin.messages({
 		badPattern: "The pattern is no regular expression.",
 		noWindow: (name: string) => `There is no terminal ${name} in this session.`,
 		interrupted: "A restart cut this call off: what it did is unknown.",
+		// Its tools kind's title in Settings (`switchesPage`).
+		toolsTitle: "Terminal tools",
 	},
 });

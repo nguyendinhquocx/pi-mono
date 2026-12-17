@@ -73,7 +73,8 @@ export const catalog = {
 			`Die Zwischenablage kann nicht gelesen werden. Drücke ${key} im Terminal, um einzufügen.`,
 		cardTerminal: "Terminal",
 		cardTerminals: (count: number) => (count === 1 ? "Ein Terminal verwendet" : `Terminals ${count}-mal verwendet`),
-		cardOpenTerminal: (window: number) => `Terminal ${window} öffnen`,
+		cardTerminalTitle: (window: number) => `Terminal ${window}`,
+		cardOpen: "Öffnen",
 		restarting: "Die Terminals starten neu. Versuche es gleich erneut.",
 		noKeptTerminals: "Dieser Rechner kann keine Terminals halten: Er braucht einen neueren pi-env-Daemon.",
 		folderMissing: (path: string) => `Auf diesem Rechner gibt es keinen Ordner ${path}.`,
@@ -90,5 +91,6 @@ export const catalog = {
 		badPattern: "Das Muster ist kein regulärer Ausdruck.",
 		noWindow: (name: string) => `In dieser Sitzung gibt es kein Terminal ${name}.`,
 		interrupted: "Ein Neustart hat diesen Aufruf unterbrochen: Was er getan hat, ist unbekannt.",
+		toolsTitle: "Terminalwerkzeuge",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

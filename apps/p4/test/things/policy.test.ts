@@ -195,18 +195,24 @@ describe("rowBlock", () => {
 
 	it("holds back a gated kind's seed (applying or unapplied) and every other thing of it; in force, only the others", () => {
 		const entry = lockOf("seed");
-		const applying: LockGate = { ...entry, kind: "applying" };
+		const applying: LockGate = { ...entry, kind: "applying", since: 0 };
 		const kinds = (gate: LockGate) => new Map<KindName, LockGate>([[NOTE.kind, gate]]);
 		const gated = now([], { gates: kinds(applying) });
 		assert.equal(reason(rowBlock(gated, NOTE, row("seed", undefined))), "applying");
 		assert.equal(reason(rowBlock(gated, NOTE, row("other", undefined))), "locked");
-		const held = now([], { gates: kinds({ ...entry, kind: "heldClosed", why: "push failed" }) });
+		const held = now([], {
+			gates: kinds({ ...entry, kind: "heldClosed", why: { namespace: "test", key: "pushFailed", params: [] } }),
+		});
 		assert.equal(reason(rowBlock(held, NOTE, row("seed", undefined))), "unapplied");
 		const noSeed = now([], { gates: kinds({ ...applying, seed: "" }) });
 		assert.equal(reason(rowBlock(noSeed, NOTE, row("other", undefined))), "applying");
 		const locked = now([], { locked: new Map([[NOTE.kind, entry]]) });
 		assert.equal(rowBlock(locked, NOTE, row("seed", undefined)), undefined);
-		assert.equal(reason(rowBlock(locked, NOTE, row("other", undefined))), "locked");
+		assert.equal(
+			reason(rowBlock(locked, NOTE, row("other", undefined))),
+			"locked",
+			"another thing of a locked kind is not applied",
+		);
 	});
 
 	it("binds server code with every restriction, never with a lock's blocks", () => {
@@ -256,7 +262,7 @@ describe("makeBlock", () => {
 	});
 
 	it("refuses a caller's make of a locked kind, not server code's", () => {
-		const n = now([], { gates: new Map([[NOTE.kind, { ...lockOf(""), kind: "applying" } as LockGate]]) });
+		const n = now([], { gates: new Map([[NOTE.kind, { ...lockOf(""), kind: "applying", since: 0 } as LockGate]]) });
 		assert.equal(
 			reason(makeBlock(n, NOTE, "s" as ThingId, undefined, null, "wire")),
 			"locked",
@@ -307,7 +313,7 @@ describe("runBlock", () => {
 describe("locked fields", () => {
 	const seed = "seed" as ThingId;
 	const states = (fields: Parameters<typeof lockOf>[1]) => [
-		now([], { gates: new Map([[NOTE.kind, { ...lockOf(seed, fields), kind: "applying" } as LockGate]]) }),
+		now([], { gates: new Map([[NOTE.kind, { ...lockOf(seed, fields), kind: "applying", since: 0 } as LockGate]]) }),
 		now([], { locked: new Map([[NOTE.kind, lockOf(seed, fields)]]) }),
 	];
 
@@ -369,6 +375,7 @@ describe("protects", () => {
 		const gate = (field: Parameters<typeof switchOn>[0]): LockGate => ({
 			...lockOf("seed", switchOn(field)),
 			kind: "applying",
+			since: 0,
 		});
 		const requested = (field: Parameters<typeof switchOn>[0]) =>
 			now([], { keeps, gates: new Map([[NOTE.kind, gate(field)]]) });

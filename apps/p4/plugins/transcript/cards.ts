@@ -148,7 +148,7 @@ export function toolCallOf(
  * A settled script's calls as code mode's result lists them (`details.calls`, its schema); none for a call that isn't
  * a settled script (another tool's details are its own) or a list without them.
  */
-function listedCalls(call: CallRef): readonly ListedCall[] | undefined {
+export function listedCalls(call: CallRef): readonly ListedCall[] | undefined {
 	if (call.name !== CODEMODE_TOOL || call.result === undefined) return undefined;
 	const details = (call.result.model?.[0] as unknown as ResultMessage | undefined)?.details;
 	return (details as { calls?: readonly ListedCall[] } | undefined)?.calls;
@@ -329,11 +329,11 @@ export function standaloneTools(cards: ReadonlyMap<string, TableItem<ToolCardEnt
 const NO_RESULTS: readonly NestedCall[] = [];
 
 /**
- * Where each call's result for the reader shows, by its tool's card (`hasResult`; a card with a `Result` and no
- * `hasResult` after the answer): a committed call as its result says it ended, one still running as pending. And a
- * settled script's calls whose results show after its turn's answer: those of a tool whose card has a `Result` and
- * says so of the call (`hasResult` of it as a call of the run, `nestedToolCall`; in place counts as after, a script's
- * call having no place of its own in the list), a `standalone` tool's left out (they are rows of their own).
+ * Whether each call's result for the reader shows in place, by its tool's card (`hasResult`; a card with a `Result`
+ * and no `hasResult`: yes): a committed call as its result says it ended, one still running as pending. And a settled
+ * script's calls whose results show at the script's place: those of a tool whose card has a `Result` and says so of the
+ * call (`hasResult` of it as a call of the run, `nestedToolCall`), a `standalone` tool's left out (they are rows of
+ * their own).
  */
 export function resultPlacement(
 	cards: ReadonlyMap<string, TableItem<ToolCardEntry>> | undefined,
@@ -343,7 +343,7 @@ export function resultPlacement(
 		of: (call) => {
 			const card = cards?.get(call.name)?.value.card;
 			if (card?.result === undefined) return false;
-			if (card.hasResult === undefined) return "after";
+			if (card.hasResult === undefined) return true;
 			const status = call.result === undefined ? "pending" : resultStatus(call.result);
 			return card.hasResult(toolCallOf(call, undefined, undefined, status, session));
 		},
@@ -357,7 +357,7 @@ export function resultPlacement(
 				const card = cards?.get(each.name)?.value.card;
 				if (card?.result === undefined || card.standalone === true) continue;
 				const nested = settledNested(each, call.toolCall, script);
-				if (card.hasResult !== undefined && card.hasResult(nestedToolCall(nested)) === false) continue;
+				if (card.hasResult !== undefined && !card.hasResult(nestedToolCall(nested))) continue;
 				shown.push(nested);
 			}
 			return shown.length === 0 ? NO_RESULTS : shown;

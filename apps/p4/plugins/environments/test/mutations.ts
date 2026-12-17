@@ -1,7 +1,7 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the environments plugin's rules: the machine interface
 // and This device, the machine rule, the machine picker's projection, the worker's environments, programs and part,
 // `Location`'s full path, the keeper of machine connections and This device's modes, and a machine's home. Its daemon cases need
-// `P4_PI_ENV_DAEMONS` (a copy has no cargo build).
+// `PI_ROAM_PI_ENV_DAEMONS` (a copy has no cargo build).
 // Run by hand, not by `npm test`:
 //   node --conditions=source --disable-warning=ExperimentalWarning plugins/environments/test/mutations.ts
 
@@ -163,6 +163,14 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "",
 		tests: KEEPER,
 		fails: "refused as the connection's waiters are",
+	},
+	{
+		rule: "a reach finding its connector withdrawn once judged lets go of its judgement",
+		file: `${E}/keeper.ts`,
+		find: "\t\t\t\tthis.#releaseUnclaimed(machine, gate);\n\t\t\t\treturn undefined;",
+		replace: "\t\t\t\treturn undefined;",
+		tests: KEEPER,
+		fails: "the withdrawn reach's hold let go",
 	},
 	{
 		rule: "the last reach leaving a gate no connection claims lets go of its judgement",
