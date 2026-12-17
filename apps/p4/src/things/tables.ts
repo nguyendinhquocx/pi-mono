@@ -18,6 +18,7 @@ import {
 	NO_TIME,
 	nul,
 	obj,
+	opt,
 	PartyKey,
 	PersonId,
 	type PluginName,
@@ -139,13 +140,30 @@ export const NOT_KEPT = "" as PluginName;
  * Written in a kept make's first commit, never added to a live thing; only a kept make's live step changes the layer.
  * Old rows get the defaults: nobody keeps them.
  */
-export const Things = evolveTable(ThingsV1, (t) =>
+export const ThingsV2 = evolveTable(ThingsV1, (t) =>
 	t
 		.add("keptBy", str<PluginName>({ default: NOT_KEPT }))
 		.add("keptLayer", str({ default: "" }))
 		.add("keptFile", str({ default: "" }))
 		// A keeper's things from one file (`ThingsStore.kept.ofKeeper`).
 		.index("by_keeper", ["keptBy", "keptFile", "thing"]),
+);
+
+/**
+ * Every thing (version 3): version 2's columns, and what it runs for device policy (target §4, "Policy"; only things
+ * of a kind whose things run something have one): its fact's state (`runsState`: `UNJUDGED` until the activation pass
+ * records it, `SET`, `CHANGING` while a change is marked), the committed value when set (`runs`, placed), and the
+ * mark's token while changing (`runsMark`, `""` otherwise). Old rows are unjudged.
+ */
+export const Things = evolveTable(ThingsV2, (t) =>
+	t
+		.add("runsState", int({ default: UNJUDGED }))
+		.add("runs", opt(json(RunsStored, { version: 1 })))
+		.add("runsMark", str({ default: "" }))
+		// The activation pass's pages: a kind's live things not set yet.
+		.index("pending_runs", ["runsState", "kind", "archivedAt", "thing"])
+		// A kind's live things (the cache's `byKind`): what a change of the kind's policy judges again.
+		.index("by_kind", ["kind", "archivedAt"]),
 );
 
 /**
@@ -399,6 +417,17 @@ export const Switches = thingsPlugin.table("switches", {
 		live: ["archivedAt", "workspace", "itemKey"],
 		archived_item: ["itemKey", "archivedAt"],
 	},
+});
+
+/**
+ * The last value from the config files pushed to each seeded kind's field (the file-change record: a field is pushed
+ * again only once the file's value differs from it; `policy-records.ts`). Read whole at open: a row per field a file
+ * sets. No generation is stored: the config reader counts them per process.
+ */
+export const PolicyPushed = thingsPlugin.table("policy-pushed", {
+	version: 1,
+	columns: { kind: KindName, field: str(), value: json(unknown(), { version: 1 }) },
+	key: ["kind", "field"],
 });
 
 /** The install's default app (row `home`; `DefaultApp`): its app id, set by an owner. No row: none set. */

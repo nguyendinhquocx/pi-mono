@@ -42,6 +42,7 @@ import {
 	type ViewId,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
+import { BlockSchema } from "./block.ts";
 import { ATTENTION, KeptFrom, ManagedBy, Party, RowMarks, RowSummary } from "./contract.ts";
 import type { InviteId } from "./people.ts";
 import { thingsPlugin } from "./plugin.ts";
@@ -64,7 +65,8 @@ export const Query = str({ max: QUERY_MAX });
  * (only a Hide holder sees such a row), whether its kind's plugin is installed (`available`), whether the caller is let
  * in on it (`letIn`: `false` only in the management listing, a row a manager opens in its Settings face, never marked),
  * whether it is a fixed thing of its workspace (`fixed`: no Remove, Delete or Move; target §8), who keeps it from which
- * config file (`kept`, `null`: nobody; a kept thing has no Delete or Move: target §8, "Kept things"), whether the caller may
+ * config file (`kept`, `null`: nobody; a kept thing has no Delete or Move: target §8, "Kept things"), why device policy
+ * holds it back (`blocked`, `null`: it doesn't; a manager's bare row says why beside Delete: target §4), whether the caller may
  * share it there (`shares`: Share here and Admin on it as seen from here, the rule `Workspace.setRole` and `invite`
  * check), so a page offers Share, Add people and invite targets exactly where the write accepts them, and the caller's
  * ticks on it as seen from the list's workspace (`ticks`: sorted, each with every tick it gives, as its answer carries
@@ -83,6 +85,7 @@ export const ThingListRow = obj({
 	letIn: bool(),
 	fixed: bool(),
 	kept: union([KeptFrom, nul()]),
+	blocked: union([BlockSchema, nul()]),
 	shares: bool(),
 	ticks: arr(str()),
 });
@@ -314,6 +317,7 @@ export const PiPersonRow = obj({
 	machineOwner: bool(),
 	firstRole: union([PersonRoleRow, nul()]),
 	roleCount: int({ min: 0 }),
+	roster: opt(obj({ plugin: PluginName, hasDirectGrants: bool() })),
 });
 
 /** A person of the Pi (see `PiPersonRow`). */
@@ -447,8 +451,8 @@ const From = oneOf("", "here", "above");
  * first holds, before Pi's id answers.
  */
 export const ThingsList = thingsPlugin.remote("things-list", {
-	// 3: a row's `kept`.
-	version: 3,
+	// 3: a row's `kept`. 4: a row's `blocked`.
+	version: 4,
 	params: { workspace: WorkspaceId, kind: KindName, from: From },
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -461,8 +465,8 @@ export const ThingsList = thingsPlugin.remote("things-list", {
  * listing, `useManagedThings`).
  */
 export const ManagedThingsList = thingsPlugin.remote("managed-things-list", {
-	// 3: a row's `kept`.
-	version: 3,
+	// 3: a row's `kept`. 4: a row's `blocked`.
+	version: 4,
 	params: { workspace: WorkspaceId, kind: KindName, from: From },
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -641,7 +645,8 @@ export const AllGroups = thingsPlugin.remote("all-groups", {
 export const AllPeople = thingsPlugin.remote("all-people", {
 	// 2: no `endSignIns` (the sign-in plugin's `PeopleSignIns.endSignIns`). 3: `setOwner`; a row's `machineOwner`. 4: a
 	// row's roles summed up (`firstRole`, `roleCount`), its groups gone (`PersonRoles`, `Person.groups`).
-	version: 4,
+	// 5: roster ownership and bulk revocation of direct grants.
+	version: 5,
 	params: {},
 	hostAddress: () => Server(),
 	admission: obj({}),
@@ -653,6 +658,8 @@ export const AllPeople = thingsPlugin.remote("all-people", {
 		 * sessions they made and whom they brought in stay.
 		 */
 		removePerson: method(obj({ person: PersonId })),
+		/** Removes a roster-created non-owner's direct grants. Group grants and explicit denials stay in place. */
+		revokeDirectAccess: method(obj({ person: PersonId })),
 		/**
 		 * Makes `person` an owner (`owner: true`), with the Admin role in Pi that comes with it, or removes them as one,
 		 * that role going too (their other roles stay), in one commit; refused for the machine's owner, whom the owner link

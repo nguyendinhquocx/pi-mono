@@ -1,18 +1,28 @@
 // The effective list of plugin sources (`src/plugin-sources/effective.ts`) and the start's plan over it
 // (`src/plugin-sources/start.ts`): admin over file over app, a file's bad and doubled entries left out by label, each
 // source's case (current, exact recovery, changed request, unshadowed, dropped; an owner's copy never promoted to the
-// admin's), and the pending intents judged before the links are made.
+// admin's; a committed target fetched exactly; another layer's record never current; an unshadowed file copy stopped;
+// a file never read keeping its recorded sources), and the pending intents judged before the links are made, a copy
+// counted only when it holds exactly the record's artifact.
 
+// `/v1` first: the base's modules import it, and it re-exports the things layer's (import order).
+import "@earendil-works/p4/v1";
 import assert from "node:assert/strict";
 import { mkdir, mkdtemp, realpath, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, describe, it } from "node:test";
-import type { PluginSourceKey } from "@earendil-works/p4/v1";
+import type { Artifact, PluginSourceKey } from "@earendil-works/p4/v1";
+import { NO_PLUGIN_POLICY, type PluginPolicy } from "../../src/plugin-policy.ts";
 import { COPY_MARK, copyPackage, writeCopyRecord } from "../../src/plugin-sources/disk.ts";
-import { effectiveSources, type FileSources, type SourceDisk } from "../../src/plugin-sources/effective.ts";
+import {
+	effectiveSources,
+	type FileSources,
+	type SourceDisk,
+	sourcesInput,
+} from "../../src/plugin-sources/effective.ts";
 import { runningColumns, targetColumns } from "../../src/plugin-sources/records.ts";
-import { parseSource, type SourceSpec, symlinkName } from "../../src/plugin-sources/source.ts";
+import { parseSource, requestOf, type SourceSpec, symlinkName } from "../../src/plugin-sources/source.ts";
 import { planStart } from "../../src/plugin-sources/start.ts";
 import type { AppSourceBootstrap, SourceRecordBootstrap } from "../../src/selection-store.ts";
 
@@ -57,7 +67,13 @@ function appRow(request: string, version = "1.0.0"): AppSourceBootstrap {
 
 /** The Pi file listing `entries`. */
 function file(...entries: unknown[]): FileSources {
-	return { kind: "read", generation: 7, file: "/home/ana/.config/pi/server/default/pi.json", entries };
+	return {
+		kind: "read",
+		generation: 7,
+		file: "/home/ana/.config/pi/server/default/pi.json",
+		entries,
+		places: new Map(),
+	};
 }
 
 const NO_FILE: FileSources = { kind: "absent", generation: 7 };
@@ -105,10 +121,24 @@ describe("effectiveSources: the layers", () => {
 	});
 
 	it("an unreadable file keeps its last good entries; with none, nothing about the file's sources changes", () => {
-		const held = { kind: "unreadable", generation: 8, held: { file: "/p/pi.json", entries: ["npm:polls"] } } as const;
+		const held = {
+			kind: "unreadable",
+			generation: 8,
+			held: { file: "/p/pi.json", entries: ["npm:polls"], places: new Map() },
+		} as const;
 		assert.equal(effectiveSources(OPEN, held, [], [], ALL_COMPLETE, ROOT, HOME).sources.length, 1);
 		const none = { kind: "unreadable", generation: 8, held: undefined } as const;
 		assert.equal(effectiveSources(OPEN, none, [], [], ALL_COMPLETE, ROOT, HOME).sources.length, 0);
+	});
+
+	it("a file never read whole keeps its sources as recorded: none dropped, the recorded one current", () => {
+		const none = { kind: "unreadable", generation: 8, held: undefined } as const;
+		const list = effectiveSources(OPEN, none, [], [record("file", "npm:@acme/polls@^1")], ALL_COMPLETE, ROOT, HOME);
+		assert.deepEqual(list.dropped, []);
+		assert.deepEqual(
+			list.sources.map((source) => [source.layer, source.case, source.mayRun]),
+			[["file", "current", V1]],
+		);
 	});
 
 	it("tells origin and admission: an owner's folder is theirs; a refused owner source stays listed, not admitted", () => {
@@ -128,6 +158,30 @@ describe("effectiveSources: the layers", () => {
 		);
 		assert.equal(by("npm:@acme/polls")?.admitted, false);
 		assert.equal(by("dir:/opt/acme/tools")?.admitted, true);
+	});
+});
+
+describe("sourcesInput", () => {
+	it("leaves the admin's folders of repositories out: each is a root of its own, never also linked", () => {
+		const admin = (text: string, folder?: "repository" | "repositories") => {
+			const parsed = spec(text);
+			return { spec: parsed, request: requestOf(parsed), label: text, ...(folder === undefined ? {} : { folder }) };
+		};
+		const policy: PluginPolicy = {
+			...NO_PLUGIN_POLICY,
+			sources: {
+				specs: [
+					admin("/opt/acme/suite", "repositories"),
+					admin("/opt/acme/tools", "repository"),
+					admin("npm:@acme/polls"),
+				],
+				origin: undefined,
+			},
+		};
+		assert.deepEqual(
+			sourcesInput(policy).admin.map((each) => requestOf(each)),
+			["dir:/opt/acme/tools", "npm:@acme/polls"],
+		);
 	});
 });
 
@@ -156,6 +210,7 @@ describe("effectiveSources: the cases", () => {
 		assert.deepEqual(
 			caseOf(OPEN, file("npm:@acme/polls@^1"), [], [record("file", "npm:@acme/polls@^1")], NONE_COMPLETE),
 			{ case: "exact_recovery", wanted: V1, mayRun: undefined },
+			"a gone copy is fetched again exactly",
 		);
 	});
 
@@ -178,13 +233,38 @@ describe("effectiveSources: the cases", () => {
 		assert.deepEqual(caseOf(OPEN, NO_FILE, [appRow("npm:@acme/polls")], [running]).wanted, V1);
 	});
 
-	it("an owner's copy never serves as the admin's: promoted, it must be fetched for the admin", () => {
-		const admin = { admin: [spec("npm:@acme/polls@1.0.0")], admits: () => true };
-		assert.deepEqual(caseOf(admin, NO_FILE, [], [record("file", "npm:@acme/polls@1.0.0")]), {
+	it("unshadowed: the file's copy stops; only the app's approved artifact may run for the app", () => {
+		const running = record("file", "npm:@acme/polls@2.0.0", { ...runningColumns(V2) });
+		assert.equal(caseOf(OPEN, NO_FILE, [appRow("npm:@acme/polls")], [running]).mayRun, undefined);
+	});
+
+	it("a committed target under the same request is fetched exactly, not current at the fallback", () => {
+		// The startup commit's recovery of an owner's pending update to 2 whose copy a restore lost: the request (latest)
+		// unchanged, the target kept, 1 serving meanwhile.
+		const recovered = record("app", "npm:@acme/polls", { ...targetColumns(V2) });
+		assert.deepEqual(
+			caseOf(OPEN, NO_FILE, [appRow("npm:@acme/polls", "2.0.0")], [recovered]),
+			{ case: "exact_recovery", wanted: V2, mayRun: V1 },
+			"the committed target is wanted, not the fallback",
+		);
+	});
+
+	it("another layer's record under the same request is a changed request of this layer, never current", () => {
+		const apps = record("app", "npm:@acme/polls@^1");
+		assert.deepEqual(caseOf(OPEN, file("npm:@acme/polls@^1"), [appRow("npm:@acme/polls@^1")], [apps]), {
 			case: "changed",
 			wanted: undefined,
-			mayRun: undefined,
+			mayRun: V1,
 		});
+	});
+
+	it("an owner's copy never serves as the admin's: promoted, it must be fetched for the admin", () => {
+		const admin = { admin: [spec("npm:@acme/polls@1.0.0")], admits: () => true };
+		assert.deepEqual(
+			caseOf(admin, NO_FILE, [], [record("file", "npm:@acme/polls@1.0.0")]),
+			{ case: "changed", wanted: undefined, mayRun: undefined },
+			"an owner's copy is no admin's",
+		);
 	});
 
 	it("dropped: no layer lists a record's key", () => {
@@ -202,17 +282,17 @@ describe("planStart: pending intents before the links", () => {
 		for (const dir of made) await rm(dir, { recursive: true, force: true });
 	});
 
-	/** A copies folder with complete copies `ids`. */
-	async function copies(...ids: string[]): Promise<string> {
+	/** A copies folder holding a complete copy of each artifact by id. */
+	async function copies(held: Readonly<Record<string, Artifact>> = {}): Promise<string> {
 		const dir = await realpath(await mkdtemp(join(tmpdir(), "p4-plan-")));
 		made.push(dir);
-		for (const id of ids) {
+		for (const [id, artifact] of Object.entries(held)) {
 			await mkdir(copyPackage(dir, id), { recursive: true });
 			await writeFile(join(dir, id, COPY_MARK), "{}");
 			const record = {
 				source: POLLS,
 				request: "npm:@acme/polls",
-				artifact: V1,
+				artifact,
 				deps: "installed",
 				provisional: false,
 				loadFailed: false,
@@ -225,7 +305,7 @@ describe("planStart: pending intents before the links", () => {
 	const link = symlinkName(POLLS);
 
 	it("links what may run and deletes the records no layer lists", async () => {
-		const dir = await copies("c1");
+		const dir = await copies({ c1: V1 });
 		const list = effectiveSources(
 			OPEN,
 			file("npm:@acme/polls"),
@@ -249,7 +329,7 @@ describe("planStart: pending intents before the links", () => {
 	});
 
 	it("a standing pending install with its copy whole is linked and becomes the running artifact", async () => {
-		const dir = await copies("c1", "c2");
+		const dir = await copies({ c1: V1, c2: V2 });
 		const pending = record("app", "npm:@acme/polls", {
 			...targetColumns(V2),
 			targetCopy: "c2",
@@ -272,8 +352,28 @@ describe("planStart: pending intents before the links", () => {
 		});
 	});
 
+	it("a pending install whose target copy holds another artifact is no copy of it: exact recovery of the target", async () => {
+		const dir = await copies({ c1: V1, c2: V1 });
+		const pending = record("app", "npm:@acme/polls", {
+			...targetColumns(V2),
+			targetCopy: "c2",
+			pending: "install",
+			pendingWhy: "restart",
+		});
+		const list = effectiveSources(
+			OPEN,
+			NO_FILE,
+			[appRow("npm:@acme/polls", "2.0.0")],
+			[pending],
+			ALL_COMPLETE,
+			ROOT,
+			HOME,
+		);
+		assert.deepEqual((await planStart(list, dir)).changes, [{ kind: "recover", source: POLLS }]);
+	});
+
 	it("a standing pending install whose copy is gone becomes exact recovery of its target; the old one serves meanwhile", async () => {
-		const dir = await copies("c1");
+		const dir = await copies({ c1: V1 });
 		const pending = record("app", "npm:@acme/polls", {
 			...targetColumns(V2),
 			targetCopy: "c2",
@@ -297,7 +397,7 @@ describe("planStart: pending intents before the links", () => {
 	});
 
 	it("a pending install whose request changed is superseded; the admin's pin never links an owner's target", async () => {
-		const dir = await copies("c1", "c2");
+		const dir = await copies({ c1: V1, c2: V2 });
 		const pending = record("file", "npm:@acme/polls@2.0.0", {
 			...targetColumns(V2),
 			targetCopy: "c2",

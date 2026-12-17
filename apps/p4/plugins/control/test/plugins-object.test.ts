@@ -23,6 +23,7 @@ import {
 	type P4Principal,
 	type PluginMarks,
 	type PluginRow,
+	type PluginsPolicy,
 	until,
 } from "@earendil-works/p4/v1";
 import {
@@ -33,13 +34,15 @@ import {
 	type PluginRows,
 	ServerRuntime,
 	type StartCheck,
+	type SwitchProjection,
 } from "@earendil-works/p4/v1/server";
-import { ids, owner as machineOwner, person, within } from "@earendil-works/p4/v1/testing";
+import { ids, owner as machineOwner, person, standInConfig, within } from "@earendil-works/p4/v1/testing";
 import { FollowedValue } from "../../../test/followed.ts";
 import { type World, world } from "../../../test/things/world.ts";
 import { eventually } from "../../../test/until.ts";
 import { ControlPlugins, TOPICS_PAGE } from "../contract.ts";
 import controlServer from "../server.ts";
+import { SourcesBase } from "./sources-base.ts";
 
 /** A clean record numbered `seq`. */
 const recordOf = (seq: number): ApplyRecord => ({
@@ -103,12 +106,15 @@ function base(supervised = false, check: StartCheck = { kind: "ready" }) {
 		discovery: new FollowedValue<DiscoveryRows>({ plugins: [rowOf("a")], problems: [] }),
 		applied: new FollowedValue<AppliedIdentity>({ kinds: {} }),
 		owed: new FollowedValue<OwedState>({ plugins: {}, repositories: [] }),
+		projection: new FollowedValue<SwitchProjection>([]),
 		failures: new FollowedValue<HostFailures[]>([{ host: { kind: "server" }, failed: [] }]),
 		lastApply: new FollowedValue<ApplyRecord | null>(null),
+		policy: new FollowedValue<PluginsPolicy>({ ownFolder: { on: true, origin: null }, change: { kind: "same" } }),
 	};
 	const asked = { recordBases: 0, applies: 0, restarts: 0, checks: 0 };
 	const runtime = {
 		machine: { user: "ann", hostname: "test" },
+		config: standInConfig(),
 		supervised,
 		restart: () => void asked.restarts++,
 		startCheck: async () => {
@@ -116,12 +122,16 @@ function base(supervised = false, check: StartCheck = { kind: "ready" }) {
 			return check;
 		},
 		plugins: {
+			// No plugin source listed: the sources object's own test drives them.
+			sources: new SourcesBase().sources,
 			marks: values.marks.attach,
 			discovery: values.discovery.attach,
 			failures: values.failures.attach,
 			applied: values.applied.attach,
 			owed: values.owed.attach,
+			projection: values.projection.attach,
 			lastApply: values.lastApply.attach,
+			policy: values.policy.attach,
 			recordBases: () => void asked.recordBases++,
 			// The lookups `pi.control.plugins` reads, over the discovery the test drives.
 			rows: () =>
@@ -170,6 +180,15 @@ beforeEach(async () => {
 
 afterEach(() => w.close(context));
 
+/** Asserts `call` rejects as `invalid`, saying `what` otherwise. */
+async function refusedInvalid(call: Promise<unknown>, what: string): Promise<void> {
+	const error = await call.then(
+		() => undefined,
+		(thrown: unknown) => thrown,
+	);
+	assert.ok(isChordError(error) && error.code === "invalid", what);
+}
+
 /** Every value's observers, by member. */
 function observers(): Record<string, number> {
 	return Object.fromEntries(Object.entries(b.values).map(([name, value]) => [name, value.observers]));
@@ -201,8 +220,20 @@ describe("pi.control.plugins", () => {
 		await w.host.root(
 			async (ctx) => {
 				const ref = await ctx.get(ControlPlugins, {});
-				// The lists' values only while a list is watched.
-				assert.deepEqual(observers(), { marks: 1, discovery: 0, failures: 1, applied: 0, owed: 0, lastApply: 1 });
+				// The lists' values only while a list is watched; the discovery and what is owed for `toApply` (over every
+				// row), the discovery once more for the plugin sources' rows (each source's plugins: their object is live
+				// from the start).
+				assert.deepEqual(observers(), {
+					marks: 1,
+					discovery: 2,
+					failures: 1,
+					applied: 0,
+					owed: 1,
+					// The details' switches, from the start.
+					projection: 1,
+					lastApply: 1,
+					policy: 1,
+				});
 				assert.equal(b.asked.recordBases, 1);
 				(await ref.plugins.watch(ctx)).start(async () => {});
 				(await ref.failing.watch(ctx)).start(async () => {});
@@ -239,13 +270,29 @@ describe("pi.control.plugins", () => {
 				assert.deepEqual(ref.plugins.value.rows[0]?.state, { kind: "failed", changedSince: true });
 				await until(ref.status, (status) => status.kind === "failed", within("the chip's failure", ctx));
 				assert.deepEqual(ref.status.value, { kind: "failed", count: 1 });
+				// The device policy over plugins, followed: a problem in its file is the chip's, below a failure.
+				const invalid: PluginsPolicy = {
+					ownFolder: { on: false, origin: "/etc/pi/pi.json" },
+					change: {
+						kind: "invalid",
+						problems: ["/etc/pi/pi.json /plugins/deny/0: pi.ssh is both required and denied"],
+					},
+				};
+				b.values.policy.set(invalid);
+				await until(ref.policy, (policy) => policy.change.kind === "invalid", within("the device policy", ctx));
+				assert.deepEqual(ref.policy.value, invalid);
+				b.values.failures.set([{ host: { kind: "server" }, failed: [] }]);
+				await until(ref.status, (status) => status.kind === "policy", within("the chip's device policy", ctx));
 				ref.release();
 			},
 			context,
 			{ principal: owner },
 		);
-		// The object ends with its last holder: no value is followed any more.
-		await eventually(observers, (counts) => Object.values(counts).every((n) => n === 0));
+		// The object ends with its last holder: no value is followed any more but the discovery, which the plugin
+		// sources' object (live from the start, for its routines) follows for its rows.
+		await eventually(observers, (counts) =>
+			Object.entries(counts).every(([name, n]) => n === (name === "discovery" ? 1 : 0)),
+		);
 	});
 
 	it("windows the plugin folders: more grows the window, and a later holder gets the grown one", async () => {
@@ -287,7 +334,8 @@ describe("pi.control.plugins", () => {
 				assert.deepEqual(await ref.details(key, ctx), {
 					warnings: ['unknown field "x"'],
 					requires: ["acme.base"],
-					needs: [],
+					// No chosen plugin holds it here: missing, so needed.
+					needs: ["acme.base"],
 					neededBy: ["acme.user"],
 					docs: { readme: true, changelog: true },
 					folder,
@@ -310,11 +358,22 @@ describe("pi.control.plugins", () => {
 					[`t${TOPICS_PAGE}`],
 				);
 				assert.equal(rest.more, false);
-				const invalid = (error: unknown) => isChordError(error) && error.code === "invalid";
-				await assert.rejects(ref.details({ plugin: ids.pluginPath("b"), root: "/other" }, ctx), invalid);
-				await assert.rejects(ref.file({ ...key, file: { kind: "topic", topic: "missing" } }, ctx), invalid);
-				await assert.rejects(ref.file({ ...key, file: { kind: "topic", topic: "../README" } }, ctx), invalid);
-				await assert.rejects(ref.topics({ plugin: ids.pluginPath("z"), root: "/r", after: null }, ctx), invalid);
+				await refusedInvalid(
+					ref.details({ plugin: ids.pluginPath("b"), root: "/other" }, ctx),
+					"an unknown row refused",
+				);
+				await refusedInvalid(
+					ref.file({ ...key, file: { kind: "topic", topic: "missing" } }, ctx),
+					"a topic outside the listing: invalid",
+				);
+				await refusedInvalid(
+					ref.file({ ...key, file: { kind: "topic", topic: "../README" } }, ctx),
+					"a topic outside the listing: invalid",
+				);
+				await refusedInvalid(
+					ref.topics({ plugin: ids.pluginPath("z"), root: "/r", after: null }, ctx),
+					"an unknown row refused",
+				);
 			},
 			context,
 			{ principal: owner },
@@ -393,5 +452,47 @@ describe("pi.control.plugins", () => {
 			{ principal: owner },
 		);
 		assert.equal(b.asked.restarts, 0);
+	});
+
+	// Opus, ERNDL-1843 W1 review: a restart started into a start the device policy's file would refuse.
+	it("refuses a restart while the start would refuse the device policy's file, saying each problem; it keeps running", async () => {
+		await w.close(context);
+		const problem = "/etc/pi/pi.json /plugins/deny/0: pi.ssh is both required and denied";
+		b = base(true, { kind: "policy", problems: [problem] });
+		await start();
+		await w.host.root(
+			async (ctx) => {
+				const ref = await ctx.get(ControlPlugins, {});
+				await assert.rejects(
+					ref.restart({}, ctx),
+					(error) =>
+						isChordError(error) &&
+						error.code === "unavailable" &&
+						error.message.includes("the device policy has a problem the start would refuse; it keeps running") &&
+						error.message.includes(`- ${problem}`),
+					"refused with the device policy's problem",
+				);
+			},
+			context,
+			{ principal: owner },
+		);
+		assert.equal(b.asked.restarts, 0);
+	});
+
+	it("refuses a topic the plugin doesn't list before reading anything, also one longer than a file name", async () => {
+		await w.host.root(
+			async (ctx) => {
+				const ref = await ctx.get(ControlPlugins, {});
+				await refusedInvalid(
+					ref.file(
+						{ plugin: ids.pluginPath("a"), root: "/r", file: { kind: "topic", topic: "x".repeat(500) } },
+						ctx,
+					),
+					"a topic outside the listing: invalid",
+				);
+			},
+			context,
+			{ principal: owner },
+		);
 	});
 });

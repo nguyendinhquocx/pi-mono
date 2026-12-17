@@ -52,7 +52,7 @@ const BY: Source = { kind: "plugin", plugin: ids.plugin("test.maker") };
 
 const managed = {
 	thing: ids.thing("t"),
-	kind: ids.kind("pi.notes.notes"),
+	kind: ids.kind("pi.markdown-documents.document"),
 	implements: "",
 	name: "T",
 	view: null,
@@ -63,6 +63,7 @@ const managed = {
 	letIn: true,
 	fixed: false,
 	kept: null,
+	blocked: null,
 	shares: false,
 	ticks: ["read"],
 };

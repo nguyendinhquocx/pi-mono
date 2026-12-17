@@ -3,17 +3,25 @@
 // folders only, bounded); only then does discovery read it, and p4 its manifests, makers and package files. Nothing of
 // the package runs and no dependency is installed: that happens once the owner confirmed (`submit`).
 
-import { randomUUID } from "node:crypto";
 import { lstat, mkdir, readdir, readFile, realpath, rm, stat, writeFile } from "node:fs/promises";
 import { dirname, join, relative, sep } from "node:path";
 import { type Context, withAbortSignal } from "@earendil-works/chord/context";
-import { fetchPlugin, type Plugin } from "@earendil-works/chord/plugins";
-import type { Artifact, PluginManifest, PluginName, PluginOrigin, PluginSourceKey } from "@earendil-works/p4/v1";
+import { FetchRefused, fetchPlugin, type Plugin } from "@earendil-works/chord/plugins";
+import {
+	type Artifact,
+	type PluginManifest,
+	type PluginName,
+	type PluginOrigin,
+	type PluginSourceKey,
+	uuidv7,
+} from "@earendil-works/p4/v1";
 import { readPluginFile } from "../plugin-files.ts";
 import { pluginTsName, readManifest, reservedName } from "../plugin-manifest.ts";
 import { discoverOneRepository } from "../repository-discovery.ts";
 import { CommandFailed, METADATA_MS, runCommand } from "./commands.ts";
 import { COPY_MARK, COPY_PACKAGE, writeCopyRecord } from "./disk.ts";
+import { pinnedSpec } from "./effective.ts";
+import { lsRemote, npmView } from "./registry.ts";
 import {
 	folderKind,
 	type GitWant,
@@ -25,15 +33,7 @@ import {
 	sourceLabel,
 	symlinkName,
 } from "./source.ts";
-import {
-	npmCandidates,
-	npmOffers,
-	npmViewWant,
-	offerNeeds,
-	P4_PACKAGE,
-	p4PeerRange,
-	peerRangeFits,
-} from "./versions.ts";
+import { npmCandidates, npmViewWant, offerNeeds, P4_PACKAGE, p4PeerRange, peerRangeFits } from "./versions.ts";
 
 /** A plugin of a staged source as the preview shows it, by its final Chord name. */
 export type StagedPlugin = {
@@ -73,6 +73,8 @@ export type Staged = {
 	readonly warnings: readonly string[];
 	/** Whether a package declares `chord.external` modules (a native module: an update needs a restart). */
 	readonly external: boolean;
+	/** Whether it is pinned: an npm version, a git tag or commit (a ref written alone as it resolved). */
+	readonly pinned: boolean;
 };
 
 /** A staging's outcome: staged, refused (a check), or failed (npm, git, tar, a deadline). */
@@ -100,12 +102,17 @@ export type StagingContext = {
 	readonly home: string;
 	/** Whether the device policy admits a source. */
 	admits(source: PluginSourceKey): boolean;
-	/** The `pi.json` generation and the record's revision a source is staged against now. */
-	against(source: PluginSourceKey): { readonly generation: number | undefined; readonly revision: number };
+	/** The `pi.json` generation and the record's revision the source is staged against: the list as the staging began. */
+	readonly against: { readonly generation: number | undefined; readonly revision: number };
 	/** Whether a plugin is on, off, or not there now. */
 	stateOf(name: PluginName): "on" | "off" | "missing";
 	/** Writes a line to the server's log (a command's output; never an answer). */
 	log(line: string): void;
+	/** Whether each tool a staging runs (`git`, `tar`) is installed, as told once per server. */
+	readonly tools: Map<string, boolean>;
+	/** A copy folder is made (before anything is fetched into it), and one a failed staging removed. */
+	copyMade(id: string): void;
+	copyGone(id: string): void;
 };
 
 /** How long a fetch may take (`npm pack` and its extraction, or a git fetch at one ref): a large repository. */
@@ -115,8 +122,8 @@ const FETCH_MS = 10 * 60_000;
 const MAX_ENTRIES = 100_000;
 const MAX_BYTES = 256 * 1024 * 1024;
 
-/** The most bytes `npm view` may answer: every matching version with its peers. */
-const VIEW_MAX = 16 * 1024 * 1024;
+/** The most bytes a local git step (init, checkout, rev-parse) may print. */
+const GIT_MAX = 1024 * 1024;
 
 /** The most bytes of a package's `package.json` read: one past it is refused. */
 const PACKAGE_JSON_MAX = 1024 * 1024;
@@ -142,7 +149,10 @@ export async function stage(
 	try {
 		return await stageSpec(at, target);
 	} catch (error) {
-		if (at.copy !== undefined) await rm(join(pi.copies, at.copy), { recursive: true, force: true });
+		if (at.copy !== undefined) {
+			await rm(join(pi.copies, at.copy), { recursive: true, force: true });
+			pi.copyGone(at.copy);
+		}
 		if (error instanceof Refusal) return { kind: "refused", why: `${label}: ${error.message}` };
 		if (error instanceof CommandFailed) {
 			pi.log(`plugin sources: ${label}: ${error.message}\n${error.output}`);
@@ -193,7 +203,7 @@ async function stageNpm(
 	const { pi, context } = at;
 	const npm = pi.npm;
 	if (npm === undefined) throw new Refusal("npm isn't available in this p4");
-	await requireTool("tar", context);
+	await requireTool("tar", pi, context);
 	const version = recorded ?? (spec.want.kind === "version" ? spec.want.version : await resolveNpm(at, spec, npm));
 	const dir = await newCopy(at);
 	try {
@@ -218,17 +228,7 @@ async function resolveNpm(
 	spec: Extract<SourceSpec, { kind: "npm" }>,
 	npm: readonly string[],
 ): Promise<string> {
-	const [command = "npm", ...prefix] = npm;
-	const asked = `${spec.name}@${npmViewWant(spec.want)}`;
-	const args = [...prefix, "view", "--json", "--", asked, "name", "version", "peerDependencies"];
-	const printed = await runCommand(command, args, `npm view ${asked}`, viewBounds(at.pi), at.context);
-	let output: unknown;
-	try {
-		output = printed.trim() === "" ? [] : JSON.parse(printed);
-	} catch {
-		throw new CommandFailed(`npm view ${asked} answered no JSON`, printed.slice(-1024));
-	}
-	const offers = npmOffers(output, spec.name);
+	const offers = await npmView(npm, spec.name, spec.want, at.pi.copies, at.context);
 	if (offers.kind === "failed") throw new Refusal(`no version matches ${npmViewWant(spec.want)}`);
 	const candidates = npmCandidates(offers.offers, spec.want);
 	const fitting = candidates.find((offer) => offerNeeds(offer, at.pi.version) === undefined);
@@ -238,11 +238,6 @@ async function resolveNpm(
 	throw new Refusal(`${newest.version} needs p4 ${offerNeeds(newest, at.pi.version)}; this is ${at.pi.version}`);
 }
 
-/** Where `npm view` runs: the copies folder (no project of its own). */
-function viewBounds(pi: StagingContext) {
-	return { cwd: pi.copies, timeoutMs: METADATA_MS, maxBytes: VIEW_MAX };
-}
-
 /** A git source: its ref resolved exactly (or the recorded commit), fetched at it and checked out, walked, read. */
 async function stageGit(
 	at: Staging,
@@ -250,7 +245,7 @@ async function stageGit(
 	recorded: Extract<Artifact, { kind: "git" }> | undefined,
 ): Promise<Staged> {
 	const { context } = at;
-	await requireTool("git", context);
+	await requireTool("git", at.pi, context);
 	const url = gitAddress(spec);
 	let resolved = recorded ?? (await resolveGit(url, spec.want, at));
 	// A recorded artifact is fetched by its commit; a resolved ref by its full name (a commit is fetched as itself).
@@ -305,18 +300,7 @@ async function resolveGit(url: string, want: GitWant, at: Staging): Promise<GitA
 				: want.kind === "tag"
 					? [`refs/tags/${want.tag}`, `refs/tags/${want.tag}^{}`]
 					: [`refs/heads/${want.ref}`, `refs/tags/${want.ref}`, `refs/tags/${want.ref}^{}`];
-	const printed = await runCommand(
-		"git",
-		["ls-remote", "--", url, ...names],
-		`git ls-remote ${url}`,
-		{ cwd: at.pi.copies, timeoutMs: METADATA_MS, maxBytes: VIEW_MAX },
-		at.context,
-	);
-	const refs = new Map<string, string>();
-	for (const line of printed.split("\n")) {
-		const [commit, name] = line.split("\t");
-		if (commit !== undefined && name !== undefined && names.includes(name)) refs.set(name, commit.trim());
-	}
+	const refs = await lsRemote(url, names, at.pi.copies, at.context);
 	const artifact = (ref: GitArtifact["ref"], commit: string): GitArtifact => ({ kind: "git", url, ref, commit });
 	const tag = (name: string) => refs.get(`refs/tags/${name}^{}`) ?? refs.get(`refs/tags/${name}`);
 	switch (want.kind) {
@@ -352,7 +336,7 @@ async function resolveGit(url: string, want: GitWant, at: Staging): Promise<GitA
 
 /** Runs git in `cwd` under the metadata deadline; answers what it printed. */
 function git(args: readonly string[], cwd: string, at: Staging): Promise<string> {
-	return runCommand("git", args, `git ${args[0]}`, { cwd, timeoutMs: METADATA_MS, maxBytes: VIEW_MAX }, at.context);
+	return runCommand("git", args, `git ${args[0]}`, { cwd, timeoutMs: METADATA_MS, maxBytes: GIT_MAX }, at.context);
 }
 
 /** A folder source: its real path, which must be one repository outside every root and plugin, read in place. */
@@ -360,10 +344,17 @@ async function stageFolder(at: Staging, path: string): Promise<Staged> {
 	let real: string;
 	try {
 		real = await realpath(path);
-	} catch {
-		throw new Refusal("the folder isn't there");
+	} catch (error) {
+		const code = (error as NodeJS.ErrnoException).code;
+		throw new Refusal(code === "ENOENT" ? "the folder isn't there" : `the folder can't be looked at (${code})`);
 	}
-	const kind = await folderKind(real, at.context);
+	if (!(await stat(real)).isDirectory()) throw new Refusal("is no folder");
+	let kind: Awaited<ReturnType<typeof folderKind>>;
+	try {
+		kind = await folderKind(real, at.context);
+	} catch (error) {
+		throw new Refusal(`the folder can't be read (${(error as NodeJS.ErrnoException).code})`);
+	}
 	if (kind === "repositories")
 		throw new Refusal("holds several repositories: add each, or put them in your plugin folder");
 	if (kind === "none") throw new Refusal("holds no plugin (no package.json or facet file at its top or in src/)");
@@ -375,7 +366,16 @@ async function stageFolder(at: Staging, path: string): Promise<Staged> {
 	for (const dir of at.pi.pluginDirs) {
 		if (within(dir, real) || within(real, dir)) throw new Refusal(`lies in or around the plugin in ${dir}`);
 	}
-	return finish({ ...at, source: `dir:${real}` as PluginSourceKey }, real, { kind: "dir", path: real }, "yours");
+	// Keyed, requested and labelled by its real path, whatever path it was written with.
+	const placed = { kind: "dir", path: real } as const;
+	const source = sourceKey(placed);
+	const request = requestOf(placed);
+	return finish(
+		{ ...at, spec: placed, source, request, label: sourceLabel(placed, at.pi.home) },
+		real,
+		placed,
+		"yours",
+	);
 }
 
 /** Whether `path` is `dir` or lies inside it (real paths). */
@@ -385,10 +385,12 @@ function within(dir: string, path: string): boolean {
 
 /** Makes a new copy folder for `at`, marked as p4's before anything is fetched; answers its repository's folder. */
 async function newCopy(at: Staging): Promise<string> {
-	const id = randomUUID();
+	const id = uuidv7();
 	const folder = join(at.pi.copies, id);
-	await mkdir(folder);
+	// Kept from the sweep from the moment it exists: the start's sweep may run while this fetch does.
+	at.pi.copyMade(id);
 	at.copy = id;
+	await mkdir(folder);
 	await writeFile(join(folder, COPY_MARK), JSON.stringify({ source: at.source, createdAt: Date.now() }));
 	return join(folder, COPY_PACKAGE);
 }
@@ -401,11 +403,8 @@ function withDeadline(ms: number, context: Context): Context {
 /** A fetch's failure as p4 tells it: an npm package over the bound refused; else a failed command, its text for the log. */
 function fetchFailure(error: unknown, what: string, context: Context): Error {
 	context.abortSignal?.throwIfAborted();
+	if (error instanceof FetchRefused) return new Refusal(`unpacks to more than ${MAX_BYTES / 1024 / 1024} MiB`);
 	const message = error instanceof Error ? error.message : String(error);
-	// Chord's text for an npm package over `maxUnpackedBytes`.
-	if (/: unpacks to more than \d+ bytes$/.test(message)) {
-		return new Refusal(`unpacks to more than ${MAX_BYTES / 1024 / 1024} MiB`);
-	}
 	if (error instanceof Error && error.name === "AbortError")
 		return new CommandFailed(`${what} took longer than ${FETCH_MS / 60_000} minutes`, "");
 	return new CommandFailed(`${what} failed`, message);
@@ -469,10 +468,10 @@ async function finish(at: Staging, dir: string, artifact: Artifact, origin: Plug
 		if (names.has(manifest.name)) throw new Refusal(`two of its plugins are named ${manifest.name}`);
 		names.add(manifest.name);
 	}
-	const { peers, external } = await readPackages(found, at.copy !== undefined, warnings, at);
-	const offered = [...new Set(plugins.flatMap((plugin) => plugin.requires))].filter(
-		(name) => !names.has(name) && pi.stateOf(name) === "off",
-	);
+	const { peers, external, tops } = await readPackages(found, warnings, at);
+	// npm reads an `.npmrc` at an install top when it installs a copy's dependencies (never a folder source's).
+	if (at.copy !== undefined) await refuseNpmrc(tops);
+	const offered = offeredOf(plugins, pi.stateOf);
 	if (at.copy !== undefined) {
 		const record = {
 			source,
@@ -495,9 +494,11 @@ async function finish(at: Staging, dir: string, artifact: Artifact, origin: Plug
 		plugins,
 		peers,
 		offered,
-		against: pi.against(source),
-		warnings,
+		against: pi.against,
+		// Built from the package's own names: shown, so no control character survives.
+		warnings: warnings.map(plainText),
 		external,
+		pinned: pinnedSpec(at.spec, artifact),
 	};
 }
 
@@ -539,22 +540,34 @@ async function readPlugin(
 		chordName: plugin.name,
 		dir: plugin.dir,
 		facets: Object.keys(plugin.facets).sort(),
-		manifest,
+		// Text from the package as the preview shows it: no control character survives.
+		manifest: {
+			...manifest,
+			title: plainText(manifest.title),
+			description: plainText(manifest.description),
+			version: plainText(manifest.version),
+		},
 		requires: manifest.requires,
 		plugin,
 	};
 }
 
+/** `text` (from a package) without control characters: what a preview may show of it. */
+function plainText(text: string): string {
+	// biome-ignore lint/suspicious/noControlCharactersInRegex: the controls are what is stripped.
+	return text.replace(/[\u0000-\u001f\u007f-\u009f]/g, "");
+}
+
 /**
  * The packages of `plugins` read (once each): no host package in `dependencies` or `optionalDependencies`, a p4 peer
- * range that admits this p4 (none: a warning); for a copy no `.npmrc` at an install top (npm would read it).
+ * range that admits this p4 (none: a warning), at every install top too; answers the peers, whether a package declares
+ * external modules, and the install tops.
  */
 async function readPackages(
 	plugins: readonly Plugin[],
-	copy: boolean,
 	warnings: string[],
 	at: Staging,
-): Promise<{ readonly peers: Staged["peers"]; readonly external: boolean }> {
+): Promise<{ readonly peers: Staged["peers"]; readonly external: boolean; readonly tops: ReadonlySet<string> }> {
 	const peers: { package: string; range: string | undefined }[] = [];
 	let external = false;
 	const tops = new Set<string>();
@@ -567,12 +580,7 @@ async function readPackages(
 		if (pkg.external.length > 0) external = true;
 		const fields = await packageJson(pkg.dir);
 		const name = typeof fields.name === "string" ? fields.name : relative(dirname(plugin.dir), pkg.dir) || ".";
-		for (const field of ["dependencies", "optionalDependencies"]) {
-			const deps = fields[field];
-			if (typeof deps !== "object" || deps === null) continue;
-			const host = Object.keys(deps).find((each) => each === P4_PACKAGE || at.pi.hostPackages.has(each));
-			if (host !== undefined) throw new Refusal(`${name} lists ${host} in its ${field}: the host gives it`);
-		}
+		hostDependency(fields, name, at);
 		const range = p4PeerRange(fields);
 		if (typeof range === "object") throw new Refusal(`${name}: ${range.why}`);
 		if (range === undefined) warnings.push(`${name} declares no ${P4_PACKAGE} peer range`);
@@ -581,34 +589,64 @@ async function readPackages(
 		}
 		peers.push({ package: name, range });
 	}
-	if (copy) {
-		for (const top of tops) {
-			if ((await stat(join(top, ".npmrc")).catch(() => undefined)) !== undefined) {
-				throw new Refusal(`${relative(dirname(top), top)}/.npmrc: a source may not configure npm`);
-			}
-		}
+	// An install top (a workspace's root) installs its own dependencies too: no host package there either.
+	for (const top of tops) {
+		if (read.has(top)) continue;
+		const fields = await packageJson(top);
+		hostDependency(fields, typeof fields.name === "string" ? fields.name : "the workspace", at);
 	}
-	return { peers, external };
+	return { peers, external, tops };
 }
 
-/** The tools checked present in this process (`git`, `tar`): checked once each. */
-const TOOLS = new Map<string, Promise<boolean>>();
-
-/** Refuses when `tool` isn't installed on this computer (`<tool> --version`, under the metadata deadline). */
-async function requireTool(tool: string, context: Context): Promise<void> {
-	let present = TOOLS.get(tool);
-	if (present === undefined) {
-		present = runCommand(
-			tool,
-			["--version"],
-			`${tool} --version`,
-			{ cwd: dirname(process.execPath), timeoutMs: METADATA_MS, maxBytes: 64 * 1024 },
-			context,
-		).then(
-			() => true,
-			() => false,
-		);
-		TOOLS.set(tool, present);
+/** Refuses an `.npmrc` at any of `tops`, a copy's install tops: a source may not configure the npm that installs it. */
+async function refuseNpmrc(tops: ReadonlySet<string>): Promise<void> {
+	for (const top of tops) {
+		if ((await stat(join(top, ".npmrc")).catch(() => undefined)) !== undefined) {
+			throw new Refusal(`${relative(dirname(top), top)}/.npmrc: a source may not configure npm`);
+		}
 	}
-	if (!(await present)) throw new Refusal(`${tool} isn't installed on this computer`);
+}
+
+/** Refuses a package (`fields`, its `package.json`: a trust boundary) naming p4 or a host package as a dependency. */
+function hostDependency(fields: Record<string, unknown>, name: string, at: Staging): void {
+	for (const field of ["dependencies", "optionalDependencies"]) {
+		const deps = fields[field];
+		if (typeof deps !== "object" || deps === null) continue;
+		const host = Object.keys(deps).find((each) => each === P4_PACKAGE || at.pi.hostPackages.has(each));
+		if (host !== undefined) throw new Refusal(`${name} lists ${host} in its ${field}: the host gives it`);
+	}
+}
+
+/**
+ * Refuses when `tool` isn't installed on this computer (`<tool> --version`, under the metadata deadline): told once per
+ * server in `pi.tools`; a check the caller stopped tells nothing and is not kept.
+ */
+async function requireTool(tool: string, pi: StagingContext, context: Context): Promise<void> {
+	let present = pi.tools.get(tool);
+	if (present === undefined) {
+		try {
+			const bounds = { cwd: dirname(process.execPath), timeoutMs: METADATA_MS, maxBytes: 64 * 1024 };
+			await runCommand(tool, ["--version"], `${tool} --version`, bounds, context);
+			present = true;
+		} catch (error) {
+			if (!(error instanceof CommandFailed)) throw error;
+			present = false;
+		}
+		pi.tools.set(tool, present);
+	}
+	if (!present) throw new Refusal(`${tool} isn't installed on this computer`);
+}
+
+/**
+ * What an install of `plugins` may turn on: the plugins they require (none of their own) that are off now, by
+ * `stateOf`, in their order.
+ */
+export function offeredOf(
+	plugins: readonly StagedPlugin[],
+	stateOf: (name: PluginName) => "on" | "off" | "missing",
+): PluginName[] {
+	const names = new Set<string>(plugins.map(({ manifest }) => manifest.name));
+	return [...new Set(plugins.flatMap((plugin) => plugin.requires))].filter(
+		(name) => !names.has(name) && stateOf(name) === "off",
+	);
 }

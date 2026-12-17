@@ -31,8 +31,10 @@ import {
 	constantContract,
 	constantPlugin,
 	letIn,
+	manifestOf,
 	onlyBuiltIns,
 	PROBE,
+	written,
 } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
 import { warmWorkers } from "../../../test/worker-cache.ts";
@@ -84,7 +86,7 @@ async function runnerServer({
 	plugins = [],
 	leaveOut = onlyBuiltIns("runner"),
 	...options
-}: Pick<TestServerOptions, "plugins" | "leaveOut" | "dataDir"> = {}): Promise<TestServer> {
+}: Pick<TestServerOptions, "plugins" | "shipped" | "leaveOut" | "dataDir"> = {}): Promise<TestServer> {
 	running = await testServer(
 		{ ...options, bases: "installed", plugins: [PROBE, AGENTS_PROBE, ...plugins], leaveOut },
 		context,
@@ -98,7 +100,7 @@ async function editableServer(): Promise<EditableServer> {
 	const dataDir = await mkdtemp(join(tmpdir(), "p4-e2e-"));
 	const copy = join(dataDir, "runner");
 	await cp(RUNNER_PLUGIN, copy, { recursive: true, filter: (path) => basename(path) !== "test" });
-	const t = await runnerServer({ dataDir, plugins: [copy], leaveOut: onlyBuiltIns() });
+	const t = await runnerServer({ dataDir, shipped: [copy], leaveOut: onlyBuiltIns() });
 	return { t, copy };
 }
 
@@ -243,13 +245,14 @@ describe("a reload of the runner plugin", () => {
 			const editable = await editableServer();
 			const { t } = editable;
 			// A plugin of the user's root written after the start: an apply discovers it.
-			await writeFile(join(t.userRoot, `${MARKED}.worker.ts`), constantPlugin(MARKED, "1"));
+			await written(join(t.userRoot, MARKED, "plugin.json"), manifestOf(MARKED));
+			await writeFile(join(t.userRoot, MARKED, "worker.ts"), constantPlugin(MARKED, "1"));
 			await until(t.plugins, ({ set }) => set, within("the new plugin marked", context));
 			assert.equal((await t.apply(context)).stopped, undefined);
 			const { client, session } = await oneSession(t);
 			const held = await client.get(Marked, { session }, context);
 			assert.equal(held.value.value, "1");
-			await writeFile(join(t.userRoot, `${MARKED}.worker.ts`), constantPlugin(MARKED, "2"));
+			await writeFile(join(t.userRoot, MARKED, "worker.ts"), constantPlugin(MARKED, "2"));
 			await reloadRunner(editable, ({ dirty }) => dirty.includes(MARKED));
 			await until(held.value, (value) => value === "2", within("the new worker script's value", context));
 		},

@@ -33,8 +33,6 @@ export const catalog = {
 		showHere: "Aktivieren",
 		thisPi: "Dieses Pi",
 		ownersOnly: "nur Eigentümer",
-		startApp: "Start-App",
-		startAppLine: "Was alle unter der Adresse dieses Pi sehen",
 		noneFoundHere: "Nichts gefunden.",
 		topFixed: "Oberste Ebene dieses Pi: Kann nicht verschoben oder archiviert werden.",
 		hidden: "Deaktiviert",
@@ -44,6 +42,34 @@ export const catalog = {
 			`Festgelegt in der Datei ${file} dieses Pi. Bearbeite die Datei, um es zu ändern oder zu entfernen.`,
 		keptAdmin: (file: string) => `Vom Administrator dieses Rechners in ${file} festgelegt.`,
 		keptOrganization: (file: string) => `Von deiner Organisation in ${file} festgelegt.`,
+		blockedByPolicy: (by: string) =>
+			by === "organization"
+				? "Von der Richtlinie deiner Organisation nicht erlaubt"
+				: "Von der Geräterichtlinie nicht erlaubt",
+		blockedChecking: "Wird geprüft",
+		blockedApplying: "Wird angewendet",
+		blockedUnapplied: (by: string) =>
+			by === "organization"
+				? "Die Richtlinie deiner Organisation kann nicht angewendet werden"
+				: "Die Geräterichtlinie kann nicht angewendet werden",
+		blockedNotAppliedHere: (by: string) =>
+			by === "pi"
+				? "Hier nicht angewendet: in pi.json festgelegt"
+				: by === "organization"
+					? "Hier nicht angewendet: durch die Richtlinie deiner Organisation festgelegt"
+					: "Hier nicht angewendet: durch die Geräterichtlinie festgelegt",
+		lockedBy: (by: string) =>
+			by === "pi"
+				? "In pi.json festgelegt"
+				: by === "organization"
+					? "Durch die Richtlinie deiner Organisation festgelegt"
+					: "Durch die Geräterichtlinie festgelegt",
+		defaultsFrom: (by: string, fields: string) =>
+			by === "pi"
+				? `Standard aus pi.json: ${fields}`
+				: by === "organization"
+					? `Standard aus der Richtlinie deiner Organisation: ${fields}`
+					: `Standard aus der Geräterichtlinie: ${fields}`,
 		notAvailable: "Nicht verfügbar",
 		appCannotShow: (app: string, place: string) => `${app} kann ${place} nicht anzeigen.`,
 		openDefault: "Mit Standardansicht öffnen",
@@ -95,6 +121,8 @@ export const catalog = {
 		groupNone: "Keine",
 		createLink: "Link erstellen",
 		inviteLinkOnce: "Kopiere ihn jetzt: Der Link wird nur einmal angezeigt.",
+		inviteLinkLocal:
+			"Dieser Link funktioniert nur auf diesem Gerät: Dieses Pi hat keine Adresse, die andere erreichen.",
 		inviteLink: "Der Einladungslink",
 		inviteLinkFor: (note: string) => `Der Einladungslink (${note})`,
 		copy: "Kopieren",
@@ -239,6 +267,14 @@ export const catalog = {
 			`Die Rollen und Gruppenmitgliedschaften von ${name} werden entfernt, die offenen Einladungslinks widerrufen und die Anmeldungen beendet. Was die Person erstellt hat, bleibt erhalten, ebenso die Rollen, die sie anderen gegeben hat.`,
 		removeAct: "Entfernen",
 		removeFromPiNote: "Entfernen nimmt die Person aus allen Orten; was sie erstellt hat, bleibt erhalten.",
+		revokeDirectAccess: "Direkten Zugriff entziehen",
+		revokeDirectAccessTitle: (name: string) => `Direkten Zugriff für ${name} entziehen?`,
+		revokeDirectAccessText: (provider: string) =>
+			`Dadurch werden direkte Berechtigungen in diesem Pi entfernt, auch für einzelne Objekte. Über Gruppen kann die Person weiterhin Zugriff haben. Synchronisierte Mitgliedschaften werden in ${provider} verwaltet.`,
+		managedRosterPerson: (provider: string) =>
+			`Verwaltet von ${provider}. Ändere dort die Organisationsmitgliedschaft.`,
+		managedRosterGroup: (provider: string) =>
+			`Verwaltet von ${provider}. Ändere dort die Gruppe und ihre Mitglieder.`,
 		ownerNotManaged: "Eigentümer können nicht entfernt oder abgemeldet werden. Entferne sie zuerst als Eigentümer.",
 		makeOwner: "Zum Eigentümer machen",
 		makeOwnerTitle: (name: string) => `${name} zum Eigentümer machen?`,

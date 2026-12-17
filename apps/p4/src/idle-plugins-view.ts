@@ -1,10 +1,16 @@
 // The plugins view of a server that applies nothing and discovered nothing (`testPlugin` and the test topology): it
-// owes nothing, lists no plugin source, and refuses a change of what runs. The failures a runner reports still show,
+// owes nothing, projects no switch, lists no plugin source, and refuses a change of what runs. The failures a runner reports still show,
 // as on a real server.
 
 import { homedir } from "node:os";
-import type { ApplyRecord, PluginMarks } from "@earendil-works/p4/v1";
-import type { DiscoveryRows, OwedState, ServerRuntime, SourcesListing } from "@earendil-works/p4/v1/server";
+import type { ApplyRecord, PluginMarks, PluginsPolicy } from "@earendil-works/p4/v1";
+import type {
+	DiscoveryRows,
+	OwedState,
+	ServerRuntime,
+	SourcesListing,
+	SwitchProjection,
+} from "@earendil-works/p4/v1/server";
 import type { AppliedIdentity } from "./applied-plugins.ts";
 import { FollowedValue } from "./followed-value.ts";
 import type { PluginFailures } from "./plugin-failures.ts";
@@ -15,7 +21,7 @@ import { parseSource, requestOf, sourceKey, sourceLabel } from "./plugin-sources
 export function idlePluginsView(failures: PluginFailures): ServerRuntime["plugins"] {
 	const applied: AppliedIdentity = { kinds: {} };
 	const rows = pluginRows(
-		{ discovery: { plugins: [], problems: [] }, verdicts: [], rows: [], locations: new Map() },
+		{ discovery: { plugins: [], shadowed: [], problems: [] }, verdicts: [], rows: [], locations: new Map() },
 		applied,
 	);
 	return {
@@ -26,8 +32,14 @@ export function idlePluginsView(failures: PluginFailures): ServerRuntime["plugin
 		failures: failures.followed.attach,
 		lastApply: new FollowedValue<ApplyRecord | null>(null).attach,
 		owed: new FollowedValue<OwedState>({ plugins: {}, repositories: [] }).attach,
+		projection: new FollowedValue<SwitchProjection>([]).attach,
+		policy: new FollowedValue<PluginsPolicy>({
+			ownFolder: { on: true, origin: null },
+			change: { kind: "same" },
+		}).attach,
 		recordBases: () => {},
-		change: () => Promise.reject(new Error(CHANGES_NOTHING)),
+		change: (): Promise<never> => Promise.reject(new Error(CHANGES_NOTHING)),
+		recheck: (): Promise<never> => Promise.reject(new Error(CHANGES_NOTHING)),
 		sources: {
 			listed: new FollowedValue<SourcesListing>({ kind: "ready", sources: [], updateChecks: null }).attach,
 			request: (text, base) => {

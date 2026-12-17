@@ -67,6 +67,7 @@ import { openPrivateStore, privateDirectory } from "../../../files.ts";
 import { IDLE_MS } from "../../../server.ts";
 import { WORKER_MODULES, workerCoreFacet, workerRuntime } from "../../../worker.ts";
 import { FAUX_MODELS, FauxModelProvider } from "./faux-model-provider/contract.ts";
+import { scripted } from "./faux-model-provider/worker.ts";
 import { owner } from "./identities.ts";
 import type { PagePerson } from "./open-page.ts";
 import { builtInPlugin } from "./plugin-facet.ts";
@@ -282,8 +283,8 @@ async function abandon(worker: Worker | undefined, dir: string, error: unknown, 
 
 /**
  * Makes the agent's place on `server`: a session right below Pi, made by `by` (the machine's owner) with no model of
- * its own (the fixture's settings choose the faux model) and `location` as its start location; its workspace and its
- * id.
+ * its own (the fixture's settings choose the faux model) and `location` as its start folder (`null`: a scratch folder on
+ * This device, as a session's make takes it); its workspace and its id.
  */
 function agentPlace(
 	server: Pick<TestServer, "host">,
@@ -298,7 +299,12 @@ function agentPlace(
 		const { workspace } = await makeWorkspace(
 			things,
 			SessionWorkspace,
-			{ workspace: pi, name: "Agent", input: { model: null, location }, by: author },
+			{
+				workspace: pi,
+				name: "Agent",
+				input: { model: null, location: location === null ? null : { kind: "folder", location } },
+				by: author,
+			},
 			ctx,
 		);
 		const session = sessionOf(workspace);
@@ -332,8 +338,9 @@ async function shippedScripts(
 }
 
 /**
- * The faux model under the test model provider thing's id (the harness's provider name), and the main conversation's
- * latest request as the model received it: only the latest is kept (it carries the whole context), and only once the
+ * The faux model under the test model provider thing's id (the harness's provider name), with the test model
+ * provider's fixed image and classifier answers (`scripted`'s), and the main conversation's latest request as the model
+ * received it: only the latest is kept (it carries the whole context), and only once the
  * main conversation's provider session (`main`) is known.
  */
 type RecordingModel = {
@@ -351,6 +358,7 @@ function recordingModel(thing: ProviderId): RecordingModel {
 		// The definitions are plain JSON, so their `input` is text to TypeScript: the two kinds pi-ai's models take.
 		models: FAUX_MODELS.map(({ id, reasoning, input }) => ({ id, reasoning, input: input as ("text" | "image")[] })),
 	});
+	const { generateImages, classify } = scripted();
 	const model: RecordingModel = {
 		faux,
 		thing,
@@ -358,6 +366,8 @@ function recordingModel(thing: ProviderId): RecordingModel {
 		last: [],
 		provider: {
 			...faux.provider,
+			generateImages,
+			classify,
 			streamSimple: (request, context, options) => {
 				if (options?.sessionId !== undefined && options.sessionId === model.main) model.last = context.messages;
 				return faux.provider.streamSimple(request, context, options);
@@ -417,7 +427,7 @@ function heldOf(holding: Holding | undefined | null, thing: ThingId): HeldThing 
 }
 
 /** Chooses `model` for session `session` on its agent thing, as the server's store writes a choice. */
-async function agentModel(
+export async function agentModel(
 	server: Pick<TestServer, "host">,
 	session: SessionId,
 	model: NonNullable<KnownSettings["model"]>,

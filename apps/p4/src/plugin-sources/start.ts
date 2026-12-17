@@ -3,20 +3,20 @@
 // run (`convergeLinks`), and the startup commit's record changes computed, which the base writes once its store is
 // served, before the sweep. Nothing here reaches the network.
 
-import type { Artifact, PluginSourceKey } from "@earendil-works/p4/v1";
-import type { SourceRecordBootstrap } from "../selection-store.ts";
-import { type CopyState, copyPackage, copyState } from "./disk.ts";
+import { type Artifact, epochNow, type PluginSourceKey } from "@earendil-works/p4/v1";
+import type { SourceRecord, SourceRecordBootstrap } from "../selection-store.ts";
+import { copyPackage, wholeAt } from "./disk.ts";
 import type { EffectiveSources, SourceView } from "./effective.ts";
-import { runningOf, targetOf } from "./records.ts";
+import { runningColumns, runningOf, targetColumns, targetOf, withoutRevision } from "./records.ts";
 
 /** A change of a record the startup commit makes: its new columns (the rest kept), or its deletion. */
 export type StartupChange =
 	| {
 			readonly kind: "promote";
 			readonly source: PluginSourceKey;
-			/** The pending target linked now: it becomes the running artifact, its copy the running copy. */
+			/** The pending target linked now: it becomes the running artifact, its copy (none: a folder) the running copy. */
 			readonly running: Artifact;
-			readonly copy: string;
+			readonly copy: string | undefined;
 	  }
 	| {
 			readonly kind: "recover";
@@ -53,9 +53,9 @@ export async function planStart(list: EffectiveSources, copies: string): Promise
 			else {
 				const target = targetOf(record);
 				const targetCopy = record.targetCopy;
-				const state: CopyState = targetCopy === undefined ? { kind: "none" } : await copyState(copies, targetCopy);
-				if (target !== undefined && targetCopy !== undefined && state.kind === "complete") {
-					links.set(source.link, copyPackage(copies, targetCopy));
+				const linked = target === undefined ? undefined : await wholeAt(target, targetCopy, source.source, copies);
+				if (target !== undefined && linked !== undefined) {
+					links.set(source.link, linked);
 					changes.push({ kind: "promote", source: source.source, running: target, copy: targetCopy });
 					continue;
 				}
@@ -84,23 +84,48 @@ function runTarget(source: SourceView, record: SourceRecordBootstrap | undefined
 }
 
 /**
- * Whether a record's running copy (a folder source's folder) is there whole, the cases' disk fact: a copy with its
- * record, or the folder. Read once per record at the start.
+ * Whether a record's running copy (a folder source's folder) is there whole, the cases' disk fact: a copy holding
+ * exactly its running artifact of its source (`copyHolds`), or the folder. Read once per record at the start.
  */
 export async function completeRecords(
 	records: readonly SourceRecordBootstrap[],
 	copies: string,
-	folderExists: (path: string) => Promise<boolean>,
 ): Promise<ReadonlySet<PluginSourceKey>> {
 	const complete = new Set<PluginSourceKey>();
 	for (const record of records) {
 		const running = runningOf(record);
-		if (running === undefined) continue;
-		if (running.kind === "dir") {
-			if (await folderExists(running.path)) complete.add(record.source);
-		} else if (record.copy !== undefined && (await copyState(copies, record.copy)).kind === "complete") {
+		if (running !== undefined && (await wholeAt(running, record.copy, record.source, copies)) !== undefined)
 			complete.add(record.source);
-		}
 	}
 	return complete;
+}
+
+/** A record as the startup commit leaves it for `change`. */
+export function startupRecord(
+	record: SourceRecord,
+	change: Exclude<StartupChange, { kind: "delete" }>,
+): Omit<SourceRecord, "revision"> {
+	const base = withoutRevision(record);
+	switch (change.kind) {
+		case "promote":
+			return {
+				...base,
+				...runningColumns(change.running),
+				runningRequest: record.request,
+				copy: change.copy,
+				...targetColumns(undefined),
+				targetCopy: undefined,
+				pending: "none",
+				pendingWhy: undefined,
+				publishedAt: epochNow(),
+			};
+		case "recover":
+			return { ...base, targetCopy: undefined, pending: "none", pendingWhy: undefined };
+		case "supersede":
+			// A superseded install drops its target; a superseded removal (a file's copy stopped, its key listed again or
+			// still the app's) keeps the record's target: an exact approval, never cleared by the removal's end.
+			return record.pending === "remove"
+				? { ...base, pending: "none", pendingWhy: undefined }
+				: { ...base, ...targetColumns(undefined), targetCopy: undefined, pending: "none", pendingWhy: undefined };
+	}
 }

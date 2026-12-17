@@ -33,7 +33,7 @@ import {
 import { callerKey } from "@earendil-works/p4/v1/server";
 import { ids, type ServerError, type TestServerOptions } from "@earendil-works/p4/v1/testing";
 import { FACET_CACHE } from "../src/api/v1/testing/facet-cache.ts";
-import { builtInRoot, MEMO } from "../src/api/v1/testing/test-server.ts";
+import { builtInRoot, MEMO, omittedNames } from "../src/api/v1/testing/test-server.ts";
 import { openConfig } from "../src/config/config-reader.ts";
 import { configPlaces, NO_ADMIN } from "../src/config/places.ts";
 import {
@@ -47,6 +47,7 @@ import {
 } from "../src/files.ts";
 import { PLUGINS, WORKER } from "../src/install.ts";
 import { MAX_SOCKET_PATH_BYTES, shortLink, supervisorSocket } from "../src/local-socket.ts";
+import { NO_PLUGIN_POLICY } from "../src/plugin-policy.ts";
 import { SERVER_MODULE, type ServerEnd, startServer } from "../src/server.ts";
 import { ProbeAgents } from "./plugins/probe/contract.ts";
 
@@ -126,7 +127,7 @@ export const WITHOUT_SESSIONS = ["sessions", "coding", "search"] as const;
  * What a page with no built-in app leaves out: Home and the coding app (global apps: home draws the first in plugin
  * order where no default is set); with the coding app the plugins contributing to its registries (a contribution to a
  * registry no plugin serves is reported on the page), the plugins that read the environments plugin's machine
- * connections on the server (the backup, Files, the login import: an object of theirs held waits for that registry and
+ * connections on the server (the backup and Files: an object of theirs held waits for that registry and
  * is reported once it waited long), the SSH hosts, Radius machines and terminals, which contribute to its machine
  * registries, and Auth and the MCP servers (which contribute their flow to Auth).
  */
@@ -142,7 +143,6 @@ export const WITHOUT_APPS = [
 	"prompt",
 	"backup",
 	"files",
-	"login-import",
 	"radius",
 	"terminals",
 	"mcp",
@@ -360,6 +360,24 @@ export async function childrenOf(pid: number): Promise<{ readonly pid: number; r
 	return children;
 }
 
+/** A test plugin's `plugin.json` naming it `name` (version 1.0.0, its name its title). */
+export function manifestOf(name: string): string {
+	return JSON.stringify({ name, version: "1.0.0", title: name, description: `The test plugin ${name}.` });
+}
+
+/**
+ * The path of plugin `name`'s file `file` in `root` (a facet: `web.tsx`), its folder made and its `plugin.json`
+ * (`manifestOf(name)`) written when it has none: a plugin is a folder with its manifest.
+ */
+export async function pluginFile(root: string, name: string, file: string): Promise<string> {
+	const manifest = join(root, name, "plugin.json");
+	await mkdir(dirname(manifest), { recursive: true });
+	await writeFile(manifest, manifestOf(name), { flag: "wx" }).catch((error: NodeJS.ErrnoException) => {
+		if (error.code !== "EEXIST") throw error;
+	});
+	return join(root, name, file);
+}
+
 /** The contract of a plugin `constantPlugin` writes: one value on a session's worker. */
 export function constantContract(name: string) {
 	return plugin(name).remote(name, {
@@ -371,7 +389,7 @@ export function constantContract(name: string) {
 }
 
 /**
- * The source of single-file worker plugin `name` (`<name>.worker.ts`, written into a root) serving
+ * The source of worker plugin `name`'s facet (`<name>/worker.ts` beside `manifestOf(name)`, written into a root) serving
  * `constantContract(name)` with `value`: a test writes it again with another value and applies it.
  */
 export function constantPlugin(name: string, value: string): string {
@@ -434,7 +452,7 @@ export async function starting(
 	const home = await realpath(await mkdtemp(join(tmpdir(), "p4-server-home-")));
 	const root = join(dataDir, "plugins");
 	await mkdir(root, { recursive: true });
-	for (const [file, source] of Object.entries(plugins)) await writeFile(join(root, file), source);
+	for (const [file, source] of Object.entries(plugins)) await written(join(root, file), source);
 	const ends: ServerEnd[] = [];
 	const errors: ServerError[] = [];
 	const config = await openConfig(await configPlaces(dataDir, NO_ADMIN), context);
@@ -443,10 +461,10 @@ export async function starting(
 			dirs: inOneDirectory(dataDir),
 			config,
 			home,
-			roots: [
-				{ ...(await builtInRoot(builtIn, options.leaveOut, context)), origin: "earendil" },
-				{ path: root, required: false, origin: "yours" },
-			],
+			policy: NO_PLUGIN_POLICY,
+			// The Pi's own plugin root is `inOneDirectory`'s (`root`).
+			shipped: [await builtInRoot(builtIn, options.leaveOut, context)],
+			omitted: await omittedNames(builtIn, options.leaveOut ?? []),
 			bases: options.bases === "installed" ? { kind: "installed" } : { kind: "recorded", bootstrap: SERVER_MODULE },
 			memo: MEMO,
 			...(FACET_CACHE === undefined ? {} : { facetCache: FACET_CACHE }),

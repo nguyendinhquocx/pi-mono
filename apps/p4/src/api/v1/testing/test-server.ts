@@ -30,6 +30,7 @@ import {
 	type FolderPath,
 	forbidden,
 	LocaleChoice,
+	type PluginName,
 	Server,
 	Session,
 	type SessionId,
@@ -40,11 +41,12 @@ import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
 import { WebSocket } from "ws";
 import { callerKey, KINDS, type P4Principal, SERVER, workerPrincipal } from "../../../app.ts";
 import { type ConfigReader, openConfig } from "../../../config/config-reader.ts";
-import { type AdminPlaces, configPlaces, NO_ADMIN } from "../../../config/places.ts";
+import { configPlaces, NO_ADMIN } from "../../../config/places.ts";
 import { inOneDirectory, type PiDirs, serverLog } from "../../../files.ts";
 import { idlePluginsView } from "../../../idle-plugins-view.ts";
-import { CHECKOUT, INSTALLED, PLUGIN_API, PLUGIN_API_FILES, PLUGINS, ROOT, WORKER } from "../../../install.ts";
+import { CHECKOUT, INSTALLED, PLUGIN_API, PLUGIN_API_FILES, PLUGINS, ROOT, version, WORKER } from "../../../install.ts";
 import { PluginFailures } from "../../../plugin-failures.ts";
+import { pluginPolicyOf } from "../../../plugin-policy.ts";
 import {
 	admitRoute,
 	IDLE_MS,
@@ -61,6 +63,9 @@ import thingsServer from "../../../things/server.ts";
 import { WORKER_MODULES, workerCoreFacet, workerRuntime } from "../../../worker.ts";
 import { FACET_CACHE } from "./facet-cache.ts";
 import { testSignIns } from "./identities.ts";
+import { testAdmin } from "./test-config.ts";
+import { TEST_MODEL_PROVIDER } from "./test-model-provider.ts";
+import { TEST_PLACES } from "./test-places.ts";
 
 /**
  * Chord's `LocaleChoice` with no pick, served for a test server whose chrome a test left out. Every page holds it from
@@ -233,7 +238,6 @@ function serverStubs(
 	const failures = new PluginFailures();
 	const used = usedRunner(host, context);
 	const runtime: ServerRuntime = {
-		configDir: dirs.config,
 		config: reader,
 		dataDir: dirs.data,
 		stateDir: dirs.state,
@@ -248,6 +252,7 @@ function serverStubs(
 		worker: { entry: "", execArgv: [] },
 		workerIdleMs: IDLE_MS,
 		workerScripts: async () => [],
+		excluded: () => [],
 		listening: () => undefined,
 		apply: () => Promise.reject(new Error("testPlugin: the plugin tier applies nothing")),
 		plugins: idlePluginsView(failures),
@@ -264,6 +269,7 @@ function serverStubs(
 		log: serverLog(dirs.state),
 		// The plugin tier opens no link.
 		closeLinks: () => {},
+		newPlugin: () => Promise.reject(new Error("testPlugin: the plugin tier makes no plugin repositories")),
 	};
 	// The server's core as a Pi loads it: the base's facet and the things layer's.
 	return [
@@ -324,6 +330,9 @@ export async function workerScripts(root: string, context: Context): Promise<rea
 	}
 }
 
+/** The base's own test plugins, named `pi.*`: loaded from the shipped test root wherever `plugins` names them. */
+const BASE_TEST_PLUGINS = [TEST_MODEL_PROVIDER, TEST_PLACES];
+
 /** What a test's server starts with. */
 export type TestServerOptions = {
 	/**
@@ -331,6 +340,12 @@ export type TestServerOptions = {
 	 * plugins from a root of their own; one that is missing or fails to load fails the start.
 	 */
 	readonly plugins?: readonly string[];
+	/**
+	 * Copies of built-in plugins (their directories) loaded as Pi's own (`"earendil"`, so a `pi.*` name is theirs to
+	 * take), from a root of their own, required as the built-in root is. `TEST_MODEL_PROVIDER` and `TEST_PLACES` among
+	 * `plugins` load so too: they are named `pi.test-model-provider` and `pi.test-places`.
+	 */
+	readonly shipped?: readonly string[];
 	/** A copy of the built-in plugins that the test edits and applies; p4's own by default. */
 	readonly builtIn?: string;
 	/**
@@ -361,6 +376,12 @@ export type TestServerOptions = {
 	 * folders), trusted when the test's user owns it; none by default (the machine's own is never read in a test).
 	 */
 	readonly admin?: { readonly folder: string };
+	/**
+	 * A shared plugin root of the test's own, the family folder's `plugins/` (`~/.config/pi/plugins`) every Pi of a
+	 * machine loads: given, it and the Pi's own root (`userRoot`) are one stack, the Pi's own first, as `p4 server` lays
+	 * them out (of two copies of a plugin's name, the Pi's own loads and the shared one is shadowed); none by default.
+	 */
+	readonly sharedRoot?: string;
 };
 
 /** A test's server: p4's real one, on its own data directory. */
@@ -374,6 +395,11 @@ export type TestServer = {
 	readonly host: Host<P4Principal>;
 	/** The data directory's user root (`<data directory>/plugins`), where a test writes plugins of its own to apply. */
 	readonly userRoot: string;
+	/**
+	 * The root of Pi's own plugins beside the built-in one (`shipped`'s links): a copy of a built-in a test puts here
+	 * while the server runs loads, at the next apply, as one of Pi's own.
+	 */
+	readonly shippedRoot: string;
 	/** The plugins' marks: what an apply would build (`dirty`); a test waits on them before it applies an edit. */
 	readonly plugins: Watchable<PluginsState>;
 	/**
@@ -428,17 +454,6 @@ export function testServer(options: TestServerOptions, context: Context): Promis
 	return startTestServer(options, undefined, context);
 }
 
-/** The device policy's places of a test (`TestServerOptions.admin`): its folder, owned by the test's user. */
-function testAdmin(admin: TestServerOptions["admin"]): AdminPlaces {
-	if (admin === undefined) return NO_ADMIN;
-	return {
-		kind: "system",
-		folder: admin.folder,
-		store: { kind: "none" },
-		rules: { kind: "posix", owners: [process.getuid!()], groups: [process.getgid!()] },
-	};
-}
-
 /** This device's home for a test in its temporary root `root`: `<root>/home`, made if it isn't there (a restart's). */
 async function homeIn(root: string): Promise<FolderPath> {
 	// `root` is a real full path (`realpath` of a temporary folder).
@@ -481,6 +496,10 @@ async function startTestServer(
 	const dataDir = options.dataDir ?? join(root, "data");
 	const home = await homeIn(root);
 	const tested = await mkdtemp(join(tmpdir(), "p4-tested-"));
+	// The copies of built-ins and the test model provider: Pi's own plugins, from a root of links of their own, kept with
+	// the server's own folder across a restart (what a test put there still loads), removed with it.
+	const shippedLinks = join(root, "shipped");
+	await mkdir(shippedLinks, { recursive: true });
 	const builtIn = options.builtIn ?? PLUGINS;
 	const userRoot = join(dataDir, "plugins");
 	const idleMs = options.idleMs ?? TEST_IDLE_MS;
@@ -488,34 +507,47 @@ async function startTestServer(
 	const waiting: string[] = [];
 	const signIns = testSignIns();
 	try {
+		const ours = new Set(await Promise.all(BASE_TEST_PLUGINS.map((dir) => realpath(dir))));
 		for (const plugin of options.plugins ?? []) {
 			const dir = await pluginDirectory(plugin);
-			await symlink(dir, join(tested, basename(dir)), "dir");
+			if (ours.has(await realpath(dir))) await linkShipped(dir, shippedLinks);
+			else await symlink(dir, join(tested, basename(dir)), "dir");
 		}
+		for (const plugin of options.shipped ?? []) await linkShipped(await pluginDirectory(plugin), shippedLinks);
 		const plugins = await builtInRoot(builtIn, options.leaveOut, context);
+		const omitted = await omittedNames(builtIn, options.leaveOut ?? []);
 		const api = options.builtIn === undefined ? undefined : await copyApi(builtIn);
 		const config = await openConfig(await configPlaces(dataDir, testAdmin(options.admin)), context);
+		// The device policy over plugins as a Pi compiles it: from the test's `admin` folder, if it has one.
+		const policy = await pluginPolicyOf(config.boot, config.reader.adminPlaces, home, context).catch(
+			(error: unknown) => {
+				config.reader.close();
+				throw error;
+			},
+		);
 		const server = await startServer(
 			{
-				dirs: inOneDirectory(dataDir),
+				// The Pi's own plugin root is `inOneDirectory`'s (`userRoot`), then the shared one when given: one stack.
+				dirs:
+					options.sharedRoot === undefined
+						? inOneDirectory(dataDir)
+						: { ...inOneDirectory(dataDir), plugins: [userRoot, options.sharedRoot] },
 				config,
 				home,
-				roots: [
-					// A release's own plugins are installed; a copy a test edits, or a checkout's, is source.
-					options.builtIn === undefined && INSTALLED
-						? { ...plugins, installed: true, origin: "earendil" }
-						: { ...plugins, origin: "earendil" },
-					{ path: tested, required: true, origin: "yours" },
-					// The Pi's own plugin root, as `inOneDirectory` makes it.
-					{ path: userRoot, required: false, origin: "yours", layer: "own" },
-				],
+				policy,
+				// A release's own plugins are installed; a copy a test edits, or a checkout's, is source.
+				shipped: [plugins, { path: shippedLinks }],
+				...(options.builtIn === undefined && INSTALLED ? { installed: true } : {}),
+				tested: [tested],
+				omitted,
 				// This process loaded the server's code: its module is the start script whose graph is recorded.
 				bases:
 					INSTALLED || options.bases === "installed"
 						? { kind: "installed" }
 						: { kind: "recorded", bootstrap: SERVER_MODULE },
 				port: 0,
-				version: "test",
+				// The p4 this process runs: what a plugin's p4 peer range is judged against, and what `new` writes.
+				version: version(),
 				worker: WORKER,
 				workerIdleMs: idleMs,
 				memo: MEMO,
@@ -569,6 +601,7 @@ async function startTestServer(
 			port: server.port,
 			host,
 			userRoot,
+			shippedRoot: shippedLinks,
 			plugins: server.plugins,
 			errors,
 			waiting,
@@ -610,6 +643,13 @@ async function startTestServer(
 	}
 }
 
+/** Links `dir` into the shipped root `root` (again at a restart: the link made before is replaced). */
+async function linkShipped(dir: string, root: string): Promise<void> {
+	const link = join(root, basename(dir));
+	await rm(link, { force: true });
+	await symlink(dir, link, "dir");
+}
+
 /**
  * The built-in root, selecting the plugin folders to keep in place so the run's facet cache sees the same checkout
  * paths on every server. A name in `leaveOut` must be a top-level directory where discovery found a plugin.
@@ -636,6 +676,44 @@ export async function builtInRoot(
 	const unknown = leaveOut.filter((name) => !named.has(name));
 	if (unknown.length > 0) throw new Error(`testServer: leaveOut names no built-in plugin: ${unknown.join(", ")}`);
 	return { ...root, only };
+}
+
+/**
+ * The manifest names of the checkout's built-ins a test server's root `builtIn` runs without: the folders `leaveOut`
+ * names, and those a partial copy doesn't hold. What the required set leaves out; a copy of a built-in folder keeps its
+ * name, so a copy missing a required facet is still judged.
+ */
+export async function omittedNames(builtIn: string, leaveOut: readonly string[]): Promise<ReadonlySet<PluginName>> {
+	const left = new Set(leaveOut);
+	const names = new Set<PluginName>();
+	for (const entry of await readdir(PLUGINS, { withFileTypes: true })) {
+		if (!entry.isDirectory()) continue;
+		const name = await manifestName(join(PLUGINS, entry.name));
+		if (name === undefined) continue;
+		if (
+			left.has(entry.name) ||
+			(builtIn !== PLUGINS && (await manifestName(join(builtIn, entry.name))) === undefined)
+		)
+			names.add(name);
+	}
+	return names;
+}
+
+/** The name in `folder`'s `plugin.json`, if it has one. */
+async function manifestName(folder: string): Promise<PluginName | undefined> {
+	const text = await readFile(join(folder, "plugin.json"), "utf8").catch(() => undefined);
+	// A trust boundary: a built-in root's file (a test's copy may hold any).
+	const name = text === undefined ? undefined : (parsedJson(text) as { readonly name?: unknown } | undefined)?.name;
+	return typeof name === "string" ? (name as PluginName) : undefined;
+}
+
+/** `text` as JSON, or `undefined` when it isn't. */
+function parsedJson(text: string): unknown {
+	try {
+		return JSON.parse(text);
+	} catch {
+		return undefined;
+	}
 }
 
 /**

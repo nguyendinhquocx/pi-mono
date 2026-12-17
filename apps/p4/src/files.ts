@@ -19,7 +19,8 @@ import type { Context } from "@earendil-works/chord/context";
 import { openNodeSqliteDatabase } from "@earendil-works/chord/sqlite/node";
 import { piFoldersOn } from "@earendil-works/pi-env";
 import type { EpochMs } from "./api/v1/shared/ids.ts";
-import { userPrivateGroup } from "./config/places.ts";
+import { piOwners, userPrivateGroup } from "./config/places.ts";
+import { distrust } from "./config/trust.ts";
 import { checkSocketPaths } from "./local-socket.ts";
 
 /** Which Pi a command line names: `--pi <name>`, `--dir <path>`, or neither (the default Pi). */
@@ -78,6 +79,14 @@ export function dirsOf(choice: PiChoice): PiDirs {
 	return piDirsOn(process.platform, process.env, homedir(), choice.pi ?? DEFAULT_PI);
 }
 
+/**
+ * The plugin sources' folders in the Pi's data directory `dataDir`: the root of one link per source (a plugin root),
+ * and the copies outside every root. Private, not in a backup (a restore fetches what its records name).
+ */
+export function sourceDirs(dataDir: string): { readonly sources: string; readonly copies: string } {
+	return { sources: join(dataDir, "plugin-sources"), copies: join(dataDir, "plugin-copies") };
+}
+
 /** The background server's log in the Pi's state directory `stateDir`. */
 export function serverLog(stateDir: string): string {
 	return join(stateDir, "logs", "server.log");
@@ -111,8 +120,7 @@ export function piDirsOn(platform: NodeJS.Platform, env: NodeJS.ProcessEnv, home
 /**
  * The folders the Pis on `platform` keep their files in, by kind, for the user whose home is `home`, in pi-env's family
  * folders (`piFoldersOn`, its `docs/paths.md`): the config in the servers' folder, which holds the Pis' folders alone,
- * `server` (the config family folder follows the XDG spelling on every system); the rest in `Pis` on macOS and Windows, `pis`
- * elsewhere.
+ * `server`; the rest in `pis` (the names below the family folders are lower case on every system).
  */
 export function pisDirsOn(
 	platform: NodeJS.Platform,
@@ -121,12 +129,11 @@ export function pisDirsOn(
 ): Readonly<Record<FileKind, string>> {
 	const folders = piFoldersOn(platform, env, home);
 	const path = platform === "win32" ? win32 : posix;
-	const titled = platform === "darwin" || platform === "win32" ? "Pis" : "pis";
 	return {
 		config: path.join(folders.config, "server"),
-		data: path.join(folders.data, titled),
-		state: path.join(folders.state, titled),
-		cache: path.join(folders.cache, titled),
+		data: path.join(folders.data, "pis"),
+		state: path.join(folders.state, "pis"),
+		cache: path.join(folders.cache, "pis"),
 	};
 }
 
@@ -191,8 +198,11 @@ export async function undeclaredPort(dataDir: string): Promise<{ readonly port: 
  * three ways a command opens or checks them go through it, and nothing else in this file asks which system it is.
  */
 type DirRules = {
-	/** The real paths of the Pi's directories `dirs`, made when missing, made and checked the owner's. */
-	readonly open: (dirs: PiDirs) => Promise<PiDirs>;
+	/**
+	 * The real paths of the Pi's directories `dirs`, made when missing, made and checked the owner's; the plugin roots
+	 * `roots` (those the Pi loads) checked first.
+	 */
+	readonly open: (dirs: PiDirs, roots: readonly string[]) => Promise<PiDirs>;
 	/** The real path of the data directory `path`, made when missing, made and checked the owner's. */
 	readonly openData: (path: string) => Promise<string>;
 	/** Throws unless the existing data directory `dataDir` (a real path) may be asked: the owner's, private. */
@@ -201,10 +211,11 @@ type DirRules = {
 
 /**
  * The real paths of the Pi's directories `dirs`, made when missing, and refused as `openDataDir` refuses a data
- * directory, by this system's rules (`POSIX_DIRS`, `WINDOWS_DIRS`).
+ * directory, by this system's rules (`POSIX_DIRS`, `WINDOWS_DIRS`); of its plugin roots, those in `roots` (the ones it
+ * loads: none the device policy leaves out) are checked before anything is made (`checkPluginRoots`).
  */
-export function openPiDirs(dirs: PiDirs): Promise<PiDirs> {
-	return dirRules().open(dirs);
+export function openPiDirs(dirs: PiDirs, roots: readonly string[]): Promise<PiDirs> {
+	return dirRules().open(dirs, roots);
 }
 
 /** The real path of `path`, or `undefined` when there is nothing there. */
@@ -258,10 +269,10 @@ async function checkOwnPlace(dir: string): Promise<void> {
  * (`openCacheDir`). An existing data directory that is not 0700 is refused.
  */
 const POSIX_DIRS: DirRules = {
-	open: async (dirs) => {
+	open: async (dirs, roots) => {
 		// The config and the plugin roots first, changing nothing: nothing is made or changed below a folder refused.
 		await checkConfigDir(dirs.config);
-		await checkPluginRoots(dirs.plugins);
+		await checkPluginRoots(roots);
 		return {
 			config: dirs.config,
 			plugins: dirs.plugins,
@@ -313,7 +324,7 @@ export async function checkConfigDir(path: string): Promise<void> {
 	const dir = await existing(path);
 	if (dir === undefined) return;
 	const problem = codeDirProblem(dir, await stat(dir), await userPrivateGroup());
-	if (problem !== undefined) throw new Error(problem);
+	if (problem !== undefined) throw problem;
 }
 
 /**
@@ -330,27 +341,33 @@ export async function checkPluginRoots(roots: readonly string[]): Promise<void> 
 			const dir = await existing(path);
 			if (dir === undefined) continue;
 			const problem = codeDirProblem(dir, await stat(dir), group);
-			if (problem !== undefined) throw new Error(problem);
+			if (problem !== undefined) throw problem;
 		}
 	}
 }
 
 /**
- * Why the folder `dir` (stats `stats`) may not hold what the server reads or runs: another user's (root's is fine),
- * others may write to it, or a group may that is not the user's private group (`group`: a umask-002 folder on a system
- * with user private groups passes, one a shared group may write doesn't); `undefined` when it may.
+ * Why the folder `dir` (stats `stats`) may not hold what the server reads or runs, by the config reader's rule for
+ * the Pi's own (`trust.ts`, `piOwners`): another user's (root's is fine), others may write to it, or a group may that
+ * is not the user's private group (`group`); `undefined` when it may.
  */
-function codeDirProblem(dir: string, stats: Stats, group: number | undefined): string | undefined {
-	const { uid, gid, mode } = stats;
-	const shown = (mode & 0o777).toString(8);
-	if (uid !== process.getuid!() && uid !== 0) return `p4: the folder ${dir} belongs to another user (uid ${uid})`;
-	if (othersWrite(mode)) {
-		return `p4: others may write to ${dir} (mode ${shown}), which holds what p4 reads and runs; check what is in it, then chmod o-w it`;
+function codeDirProblem(dir: string, stats: Stats, group: number | undefined): UntrustedFolder | undefined {
+	const reason = distrust("listing", stats, piOwners(process.getuid!(), group));
+	return reason === undefined ? undefined : new UntrustedFolder(dir, reason);
+}
+
+/** A folder holding what the server reads or runs (the config folder, a plugin root) that it may not trust. */
+export class UntrustedFolder extends Error {
+	readonly path: string;
+	/** Why, value-free: its owner and mode, and the fix. */
+	readonly reason: string;
+
+	constructor(path: string, reason: string) {
+		super(`p4: ${path} holds what p4 reads and runs: ${reason}`);
+		this.name = "UntrustedFolder";
+		this.path = path;
+		this.reason = reason;
 	}
-	if ((mode & 0o020) !== 0 && gid !== group) {
-		return `p4: group ${gid} may write to ${dir} (mode ${shown}), which holds what p4 reads and runs; check what is in it, then chmod g-w it`;
-	}
-	return undefined;
 }
 
 /**

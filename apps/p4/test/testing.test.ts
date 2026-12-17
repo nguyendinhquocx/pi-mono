@@ -17,8 +17,9 @@ import { execFile } from "node:child_process";
 import { access, appendFile, cp, mkdir, mkdtemp, rm, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, relative, sep } from "node:path";
-import { after, describe, it, mock } from "node:test";
+import { after, describe, it } from "node:test";
 import {
+	type Context,
 	BACKGROUND_CONTEXT as context,
 	LocaleChoice,
 	plugin as namesOf,
@@ -26,9 +27,10 @@ import {
 	str,
 	until,
 } from "@earendil-works/p4/v1";
-import { NotesKind } from "@earendil-works/p4/v1/notes";
+import { DocumentKind } from "@earendil-works/p4/v1/markdown-documents";
 import { ServerCommands, ServerRuntime, ThingKinds } from "@earendil-works/p4/v1/server";
 import { ids, testPlugin, testServer, within, workerScripts } from "@earendil-works/p4/v1/testing";
+import { INSTALLED_BASES } from "../src/base-code.ts";
 import { exchange, serverSocket } from "../src/local-socket.ts";
 import { Probe } from "./plugins/probe/contract.ts";
 import { AGENTS_PROBE, ANN, letIn, onlyBuiltIns, PROBE } from "./support.ts";
@@ -41,6 +43,12 @@ const Dir = namesOf("dir").local("dir", { version: 1, params: {}, members: { dir
 /** The plugin's facets: each serves `Dir` with its runtime's directory (the server's data directory, a worker's). */
 const PLUGIN = {
 	"package.json": JSON.stringify({ name: "dir", private: true, type: "module" }),
+	"plugin.json": JSON.stringify({
+		name: "dir",
+		version: "1.0.0",
+		title: "Dir",
+		description: "Its worker's directory.",
+	}),
 	"server.ts": [
 		'import { constant, defineFacet, plugin, str } from "@earendil-works/p4/v1";',
 		'import { ServerRuntime } from "@earendil-works/p4/v1/server";',
@@ -117,7 +125,7 @@ describe("testPlugin's directories", () => {
 
 /** Just two plugins for discovery: one to leave out, one to keep. */
 async function discoveryCopy(dir: string): Promise<void> {
-	for (const name of ["package.json", "chrome", "notes"]) {
+	for (const name of ["package.json", "chrome", "preferences"]) {
 		await cp(join("plugins", name), join(dir, name), {
 			recursive: true,
 			filter: (path) => !path.endsWith(`${sep}test`),
@@ -157,10 +165,10 @@ describe("testServer", () => {
 				await t.close(context);
 			}
 		};
-		assert.ok((await kinds({})).includes(NotesKind.name));
+		assert.ok((await kinds({})).includes(DocumentKind.name));
 		assert.ok(
-			!(await kinds({ leaveOut: onlyBuiltIns("runner") })).includes(NotesKind.name),
-			"the notes plugin was left out",
+			!(await kinds({ leaveOut: onlyBuiltIns("runner") })).includes(DocumentKind.name),
+			"the Markdown documents plugin was left out",
 		);
 		await assert.rejects(testServer({ leaveOut: ["chrom"] }, context), /leaveOut names no built-in plugin: chrom/);
 	});
@@ -178,10 +186,13 @@ describe("testServer", () => {
 
 	// Astra, ERNDL-1271 round 1, should 9: links relative to the temporary root, and any directory taken for a plugin.
 	it("leaves out of a root of its own (a relative path) as of the built-in one, and refuses a directory that is no plugin", async () => {
-		const relativeRoot = await testServer({ builtIn: "plugins", leaveOut: onlyBuiltIns("notes") }, context);
+		const relativeRoot = await testServer(
+			{ builtIn: "plugins", leaveOut: onlyBuiltIns("markdown-documents") },
+			context,
+		);
 		try {
 			const kinds = await relativeRoot.host.registry(ThingKinds, within("the things registry", context));
-			assert.ok(kinds.value.has(NotesKind.name));
+			assert.ok(kinds.value.has(DocumentKind.name));
 		} finally {
 			await relativeRoot.close(context);
 		}
@@ -329,22 +340,19 @@ describe("testServer", () => {
 		assert.equal(await exists(next.dataDir), false);
 	});
 
-	// ERNDL-1740: an apply over a minute under load told it still waited through `errors`, and every case ending with
-	// `errors` empty failed. The minute is the base's (`Applying`): the interval is mocked, ticked while the apply waits.
-	it("keeps an apply's note that it still waits in `waiting`, out of `errors`", async () => {
-		// The wait starts synchronously, before even an installed base's comparison answers. No base files change.
+	// Under load an apply can take over a minute. Reporting the wait through `errors` would fail every such case
+	// that checks for an empty error list, even when the apply succeeds.
+	it("keeps an apply's note that it still waits in `waiting`, out of `errors`", async ({ mock }) => {
 		const t = await testServer({ leaveOut: onlyBuiltIns(), bases: "installed" }, context);
 		try {
+			// Apply waits for its turn and reads the config first. Let the minute pass inside the comparison itself.
 			mock.timers.enable({ apis: ["setInterval"] });
-			let applied: Promise<unknown>;
-			try {
-				// `apply` reaches the base's apply path at once: its minute's interval is set before the bases' comparison.
-				applied = t.apply(context);
+			const compared = INSTALLED_BASES.compared;
+			mock.method(INSTALLED_BASES, "compared", (ctx: Context) => {
 				mock.timers.tick(60_000);
-			} finally {
-				mock.timers.reset();
-			}
-			await applied;
+				return compared(ctx);
+			});
+			await t.apply(context);
 			assert.equal(t.waiting.length, 1);
 			assert.match(t.waiting[0]!, /^an apply waits on comparing the bases since /);
 			assert.deepEqual(t.errors, []);

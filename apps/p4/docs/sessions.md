@@ -7,9 +7,9 @@ server and worker side.
 
 | Host | Sessions plugin (`plugins/sessions/`) | Transcript plugin (`plugins/transcript/`) |
 | --- | --- | --- |
-| server | `session.ts` the workspace kind; `agent-thing.ts` the agent thing over `store.ts`/`tables.ts`; `session-access.ts` (`SessionAccess`); `own-agent.ts` (the worker's object), `first-message-name.ts` (its naming); `facts.ts` (row facts); `start-pass.ts`, `sweep.ts`; `defaults.ts`; `presence.ts` (`SessionPresence`, `SessionHere`: who is here) | – |
+| server | `session.ts` the workspace kind; `agent-thing.ts` the agent thing over `store.ts`/`tables.ts`; `session-access.ts` (`SessionAccess`); `own-agent.ts` (the worker's object), `first-message-name.ts` (its naming); `facts.ts` (row facts); `start-pass.ts`, `sweep.ts`; `defaults.ts`; `presence.ts` (`SessionPresence`, `SessionHere`: who is here); `session-ping.ts` (`createSessionPing`: at most one pi.dev `/api/session-start` per UTC day per server process, on session creation and worker reports; never with `PI_OFFLINE`) | – |
 | worker | `holding.ts` (what the agent holds, and the session's objects: its `Workspace` and agent thing, held as its worker; a list published only while both are live), `tools.ts` (the agents' tools on session defaults: make, read and edit), `session-tools.ts` (on the session: make, read, edit, its `location` moving the agents from their next run), `settings.ts` (what it follows), `reporter.ts` (what it reports), `naming.ts` (the session's name from its first input), `start.ts`, `stop.ts` (a Stop counted, then aborted); `agent-conversation.ts`: `AgentConversation`, one follow per conversation | – |
-| page | `web.tsx`, `session-mark.tsx`, `status.ts` (`markOf`); the folder picker `location-picker.tsx` (`LocationPicker`, the start screen's pill its `look="phrase"`), its choices `location-sheet.tsx` (Browse… the files plugin's `FolderPicker`), its words `location-words.tsx`; `session-location.tsx` (`SessionLocation`); `defaults-form.tsx` (the session defaults' rows) | `Transcript`, `SessionComposer`, `Composer`, `SenderLine`, `WorkingMark`, `AttachDrop`, `toolCard`, `entryRenderer`, `composerPart` (`ComposerParts`); the view `pi.transcript.session` |
+| page | `web.tsx`, `session-mark.tsx`, `status.ts` (`markOf`); the folder picker `location-picker.tsx` (`LocationPicker`, the start screen's pill its `look="phrase"`), its page in the command menu `location-page.tsx` (its query read by `location-query.ts`), its words `location-words.tsx`; `session-location.tsx` (`SessionLocation`); `defaults-form.tsx` (the session defaults' rows) | `Transcript`, `SessionComposer`, `Composer`, `SenderLine`, `WorkingMark`, `AttachDrop`, `toolCard`, `entryRenderer`, `composerPart` (`ComposerParts`); the view `pi.transcript.session` |
 
 The plugin's API is its contract files: `SessionWorkspace`, `AgentKind`, `ReadAt`, `SessionSummary` and
 `AgentConversation` come through `/v1/sessions`, `useMainConversation` and `useSessionAgent` through `/v1/web/sessions`,
@@ -24,13 +24,16 @@ to ask "is it main"; a "main only" check is the calling conversation's record (`
 
 ### The session workspace
 
+**Pi.dev activity.** A session's creation (`AgentStore.insert`) and every applied worker report (`AgentStore.report`) call `createSessionPing` (`session-ping.ts`), which sends `POST /api/session-start` to the model catalog origin with the Pi Roam `User-Agent` at most once per UTC day per server process. It is best-effort (a four-second timeout, failures ignored) and sends nothing with `PI_OFFLINE` or when the server has no catalog origin.
+
 `pi.sessions.session` is a leaf workspace with `agent: true`: the things layer puts the party "this
 session's agent" into it in its make commit, so the agent holds the session's providers, tools and machines from the
 start. Its `making` resolves the input and names the agent thing as its **fixed thing**, made in the same commit
 (`serveSessionWorkspace` in `sessions/session.ts`).
 
 - **A field the form leaves out** comes from the nearest session defaults (`pi.sessions.defaults`),
-  read as the server. An explicit `null` stays `null`: `location: null` means This device's home, never "inherit".
+  read as the server. An explicit `null` stays `null`: `location: null` means a scratch folder on This device, never
+  "inherit". A location is a `LocationChoice`: a folder on a machine, or a scratch folder on a machine.
 - **`requires`** is checked again just before the commit: a model the new session's agents are offered there, and the
   maker's Use (an agent's Work) on the start machine.
 - **Private** (`shared: false`): `making` answers `private`, so the session is Private from its make's one commit: rows
@@ -39,9 +42,13 @@ start. Its `making` resolves the input and names the agent thing as its **fixed 
   no name; the coding app's start) keeps the make's name as a stand-in on A's row; the worker finds the main
   conversation's first input in Durable and hands its name to `OwnAgent.name`, which renames the session, as the
   server, while its name is still the stand-in, then clears it. A name someone chose stays.
-- **Where it starts** (`start-location.ts`): an asked location if the maker may use its machine (else refused); else a
-  usable preset; else This device's home (`machineHome`, resolved at the make through the keeper: the server option
-  `home`, `os.homedir()` unless given; a connect that fails refuses the make); else nowhere. Nothing is made on disk.
+- **Where it starts** (`start-location.ts`): an asked choice if the maker may use its machine (else refused); else a
+  usable preset; else a scratch folder on This device; else nowhere. A **scratch folder** is a new empty folder made at
+  the make, before its commit, through the keeper (`machineScratch`): `<scratch root>/<session id>`, the root Pi's data
+  family folder's `scratch` on the machine, beside its uploads folder (`scratchRootOf`). A connect or a make of the
+  folder that fails refuses the make. Nothing else is made on disk, and nothing removes a scratch folder (a refused
+  make, the session's removal, a fork: a forked or duplicated session works in the same one). A's input says
+  `scratch` (`StartLocation`), so its `made` keeps the folder out of the maker's recent folders.
 
 ### The agent thing
 
@@ -52,8 +59,8 @@ ticks are the per-session rights over the agents, each at the lowest rung that h
 | --- | --- | --- | --- |
 | `read` | all | Viewer | see the transcripts (no member) |
 | `send` | people | Participant | every message: a turn, a steer, a queued follow-up, and taking back one's own queued one; includes Read |
-| `stop` | people | Participant | stop a run; includes Read |
-| `configure` | all | Editor | `setModel`, `moveLocation`, `setCompaction`, `setMain`; includes Read |
+| `stop` | people | Participant | stop a run, cancel a running compaction (`AgentConversation.cancelCompaction`); includes Read |
+| `configure` | all | Editor | `setModel`, `moveLocation`, `setCompaction`, `setMain`; on the worker, `AgentConversation.compact`; includes Read |
 | `archive` | all | Participant | `archiveAgent` (archive or restore a subagent); includes Read |
 | `spawn` | agents | Editor | `addAgent`, `setTools` (register a subagent, choose its tools); includes Read |
 
@@ -178,10 +185,14 @@ The worker reports through `OwnAgent { session }`, admitted for that worker only
 World; a denial (archived, removed) ends the worker, and a restored session's next worker resumes the work. A report is
 fenced by the worker's `ctx.incarnation` (Chord's, never from the report) and a `seq` the server keeps
 (`store.ts` `fence`); then `FactsPublisher` writes the session's World row facts if they changed. The worker stays up
-while a run or a Durable sleep is armed. Whenever the runner changes, the start pass sweeps data of sessions with no A
-row and starts each session whose row reports work or a wake (`SessionStart`). Other plugins' server code lists sessions
-through a Selection of `SessionWorkspace` held as the server (the backup's `LiveSessions`, target §9); nothing there
-starts a worker.
+while Durable has a task that can run or a sleep is armed. A's row is `pending` (its index column) while it reports a
+conversation at work (`busy`), a task Durable can run (`active`, the harness's `wake().active`: also work outside a run,
+such as a compaction asked by hand on an idle conversation or a background one that outlived its run) or a wake
+(`wakeAt`). Whenever the runner changes, the start pass sweeps data of sessions with no A row and starts each pending
+session (`SessionStart`), so such a compaction resumes after a restart without anyone opening the session (resumed, it
+asks for its summary again). A session whose machine is gone is retried at every pass, as a busy one is. Other
+plugins' server code lists sessions through a Selection of `SessionWorkspace` held as the server (the backup's
+`LiveSessions`, target §9); nothing there starts a worker.
 
 ### Searching transcripts
 
@@ -237,9 +248,18 @@ references, mentions' expansions emptied), `entries(query)` (earlier pages, at m
 `steer`, at its next step, or `followUp`, once the run ended), `withdraw({ item })` (takes back a queued input, by its item id in
 `pi.inbox`, through Durable's abort of a queued submission: `withdrawn`, or `gone` when the run already took it from the
 queue), `returned` (followed state: the caller's queued messages Stops withdrew, live, from the conversation's
-`ReturnsDoc`) and `take({ item })` (each taken back once), `abort()`.
-One local object per
-conversation follows Durable's view and its `ReturnsDoc` once, however many people read them. Its contract is at version 8: a page's holder
+`ReturnsDoc`) and `take({ item })` (each taken back once), `abort()` (Stop), `compact({ instructions? })` (Configure:
+Durable's manual compaction, started once the harness is ready and answered once it ended, as pi's `/compact`: refused
+"Nothing to compact yet" when there was nothing to cut, and with the error when its summary failed (else the
+transcript's marker would just go); one asked by hand at a time per conversation (a second meanwhile refused "A
+compaction is already running"); the summary placed at once when idle, else at the run's next step;
+`hand-compaction.ts`) and `cancelCompaction({ task })` (Stop: a running compaction by its task in `pi.live`'s
+`compactions`, `compaction-cancel.ts`: a background or hand-asked one aborted alone (`abortTask`; the run goes on, a
+waiting `compact` answers as for any aborted one), a blocking one, which its run waits for and which aborted alone would
+fail the run, by stopping the conversation as Stop does (the run "Stopped", a hand-asked compaction with it); one no
+longer listed is left as it ended; an automatic one cancelled may start again at the run's next step, as in pi). One
+local object per conversation follows Durable's view and its `ReturnsDoc` once, however many people read them. Its
+contract is at version 10: a page's holder
 built against an older version gets `contract_mismatch` and reloads.
 
 **Only its sender takes a queued input back** (`withdraw` checks the queued item's author against the caller, by
@@ -252,7 +272,10 @@ the server are refused, as for `submit`.
 **Entries** are Durable's: committed entries never change, so the page merges each view into Durable's
 `ConversationTranscript` (`conversation-model.ts`), which only grows and loads earlier pages and gaps through
 `entries`; a page or a gap that fails to load says so with Retry and asks no more until it is pressed (the list asks
-for earlier entries at every scroll frame), and so does a watch of the view that failed. The feed's `view` is `unknown` on the wire: cast it to `ConversationView | null` (`/v1/web`, with
+for earlier entries at every scroll frame), and so does a watch of the view that failed. Losing Read is not a load
+failure: the hold shows the conversation as unavailable. A watch that gets `forbidden` waits for a new view. An earlier
+page or gap refused for the same reason can load again once Read returns, without an error report or Retry.
+The feed's `view` is `unknown` on the wire: cast it to `ConversationView | null` (`/v1/web`, with
 `EntryRecord`); it holds a window of the newest 50 to 100 entries. Rows are built from the entries only when they
 change, never per token; the streaming answer and queued
 inputs are a live tail. An exact message or saved committed scroll anchor outside the loaded entries uses a bounded
@@ -321,7 +344,11 @@ no run holds the step, it says the run isn't there. Live thinking stays on the r
 A run's line and a compaction's marker are each one element from their live start to their committed end (Elanor: else
 the line doesn't roll and the end isn't announced): both are keyed by the row before them (`afterKey`), so the live
 tail's `working` row ("Working…" before the first step, a thought streaming) and `compacting` row ("Compacting
-context…") carry the key their committed row takes. While the agent works, the last committed activity is its run's
+context…", with its task) carry the key their committed row takes. A running compaction's marker has one control for a
+reader with Stop, "· Cancel" (Elanor's `Marker.Action`, named "Cancel compaction"; Max's Marker spec), which calls
+`cancelCompaction` with its row's task: the marker goes with nothing in its place (a blocking one's run shows
+"Stopped"); one that ended meanwhile shows "Context compacted" only when it placed a summary, one that failed or had
+nothing to cut just goes; a failure of the cancel is said above the composer's field, as a Stop's. While the agent works, the last committed activity is its run's
 line (`goingRow`,
 `RunState`): `going`, showing the streaming answer's steps before its text itself, until that answer has words, which
 end the run (`answered`: quiet, its summary); a run ended by an answer of only thinking stays settled. The line rolls
@@ -375,6 +402,12 @@ carried page by page to the conversation's start.
 - `SessionComposer { session, conversation, ref? }`: the field wired to `submit` and `abort`, `ModelPicker` over its
   conversation's choice (`ConversationChoice`) in its footer (the ghost look; plain text without Configure on A), and
   `check` over the mentions plugin's `Mentions` (held beside the feed: the same worker, never a start of its own).
+  For a reader with Configure on the feed, a send whose said text is `/compact [instructions]` compacts the context
+  instead (`compact-command.ts`; pi's built-in command: never a message, and a prompt template named `compact` is left
+  out, `COMPACT_COMMAND`); the `/` list offers it as a command (`compact-completion.tsx`), and the command menu's
+  Compact context… (`menu-commands.tsx`) asks for the instructions as its query. A refusal ("Nothing to compact yet")
+  is said above the field: a `/compact` send's as any refused send's, the menu's as a refused model pick's. Without Configure the text goes to the
+  agent as typed. The transcript's "Compacting context…" marker shows the compaction from its start.
   Renders nothing without Send, and nothing while A or the choice loads; a refused or failed A or choice says so where
   the composer goes. A pick and a send go out at once, unordered: a send right after a pick may go to the previous
   model. No model to answer is said above the field, Elanor's warning `Notice` in the composer's `header`, announced
@@ -457,15 +490,25 @@ carried page by page to the conversation's start.
   app's frame wrap their conversation in it, the start screen its block (`attach-drop.tsx`).
 
 **The folder picker** (`LocationPicker`, target §18; its words `LocationWords`): one component wherever a machine and
-folder are chosen, the start screen (`look="phrase"`: "webshop on 🖥 build-box", the folder by its name, "Home" for a
-home, its full path in a tooltip and the words' description; picked for one session's make only: a pick never changes
+folder are chosen, the start screen (`look="phrase"`: the folder's path below the home, "at <machine>" after it off This device,
+"~/code/webshop" or "~/code/webshop at build-box", its full path in a tooltip and the words' description; picked for one session's make only: a pick never changes
 the Defaults it starts from), a project's make step, the session defaults' rows
-and where backups go (settings rows). It reads the machines through `useMachines` (`Machines`, the rows' `status`
-greying an offline one), the home through a held `Files { workspace, machine }` (its `home()`, asked once per reference
-and shared by every caller on the page), Recent through `RecentFolders { machine }` (held only while the choices show).
-Browse… is the files plugin's `FolderPicker` drawn inline (`frame: "inline"`), its engine Files' (paging, links,
-the machine rule, stale answers dropped); without the files plugin there is no Browse…. Browsing is
-state of the choices, not of the history: the page's Back closes the sheet. `SessionLocation` reads the session's
+and where backups go (settings rows). The start screen and the session defaults pick a `LocationChoice`
+(`takes: "choice"`): the location page offers "Scratch folder" first on the machine shown, and the words say
+"Scratch folder" ("a scratch folder" in a phrase, "on build-box" after it off This device; `null` one on This device);
+the place's own location (`preset`: the start screen's project folder; for a session's moves the nearest defaults'
+folder, `location-preset.ts`) comes first in a group of its own, the way back to it; a project's folder, where backups go and
+a session's move pick folders only. A move's dialog offers no folder where the destination's default is a scratch
+folder (`follow-folder.ts`). A press opens the command menu (the commands plugin's `useOpenCommandMenu`) on
+the location page, the one Change location… and Change default location… answer: the machine a chip in the menu's
+field (`useCommandMenuChip`; Backspace in the empty field takes it away and the page lists the machines), its home,
+Recent, Browse… and the other machines below an empty query; words search the machine's folders below its home
+(`Files.search` with `only: "folders"`), a path typed (`~/code/`, a full one) lists that folder's subfolders
+(`Files.complete`) under "Use <path>", and Tab on a folder (`onContinue`) types its path to go into it, as Browse…
+does for the current folder. A path typed or found is placed by the machine at the pick (`Files.folder`). It reads the
+machines through `useMachines` (`Machines`, the rows' `status`: an offline one shown, not picked), the home through a
+held `Files { workspace, machine }` (its `home()`, asked once per reference and shared by every caller on the page),
+Recent through `RecentFolders { machine }` (held only while the page shows). `SessionLocation` reads the session's
 location as the composer's hold of A gives it and draws it in the same words.
 
 `Transcript` and `SessionComposer` hold the feed through `useHeld`: one reference between them. A plugin swaps one for

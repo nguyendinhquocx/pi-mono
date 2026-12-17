@@ -6,6 +6,7 @@
 // confirmed absence) and per layer the last read value (`held`), the reports of the current generation, and its
 // followers, ended when it closes (a winner change, a withdrawn declaration, the server's close).
 
+import { sep } from "node:path";
 import type { FollowAttachment, FollowObserver } from "@earendil-works/chord";
 import type { Context } from "@earendil-works/chord/context";
 import type { JsonValue } from "@earendil-works/chord/json";
@@ -20,6 +21,7 @@ import type {
 	LayerRead,
 	SourceRead,
 } from "./config-file.ts";
+import { schemaErrors } from "./display.ts";
 import { type LayerSeen, type Observation, sameObservation } from "./observation.ts";
 
 /** How long a result that may be passing waits for the next observation to agree. */
@@ -45,6 +47,9 @@ export type PublisherParts = {
 
 type Stable = Extract<Observation, { kind: "stable" }>;
 
+/** One wait for a settled observation. */
+type Waiter = { readonly resolve: () => void; readonly reject: (error: unknown) => void };
+
 /** One declaration's observations, settle and states. */
 export class Publisher {
 	readonly file: ErasedConfigFile;
@@ -52,24 +57,25 @@ export class Publisher {
 	#followed: FollowedValue<AnyState> | undefined;
 	/** The last published observation, and the watching problems it was published with. */
 	#published: { readonly seen: Stable; readonly problems: readonly ConfigProblem[] } | undefined;
-	/** The latest stable observation (published or not): where chains end now. */
-	#latest: Stable | undefined;
 	/** Per source (by layer and key), its last good value, under this publisher since its last confirmed absence. */
 	readonly #lastGood = new Map<string, JsonValue>();
 	/** Per layer, its last read value since its last confirmed absence. */
 	readonly #held = new Map<ConfigLayer, { value: JsonValue; sources: readonly SourceRead<JsonValue>[] }>();
 	/** The result waiting for its settle's confirmation. */
 	#pending: Stable | undefined;
+	/** Whether the state now says "the file keeps changing" over `#published`: the next stable result publishes. */
+	#changing = false;
 	#unstable = 0;
 	#observing = false;
 	#again = false;
 	#timer: ReturnType<typeof setTimeout> | undefined;
 	#closed = false;
 	/** Waiters for the end of an observation asked for after they came: published, unchanged or explicit. */
-	#waiters: (() => void)[] = [];
+	#waiters = new Set<Waiter>();
 	/** Waiters for any change (a publication, a report): `check`'s. */
 	readonly #changes = new Set<() => void>();
-	readonly #first = Promise.withResolvers<void>();
+	/** The first state's waiters; made again when an observation failed before it. */
+	#first = Promise.withResolvers<void>();
 	readonly #reports = new Map<string, ConfigReport>();
 	/** Keys the base dropped from the Pi layer at the current generation (`pi.json`'s reporter). */
 	#dropped: readonly { readonly at: string; readonly text: string }[] = [];
@@ -86,9 +92,9 @@ export class Publisher {
 		return this.#followed?.value;
 	}
 
-	/** The latest stable observation's layers: where each source's chain ends now. */
-	get latest(): Stable | undefined {
-		return this.#latest;
+	/** The observation the state now was published from (its sources as seen then). */
+	get published(): Stable | undefined {
+		return this.#published?.seen;
 	}
 
 	/** The keys dropped from the Pi layer at the current generation. */
@@ -96,11 +102,20 @@ export class Publisher {
 		return this.#dropped;
 	}
 
-	/** Resolves with the first state (observing if nothing did); rejects once closed before it. */
+	/** Resolves with the first state (observing if nothing did); rejects once closed before it, or its observation failed. */
 	async first(): Promise<AnyState> {
-		if (this.#followed === undefined) this.request();
+		if (this.#followed !== undefined) return this.#followed.value;
+		this.request();
 		await this.#first.promise;
 		return this.#followed!.value;
+	}
+
+	/**
+	 * Whether nothing is under way: no observation running or asked for, no settle armed (a result waiting for its
+	 * confirmation, or an unstable one observed again). Then the state is what the file shows now, as far as asked.
+	 */
+	get quiet(): boolean {
+		return !this.#observing && !this.#again && this.#timer === undefined;
 	}
 
 	/** Follows the states: the one now (after the first observation) and every later one. */
@@ -140,17 +155,21 @@ export class Publisher {
 
 	/** Asks for an observation and resolves once one asked after now ended settled (rejects at the context's end or the close). */
 	settled(context: Context): Promise<void> {
+		const signal = context.abortSignal;
+		if (signal?.aborted === true) return Promise.reject(signal.reason);
 		const done = Promise.withResolvers<void>();
-		this.#waiters.push(done.resolve);
+		const waiter: Waiter = { resolve: done.resolve, reject: done.reject };
+		this.#waiters.add(waiter);
 		if (this.#observing) this.#again = true;
 		else this.request();
-		const signal = context.abortSignal;
 		if (signal === undefined) return done.promise;
-		if (signal.aborted) return Promise.reject(signal.reason);
-		const abort = Promise.withResolvers<never>();
-		const onAbort = () => abort.reject(signal.reason);
+		// An abandoned wait leaves no waiter behind.
+		const onAbort = () => {
+			this.#waiters.delete(waiter);
+			done.reject(signal.reason);
+		};
 		signal.addEventListener("abort", onAbort, { once: true });
-		return Promise.race([done.promise, abort.promise]).finally(() => signal.removeEventListener("abort", onAbort));
+		return done.promise.finally(() => signal.removeEventListener("abort", onAbort));
 	}
 
 	/** Calls `listener` at every publication and report until the returned function is called. */
@@ -167,9 +186,7 @@ export class Publisher {
 		this.#timer = undefined;
 		this.#followed?.end(end);
 		this.#first.reject(new Error(`config: ${this.file.name} is no longer read here`));
-		for (const waiter of this.#waiters) waiter();
-		this.#waiters = [];
-		this.#changed();
+		this.#settle();
 	}
 
 	/** Observes until nothing more is asked, as the file's rules say (see the file's head). */
@@ -178,6 +195,11 @@ export class Publisher {
 		let result: Awaited<ReturnType<PublisherParts["observe"]>>;
 		try {
 			result = await this.#parts.observe(this.file);
+		} catch (error) {
+			// A close cancels the observation under way: nothing to say. Another failure (a bug, the watcher gone) goes
+			// to whoever waits for this observation, never out of this detached run.
+			if (!this.#closed) this.#failed(error);
+			return;
 		} finally {
 			this.#observing = false;
 		}
@@ -196,10 +218,17 @@ export class Publisher {
 			return;
 		}
 		this.#unstable = 0;
-		this.#latest = observation;
 		const problems = this.#parts.extraProblems();
 		const published = this.#published;
-		if (published !== undefined && sameObservation(published.seen, observation) && published.problems === problems) {
+		if (
+			published !== undefined &&
+			!this.#changing &&
+			sameObservation(published.seen, observation) &&
+			published.problems === problems
+		) {
+			// Nothing to publish (no new generation, its reports kept), but where each chain ends now is this one's: a
+			// link re-pointed to the same bytes is shown at its new end.
+			this.#published = { seen: rechained(published.seen, observation), problems };
 			this.#pending = undefined;
 			this.#settle();
 			return;
@@ -244,8 +273,11 @@ export class Publisher {
 		const admin = this.#layer("admin", seen.layers.admin, problems);
 		const pi = this.#layer("pi", seen.layers.pi, problems);
 		this.#published = { seen, problems: extra };
+		this.#changing = false;
+		// The Pi's file's dropped keys: a good read's, the last good one's while it is kept, none once it is gone.
 		const piSource = seen.layers.pi.sources[0]?.outcome;
-		if (piSource?.kind === "good") this.#dropped = piSource.dropped;
+		if (piSource === undefined) this.#dropped = [];
+		else if (piSource.kind === "good") this.#dropped = piSource.dropped;
 		this.#set({ name: this.file.name, generation: ++lastGeneration, layers: { admin, pi }, problems });
 	}
 
@@ -260,9 +292,14 @@ export class Publisher {
 			text,
 			applied: "held",
 		};
-		if (before?.problems.some((p) => p.text === text) === true) return;
-		const layerAsWas = (layer: ConfigLayer): LayerRead<JsonValue> => {
-			const was = before?.layers[layer === "admin" ? "admin" : "pi"];
+		// Said already: nothing new to publish, but the waiters of this observation have their result.
+		if (before?.problems.some((p) => p.text === text) === true) {
+			this.#settle();
+			return;
+		}
+		this.#changing = true;
+		const layerAsWas = (layer: "admin" | "pi"): LayerRead<JsonValue> => {
+			const was = before?.layers[layer];
 			if (was !== undefined) return was;
 			const held = this.#held.get(layer);
 			return { kind: "unreadable", problems: [problem], ...(held === undefined ? {} : { held }) };
@@ -290,9 +327,15 @@ export class Publisher {
 	#layer(layer: ConfigLayer, seen: LayerSeen, problems: ConfigProblem[]): LayerRead<JsonValue> {
 		const prefix = `${layer}\n`;
 		const present = new Set(seen.sources.map(({ key }) => prefix + key));
+		// A drop-in folder that can't be listed hides its entries: they are not known gone.
+		const unlisted = seen.sources
+			.filter(({ outcome }) => outcome.kind === "unreadable")
+			.map(({ key }) => `${prefix}${key}${sep}`);
 		// A source gone, confirmed (a publication is settled): its last good value goes.
-		for (const key of [...this.#lastGood.keys()])
-			if (key.startsWith(prefix) && !present.has(key)) this.#lastGood.delete(key);
+		for (const key of [...this.#lastGood.keys()]) {
+			if (!key.startsWith(prefix) || present.has(key) || unlisted.some((folder) => key.startsWith(folder))) continue;
+			this.#lastGood.delete(key);
+		}
 		if (seen.sources.length === 0) {
 			this.#held.delete(layer);
 			return { kind: "absent" };
@@ -322,20 +365,70 @@ export class Publisher {
 			return { kind: "unreadable", problems: layerProblems, ...(held === undefined ? {} : { held }) };
 		}
 		const value = reads.map(({ value }) => value).reduce(merged);
+		// Each source fits the schema; merged they may not (two branches of a union): a layer handed out as typed fits.
+		const misfit =
+			reads.length > 1 ? schemaErrors(layer === "admin" ? this.file.adminSchema : this.file.schema, value) : [];
+		if (misfit.length > 0) {
+			const source = reads.at(-1)!.source;
+			const merging = misfit.map(
+				({ at, text }): ConfigProblem => ({
+					layer,
+					source,
+					at,
+					kind: "schema",
+					text: `the layer's files together: ${text}`,
+					applied: this.#held.has(layer) ? "held" : "left-out",
+				}),
+			);
+			problems.push(...merging);
+			const held = this.#held.get(layer);
+			return { kind: "unreadable", problems: merging, ...(held === undefined ? {} : { held }) };
+		}
 		this.#held.set(layer, { value, sources: reads });
 		return { kind: "read", value, sources: reads };
 	}
 
-	/** Resolves the waiters of a settled observation. */
+	/** Resolves the waiters of a settled observation, and tells the listeners (`check`'s) it ended. */
 	#settle(): void {
 		const waiters = this.#waiters;
-		this.#waiters = [];
-		for (const waiter of waiters) waiter();
+		this.#waiters = new Set();
+		for (const { resolve } of waiters) resolve();
+		this.#changed();
+	}
+
+	/** An observation failed: its waiters (and the first state's, before it) get the failure; the next request tries again. */
+	#failed(error: unknown): void {
+		this.#again = false;
+		const waiters = this.#waiters;
+		this.#waiters = new Set();
+		for (const { reject } of waiters) reject(error);
+		if (this.#followed === undefined) {
+			this.#first.reject(error);
+			this.#first = Promise.withResolvers<void>();
+			this.#first.promise.catch(() => {});
+		}
+		this.#changed();
 	}
 
 	#changed(): void {
 		for (const listener of this.#changes) listener();
 	}
+}
+
+/**
+ * `now` (the same as `published`, `sameObservation`) with `published`'s source objects, which the state's reads are:
+ * each source's chain end and what was looked at are `now`'s.
+ */
+function rechained(published: Stable, now: Stable): Stable {
+	const layer = (was: LayerSeen, seen: LayerSeen): LayerSeen => ({
+		looked: seen.looked,
+		// The same sources in the same order (`sameObservation`): a source keeps the object the state names.
+		sources: seen.sources.map((source, i) => ({ ...source, source: was.sources[i]!.source })),
+	});
+	return {
+		...now,
+		layers: { admin: layer(published.layers.admin, now.layers.admin), pi: layer(published.layers.pi, now.layers.pi) },
+	};
 }
 
 /** `later` over `earlier`: objects merge key by key, recursively; arrays, scalars and `null` replace. */

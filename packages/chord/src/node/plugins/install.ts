@@ -45,6 +45,23 @@ export type FetchOptions = InstallOptions & {
 	readonly maxUnpackedBytes?: number;
 };
 
+/**
+ * What `fetchPlugin` rejects with when it refuses a source by what it holds, before anything of it is written:
+ * `unpacked_too_large`, an npm package whose archive holds more than `max` bytes decompressed. Its `reason` is the
+ * caller's to tell people in its own words; its message names the package for a log.
+ */
+export class FetchRefused extends Error {
+	readonly reason: "unpacked_too_large";
+	readonly max: number;
+
+	constructor(reason: "unpacked_too_large", max: number, message: string) {
+		super(message);
+		this.name = "FetchRefused";
+		this.reason = reason;
+		this.max = max;
+	}
+}
+
 /** Where `installPlugin` installs from: a git repository at a ref (a branch, tag or commit), or an npm package. */
 export type PluginSource =
 	| { readonly kind: "git"; readonly git: string; readonly ref: string }
@@ -77,9 +94,11 @@ export async function installDependencies(
  * `<root>/<name>` (`<root>/@scope/name` for a scoped one). Its plugins are its `chord.plugins` folders, else itself
  * (discovery's rules). Returns their names. Refused: a source option (`-…`), an invalid name, an existing directory (no
  * updating in place: install another ref, or delete and install), a repository discovery reports a problem in or finds
- * no plugin in, a plugin name another plugin of `options.roots` has. `kinds` are the app's facet kinds: the facet
- * files discovery finds, so a repository's plugins are found as the app's discovery finds them. Only what this install
- * created is removed on failure.
+ * no plugin in, a plugin name another plugin of `options.roots` has (kept or shadowed). `kinds` are the app's facet
+ * kinds: the facet files discovery finds, so a repository's plugins are found as the app's discovery finds them. Only
+ * what this install created is removed on failure. A caller serializes an install into a root with that root's
+ * applies: an apply during it sees the claimed, still empty directory as a broken folder (in a stacked root, a claim of
+ * the name).
  */
 export async function installPlugin(
 	source: PluginSource,
@@ -124,7 +143,7 @@ export async function installPlugin(
  * working directory) and does nothing else: no discovery, no naming, no dependencies, nothing of the repository read or
  * run. From git a shallow fetch of the ref, checked out; from npm the packed package (`npm pack --ignore-scripts`, in a
  * hidden folder beside `dir`, removed after), refused when its archive holds more than `options.maxUnpackedBytes`
- * decompressed, then extracted. Refused: a source option (`-…`), an invalid package name, an existing `dir` (left as it
+ * decompressed (`FetchRefused`, reason `unpacked_too_large`), then extracted. Refused: a source option (`-…`), an invalid package name, an existing `dir` (left as it
  * is). On a failure or an abort (rejecting with the context's reason) the folder it made is removed, every command's
  * process group killed and awaited first.
  */
@@ -246,7 +265,7 @@ async function claim(root: string, name: string): Promise<{ readonly target: str
 
 /**
  * Checks the repository staged at `staged` (going to `target`, named `name` in the root): discovery reports no problem
- * in it, finds a plugin, and none of its plugins' names is taken in the app's roots.
+ * in it, finds a plugin, and none of its plugins' names is taken in the app's roots (by a plugin kept or shadowed).
  */
 async function checkRepository(
 	staged: string,
@@ -262,8 +281,11 @@ async function checkRepository(
 		throw new Error(`installPlugin: ${problem.path.replace(staged, target)}: ${problem.error}`);
 	if (plugins.length === 0) throw new Error(`installPlugin: ${target} holds no plugin`);
 	const installed = await discoverPlugins(roots, { kinds: at.kinds }, context);
+	// Shadowed plugins too: the install's own empty claim of its directory may shadow a plugin of a later root of its
+	// stack, which it would displace.
+	const taken = [...installed.plugins, ...installed.shadowed.map(({ plugin }) => plugin)];
 	for (const plugin of plugins) {
-		const other = installed.plugins.find((each) => each.name === plugin.name);
+		const other = taken.find((each) => each.name === plugin.name);
 		if (other !== undefined) throw new Error(`installPlugin: plugin "${plugin.name}" is in ${other.dir} already`);
 	}
 }
@@ -315,7 +337,7 @@ async function unpack(
 		const file = join(packed, tarball);
 		const max = options.maxUnpackedBytes;
 		if (max !== undefined && (await archiveSize(file, max, what, context)) > max) {
-			throw new Error(`${what}: unpacks to more than ${max} bytes`);
+			throw new FetchRefused("unpacked_too_large", max, `${what}: unpacks to more than ${max} bytes`);
 		}
 		await runCommand("tar", ["-xzf", file, "--strip-components=1", "-C", dir], packed, `extracting ${name}`, context);
 	} finally {
@@ -323,7 +345,7 @@ async function unpack(
 	}
 }
 
-/** What stops `archiveSize`'s read once past its bound: an intended end, told apart from a failure by identity. */
+/** What stops `archiveSize`'s read once past its bound: an intended end, not a failure. */
 const PAST_BOUND = new Error("past the bound");
 
 /**
@@ -333,6 +355,9 @@ const PAST_BOUND = new Error("past the bound");
  */
 async function archiveSize(file: string, max: number, what: string, context: Context): Promise<number> {
 	let total = 0;
+	// Told by this flag, not by the rejection: Node 22's pipeline rejects with an AbortError, not with what the stage
+	// threw, once that stage ends the read early (Node 26 rejects with what it threw).
+	let pastBound = false;
 	try {
 		// Settles only once every stage finished, the file closed.
 		await pipeline(
@@ -341,14 +366,17 @@ async function archiveSize(file: string, max: number, what: string, context: Con
 			async (archive: AsyncIterable<Buffer>) => {
 				for await (const chunk of archive) {
 					total += chunk.length;
-					if (total > max) throw PAST_BOUND;
+					if (total > max) {
+						pastBound = true;
+						throw PAST_BOUND;
+					}
 				}
 			},
 			{ signal: context.abortSignal },
 		);
 	} catch (error) {
 		context.abortSignal?.throwIfAborted();
-		if (error !== PAST_BOUND) {
+		if (!pastBound) {
 			const why = error instanceof Error ? error.message : String(error);
 			throw new Error(`${what}: the packed archive can't be read: ${why}`, { cause: error });
 		}

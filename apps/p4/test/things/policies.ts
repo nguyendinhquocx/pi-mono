@@ -1,9 +1,10 @@
 // Device policy's test fixtures (`policy-compile.ts`, `policy.ts`): kinds as policy reads them, layers, snapshots and
-// rows, shared by the policy's tests.
+// rows, shared by the policy's tests; and the policy where nothing restricts, for the things layer's other tests (an
+// installed snapshot of no layers, a kind's data with its facts as `thingServer` registers them).
 
-import type { KindName, PluginName, ThingId } from "@earendil-works/p4/v1";
+import type { KindInfo, KindName, PluginName, ThingId } from "@earendil-works/p4/v1";
 import type { RegisteredKind } from "../../src/things/contract.server.ts";
-import type { KindFacts } from "../../src/things/kind-facts.ts";
+import { type KindFacts, kindFactsOf } from "../../src/things/kind-facts.ts";
 import type { JudgedRow, LockEntry, PolicyNow } from "../../src/things/policy.ts";
 import { compilePolicy, type KindEntry, type LayerInput, type ThingRuns } from "../../src/things/policy-compile.ts";
 import { SET, UNJUDGED } from "../../src/things/tables.ts";
@@ -11,8 +12,14 @@ import { SET, UNJUDGED } from "../../src/things/tables.ts";
 /** The server's home in the fixtures. */
 export const HOME = "/home/ana";
 
-/** The first compile's generation and home. */
-export const AT = { generation: 1, home: HOME };
+/** The interfaces device policy may restrict in the fixtures: the connection and the machines' (not the vault's). */
+export const RESTRICTABLE: ReadonlySet<KindName> = new Set([
+	"pi.test.connection" as KindName,
+	"pi.environments.machine" as KindName,
+]);
+
+/** The first compile's generation, home and restrictable interfaces. */
+export const AT = { generation: 1, home: HOME, restrictable: RESTRICTABLE };
 
 /** A kind's facts, all optional parts left out. */
 const facts = (kind: string, more: Partial<KindFacts>): KindFacts => ({
@@ -43,6 +50,15 @@ export const DEVICE = facts("pi.test.this-device", {
 	implements: "pi.environments.machine" as KindName,
 	seeded: true,
 });
+
+/** A kind implementing the machines' interface, not seeded (an SSH machine's shape). */
+export const MACHINE = facts("pi.test.machine", {
+	implements: "pi.environments.machine" as KindName,
+	restrict: "make",
+});
+
+/** A kind implementing an interface device policy may not restrict, declaring no `restrict` (a key vault's shape). */
+export const VAULT = facts("pi.test.vault", { implements: "pi.test.vaults" as KindName });
 
 /** A kind nothing restricts (a note's shape). */
 export const NOTE = facts("pi.test.note", {});
@@ -103,3 +119,11 @@ export const lockOf = (seed: string, fields: LockEntry["fields"] = new Map()): L
 
 /** The MCP plugin's keeper name and file in the fixtures. */
 export const KEEPER = { keeper: "pi.mcp" as PluginName, file: "mcp.json" };
+
+/** A snapshot nothing restricts: no layer, no lock, no declaration. */
+export const OPEN_POLICY: PolicyNow = now([]);
+
+/** Kind `info` with its policy facts, as a registration carries them (no policy part). */
+export function withFacts<I extends KindInfo>(info: I): I & { readonly policy: KindFacts } {
+	return { ...info, policy: kindFactsOf(info, undefined) };
+}

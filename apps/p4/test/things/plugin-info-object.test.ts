@@ -22,7 +22,7 @@ import {
 	until,
 } from "@earendil-works/p4/v1";
 import { type DiscoveryRows, ServerRuntime } from "@earendil-works/p4/v1/server";
-import { ids } from "@earendil-works/p4/v1/testing";
+import { ids, standInConfig } from "@earendil-works/p4/v1/testing";
 import { FollowedValue } from "../../src/followed-value.ts";
 import { ThingsStore } from "../../src/things/contract.server.ts";
 import { type World, world } from "./world.ts";
@@ -71,6 +71,7 @@ const RUNTIME: PluginFacet<P4Principal> = {
 				// The things plugin reads its machine, these objects the plugins' discovery and rows only.
 				({
 					machine: { user: "ann", hostname: "test" },
+					config: standInConfig(),
 					plugins: {
 						discovery: discovery.attach,
 						rows: () => ({
@@ -172,8 +173,8 @@ describe("who reads them", () => {
 			(ctx) => ctx.get(OffPlugins, {}, { readyTimeout: 500 }),
 		];
 		for (const read of reads) {
-			await assert.rejects(as(agent, read), forbidden);
-			await assert.rejects(w.host.root(read, context), forbidden);
+			await assert.rejects(as(agent, read), forbidden, "an agent refused");
+			await assert.rejects(w.host.root(read, context), forbidden, "the server refused");
 		}
 	});
 });

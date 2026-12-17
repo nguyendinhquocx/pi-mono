@@ -6,16 +6,25 @@
 // file at each apply and `check`, keeps the owners' reports beside the states, and reports the base's own entries of
 // `pi.json` (`pi.config`). Nothing of a value leaves it but through a file's display or an owner's validated value.
 
+import { homedir } from "node:os";
 import { join } from "node:path";
-import type { FollowAttach, RegistryValue } from "@earendil-works/chord";
-import { BACKGROUND_CONTEXT, type Context, withAbortSignal, withCancel } from "@earendil-works/chord/context";
+import { type FollowAttach, type RegistryValue, unknown } from "@earendil-works/chord";
+import {
+	awaitWithContext,
+	BACKGROUND_CONTEXT,
+	type Context,
+	withAbortSignal,
+	withCancel,
+} from "@earendil-works/chord/context";
 import { type ContentReads, FileWatcher } from "@earendil-works/chord/files";
 import type { JsonValue } from "@earendil-works/chord/json";
 import { reportError } from "@earendil-works/p4/v1";
 import { type ConfigLayer, type ConfigProblem, configSourceText } from "../api/v1/shared/config-layer.ts";
 import type { ConfigFileReport } from "../api/v1/shared/config-report.ts";
 import type { PluginPath } from "../api/v1/shared/ids.ts";
+import { offlinePolicyReport } from "../plugin-policy.ts";
 import {
+	ATTACH_DECLARED,
 	CONFIG_FILE,
 	type ConfigCandidates,
 	type ConfigCheck,
@@ -25,23 +34,26 @@ import {
 	type ConfigGeneration,
 	type ConfigReport,
 	type ConfigState,
+	foundFile,
 	type LayerRead,
 	notDeclarer,
 	type ServerConfig,
 } from "./config-file.ts";
-import { shownLeaves, shownPointer } from "./display.ts";
-import { observe } from "./observation.ts";
+import { type ConfigDisplay, pointerOf, shownLeaves, shownPointer } from "./display.ts";
+import type { ConfigFormat } from "./formats.ts";
+import { lookedFolders, observe } from "./observation.ts";
 import {
 	type AdminPiConfig,
+	ownsPointer,
 	PI_CONFIG_REPORTER,
 	type PiConfig,
 	PiConfigFile,
 	piConfigReport,
 	reporterOwns,
 } from "./pi-config.ts";
-import type { ConfigPlaces } from "./places.ts";
+import type { AdminPlaces, ConfigPlaces } from "./places.ts";
 import { type AnyState, Publisher } from "./publisher.ts";
-import { type ConfigIo, NODE_IO } from "./walk.ts";
+import { type ConfigIo, codeOf, codeText, NODE_IO } from "./walk.ts";
 import { WatchPlan } from "./watch-plan.ts";
 
 /** How long `check` waits in all for every file to settle and every reporter to report. */
@@ -49,6 +61,11 @@ export const CHECK_MS = 30_000;
 
 /** A declaration holding its name: its plugin (`base` for `pi.json`), its token and its publisher. */
 type Winner = { readonly plugin: PluginPath | "base"; readonly token: ConfigFileToken; readonly publisher: Publisher };
+
+/** How a reader follows its files: live (watched, a server's), or read once (an offline check's: no watcher). */
+export type Following = { readonly kind: "live" } | { readonly kind: "once" };
+
+const LIVE: Following = { kind: "live" };
 
 /** What `openConfig` gives: the reader, and `pi.json`'s first state (generation g₀), checked. */
 export type OpenedConfig = { readonly reader: ConfigReader; readonly boot: ConfigState<PiConfig, AdminPiConfig> };
@@ -89,14 +106,159 @@ export async function openConfig(
 	}
 }
 
+/** The owners of pi's and p4's known files, which an offline check names as what it couldn't check. */
+const KNOWN_OWNERS: Readonly<Record<string, { readonly owner: string; readonly format: ConfigFormat }>> = {
+	"keybindings.json": { owner: "pi.commands", format: "jsonc" },
+	"mcp.json": { owner: "pi.mcp", format: "json" },
+	"models.json": { owner: "pi.providers", format: "jsonc" },
+};
+
+/**
+ * What `p4 config` says with no server running: `pi.json` read and checked whole (its schemas, the device policy's
+ * rules), and every other config file found (`*.json` in the Pi's config folder, in the device policy's folder, and
+ * each `<stem>.d/`'s file) read for its sources, chains, ownership and whether it parses, never a key or a value: no
+ * display is known for it, and what only its owner checks is said not checked. `skip` names files in the config
+ * folder that are no config (p4's own, where `--dir` puts the config and the data in one folder).
+ */
+export async function offlineReports(
+	places: ConfigPlaces,
+	skip: ReadonlySet<string>,
+	context: Context,
+	io: ConfigIo = NODE_IO,
+	env: NodeJS.ProcessEnv = process.env,
+): Promise<readonly ConfigFileReport[]> {
+	const reader = new ConfigReader(places, io, env, { kind: "once" });
+	try {
+		// The names first, then every file read and settled once (pi.json among them): one read of each source.
+		const { names, unlisted } = await configNames(places, skip, io);
+		const unchecked = new Map<string, string>();
+		for (const name of names) {
+			if (name === PiConfigFile.name) continue;
+			const known = KNOWN_OWNERS[name];
+			const owner = known?.owner ?? "its plugin";
+			unchecked.set(name, `not checked offline: ${name}'s entries (${owner}): start the Pi`);
+			// A name found on disk, any spelling: never a plugin's declaration, so never its naming rule.
+			reader.readAlso(
+				foundFile({
+					name,
+					format: known?.format ?? "jsonc",
+					schema: unknown(),
+					adminSchema: unknown(),
+					display: {},
+					reporters: [],
+				}),
+			);
+		}
+		await reader.reconcile(context);
+		const serverOnly = serverReported(reader.piConfig, reader);
+		if (serverOnly !== undefined) unchecked.set(PiConfigFile.name, serverOnly);
+		// The device policy's plugins section, as the next start would compile it: a base reporter, answered offline too.
+		reader.report(PiConfigFile.name, await offlinePolicyReport(reader.piConfig, places.admin, homedir(), context));
+		const reports = await reader.reports(context);
+		return reports.map((report) => {
+			const text = unchecked.get(report.name);
+			const withText = text === undefined ? report : { ...report, unchecked: text };
+			// A folder that couldn't be listed hides files: pi.json's report says so, so the check fails.
+			if (report.name !== PiConfigFile.name || unlisted.length === 0) return withText;
+			return { ...withText, problems: [...withText.problems, ...unlisted] };
+		});
+	} finally {
+		reader.close();
+	}
+}
+
+/**
+ * Offline, `pi.json`'s reporters that only a running server reports: each given an empty report, so the check waits
+ * for none of them, and what of the file they cover named as not checked (each pointer where a part of theirs begins,
+ * with its reporter); `undefined` when the file sets nothing of theirs.
+ */
+function serverReported(state: ConfigState<PiConfig, AdminPiConfig>, reader: ConfigReader): string | undefined {
+	const file = PiConfigFile[CONFIG_FILE];
+	const servers = file.reporters.filter(({ by }) => by === "server").map(({ id }) => id);
+	for (const reporter of servers) {
+		reader.report(PiConfigFile.name, { generation: state.generation, reporter, entries: [] });
+	}
+	const covered = new Set<string>();
+	for (const layer of ["admin", "pi"] as const) {
+		const read = state.layers[layer];
+		const value = read.kind === "read" ? read.value : read.kind === "unreadable" ? read.held?.value : undefined;
+		// The layer's value is the parsed file, JSON throughout (its type is the schema's view of it).
+		if (value !== undefined) coveredBy(servers, layer, value as JsonValue, [], file.display, covered);
+	}
+	return covered.size === 0 ? undefined : `not checked offline: pi.json's ${[...covered].join(", ")}: start the Pi`;
+}
+
+/**
+ * Adds to `covered` each pointer at or below `segments` in `value` where a part of one of `reporters` begins (the
+ * reporter owns it, not its parent), cut back by `display`, with that reporter's name.
+ */
+function coveredBy(
+	reporters: readonly string[],
+	layer: ConfigLayer,
+	value: JsonValue,
+	segments: readonly string[],
+	display: ConfigDisplay,
+	covered: Set<string>,
+): void {
+	const parent = segments.slice(0, -1);
+	for (const reporter of reporters) {
+		if (segments.length > 0 && ownsPointer(reporter, layer, segments) && !ownsPointer(reporter, layer, parent)) {
+			covered.add(`${shownPointer(pointerOf(segments), display)} (${reporter})`);
+		}
+	}
+	if (value === null || typeof value !== "object" || Array.isArray(value)) return;
+	for (const [key, child] of Object.entries(value)) {
+		coveredBy(reporters, layer, child, [...segments, key], display, covered);
+	}
+}
+
+/**
+ * The names of the config files at `places` (`*.json` in the Pi's folder and the device policy's, and drop-in folders'
+ * stems), and each folder that exists but couldn't be listed, as a problem (a missing folder holds nothing).
+ */
+async function configNames(
+	places: ConfigPlaces,
+	skip: ReadonlySet<string>,
+	io: ConfigIo,
+): Promise<{ readonly names: readonly string[]; readonly unlisted: readonly ConfigProblem[] }> {
+	const unlisted: ConfigProblem[] = [];
+	const listed = (folder: string, layer: ConfigLayer) =>
+		io.readdir(folder).catch((error: unknown) => {
+			const code = codeOf(error);
+			if (code !== "ENOENT" && code !== "ENOTDIR") {
+				const text = `the folder can't be listed: ${codeText(code)}`;
+				unlisted.push({
+					layer,
+					source: { kind: "file", path: folder },
+					kind: "unreadable",
+					text,
+					applied: "left-out",
+				});
+			}
+			return [] as string[];
+		});
+	const names = new Set<string>([PiConfigFile.name]);
+	for (const name of await listed(places.configDir, "pi")) {
+		if (name.endsWith(".json") && !name.startsWith(".") && !skip.has(name)) names.add(name);
+	}
+	if (places.admin.kind === "system" && places.admin.folder !== undefined) {
+		for (const name of await listed(places.admin.folder, "admin")) {
+			if (name.startsWith(".")) continue;
+			if (name.endsWith(".json")) names.add(name);
+			else if (name.endsWith(".d")) names.add(`${name.slice(0, -".d".length)}.json`);
+		}
+	}
+	return { names: [...names].sort(), unlisted };
+}
+
 /** One server's config files: read, watched, reconciled, reported. */
 export class ConfigReader implements ServerConfig {
-	readonly #places: ConfigPlaces;
+	#places: ConfigPlaces;
 	readonly #io: ConfigIo;
 	readonly #env: NodeJS.ProcessEnv;
 	readonly #own = withCancel(BACKGROUND_CONTEXT);
-	readonly #files: FileWatcher;
-	readonly #plan: WatchPlan<Publisher>;
+	/** The watcher and its plan of a live reader; none for one reading once (an offline check). */
+	readonly #watch: { readonly files: FileWatcher; readonly plan: WatchPlan<Publisher> } | undefined;
 	readonly #winners = new Map<string, Winner>();
 	readonly #base: Publisher;
 	#candidates: ConfigCandidates | undefined;
@@ -106,11 +268,27 @@ export class ConfigReader implements ServerConfig {
 	/** The port the server listens on, once it does (`pi.config`'s report of `/port`). */
 	#running: number | undefined;
 	#closed = false;
+	/** Called when the declarations change (a winner came, changed or went): `check`'s waits. */
+	readonly #declarationsChanged = new Set<() => void>();
 
-	constructor(places: ConfigPlaces, io: ConfigIo, env: NodeJS.ProcessEnv) {
+	constructor(places: ConfigPlaces, io: ConfigIo, env: NodeJS.ProcessEnv, following: Following = LIVE) {
 		this.#places = places;
 		this.#env = env;
-		this.#files = new FileWatcher({
+		if (following.kind === "once") {
+			this.#watch = undefined;
+			this.#io = io;
+		} else {
+			const files = this.#watcher(places);
+			this.#watch = { files, plan: new WatchPlan(files) };
+			this.#io = limited(io, files.reads, this.#own.context);
+		}
+		this.#base = this.#publisher(PiConfigFile);
+		this.#winners.set(PiConfigFile.name, { plugin: "base", token: PiConfigFile, publisher: this.#base });
+	}
+
+	/** The file watcher of a live reader: a change asks the declarations watching there; its failure is said on each file. */
+	#watcher(places: ConfigPlaces): FileWatcher {
+		return new FileWatcher({
 			changed: ({ content, entries }) => this.#touched([...content, ...entries]),
 			failed: (error) => {
 				reportError("p4: config files are no longer watched", error);
@@ -127,22 +305,13 @@ export class ConfigReader implements ServerConfig {
 			},
 			unread: (paths) => this.#touched(paths),
 		});
-		this.#io = limited(io, this.#files.reads, this.#own.context);
-		this.#plan = new WatchPlan(this.#files);
-		this.#base = this.#publisher(PiConfigFile);
-		this.#winners.set(PiConfigFile.name, { plugin: "base", token: PiConfigFile, publisher: this.#base });
 	}
 
 	/** `pi.json`'s first state. */
 	async boot(context: Context): Promise<ConfigState<PiConfig, AdminPiConfig>> {
-		const first = this.#base.first();
-		const signal = context.abortSignal;
-		if (signal === undefined) return typed(await first);
-		const aborted = new Promise<never>((_resolve, reject) => {
-			if (signal.aborted) reject(signal.reason);
-			signal.addEventListener("abort", () => reject(signal.reason), { once: true });
-		});
-		return typed(await Promise.race([first, aborted]));
+		// Cancelled already: no read started, so nothing is left to reject unheard when the caller closes the reader.
+		context.abortSignal?.throwIfAborted();
+		return typed(await awaitWithContext(this.#base.first(), context));
 	}
 
 	get piConfig(): ConfigState<PiConfig, AdminPiConfig> {
@@ -154,8 +323,7 @@ export class ConfigReader implements ServerConfig {
 		return winner?.token === file ? typed(winner.publisher.state) : undefined;
 	}
 
-	attach<T, A>(file: ConfigFileDef<T, A>, candidates?: ConfigCandidates): FollowAttach<ConfigState<T, A>> {
-		if (candidates !== undefined) this.#sync(candidates);
+	attach<T, A>(file: ConfigFileDef<T, A>): FollowAttach<ConfigState<T, A>> {
 		const winner = this.#winners.get(file.name);
 		if (winner?.token !== file) throw notDeclarer(file.name, winner?.plugin ?? "no plugin");
 		const { publisher } = winner;
@@ -163,6 +331,11 @@ export class ConfigReader implements ServerConfig {
 			const attachment = await publisher.attach(observer);
 			return { value: typed<T, A>(attachment.value), detach: attachment.detach };
 		};
+	}
+
+	[ATTACH_DECLARED]<T, A>(file: ConfigFileDef<T, A>, candidates: ConfigCandidates): FollowAttach<ConfigState<T, A>> {
+		this.#sync(candidates);
+		return this.attach(file);
 	}
 
 	current(name: string, generation: ConfigGeneration): boolean {
@@ -173,7 +346,7 @@ export class ConfigReader implements ServerConfig {
 		const winner = this.#winners.get(name);
 		if (winner === undefined) return false;
 		const file = winner.token[CONFIG_FILE];
-		if (!file.reporters.includes(report.reporter)) {
+		if (!file.reporters.some(({ id }) => id === report.reporter)) {
 			reportError(`p4: ${name} has no reporter ${report.reporter}`, "its report is dropped");
 			return false;
 		}
@@ -189,16 +362,29 @@ export class ConfigReader implements ServerConfig {
 		return winner.publisher.report({ ...report, entries: owned });
 	}
 
+	/** Where the device policy is read on this machine, and who may own its elements. */
+	get adminPlaces(): AdminPlaces {
+		return this.#places.admin;
+	}
+
 	/** The port the server listens on: `pi.config` reports `/port` against it from now on. */
 	listening(port: number): void {
 		this.#running = port;
 		this.#reportPiConfig(this.#base);
 	}
 
+	/** Reads `token`'s file too, held by the base (an offline check's files that no plugin declares there). */
+	readAlso(token: ConfigFileToken): void {
+		this.#winners.set(token.name, { plugin: "base", token, publisher: this.#publisher(token) });
+		this.#declared();
+	}
+
 	/** Follows `ConfigFiles`: the declarations now, and each composition after (in a microtask: an observer only records). */
 	declarations(registry: RegistryValue<ConfigCandidates>, context: Context): void {
 		this.#sync(registry.value);
-		const observation = registry.observe(
+		// Only the detach is kept: the observation's `value` is the first composition, which would keep its
+		// declarations (and the plugin generations that made them) for the reader's life.
+		const { detach } = registry.observe(
 			{
 				advance: (call) => {
 					if (call.kind === "value") queueMicrotask(() => this.#sync(call.value));
@@ -207,23 +393,102 @@ export class ConfigReader implements ServerConfig {
 			},
 			context,
 		);
-		this.#detach = () => observation.detach();
+		this.#detach = detach;
 	}
 
 	async reconcile(context: Context): Promise<void> {
+		await this.#ownersAgain(context);
 		await Promise.all([...this.#winners.values()].map(({ publisher }) => publisher.settled(context)));
 	}
 
+	/** Who may own the Pi's config, judged again (`piAgain`) before a full reconciliation reads every file. */
+	async #ownersAgain(context: Context): Promise<void> {
+		const again = this.#places.piAgain;
+		if (again !== undefined) this.#places = { ...this.#places, pi: await awaitWithContext(again(), context) };
+	}
+
+	/**
+	 * Reads every file again and waits, within one deadline (`CHECK_MS`), until the declarations stand still, each file
+	 * is quiet (no observation or settle under way) and every reporter reported its current generation; a file that came
+	 * or changed meanwhile is joined. What it answers is judged and projected in one synchronous step, so the files are
+	 * those the verdict is about.
+	 */
 	async check(context: Context): Promise<ConfigCheck> {
 		const deadline = withAbortSignal(AbortSignal.timeout(CHECK_MS), context);
-		const outcomes = await Promise.all([...this.#winners.values()].map((winner) => checked(winner, deadline)));
-		return { files: await this.reports(context), checked: outcomes.every(Boolean) };
+		const joined = new Set<Publisher>();
+		try {
+			// A full reconciliation, as an apply's: the owners judged again first, within the one deadline.
+			await this.#ownersAgain(deadline);
+			for (;;) {
+				// Closed meanwhile: nothing more is read, and nothing it answers is checked.
+				if (this.#closed) return { files: this.#reportsNow(), checked: false };
+				const winners = [...this.#winners.values()];
+				// Each file observed again once, whatever the watcher said (a declaration that came meanwhile too).
+				const fresh = winners.filter(({ publisher }) => !joined.has(publisher));
+				for (const { publisher } of fresh) joined.add(publisher);
+				await Promise.all(fresh.map(({ publisher }) => publisher.settled(deadline)));
+				if (!this.#stillDeclared(winners)) continue;
+				if (this.#checkedNow(winners)) return { files: this.#reportsNow(), checked: true };
+				await this.#nextChange(winners, deadline);
+			}
+		} catch {
+			// The deadline, or an observation that failed: what is there is answered, the silent reporters pending.
+			return { files: this.#reportsNow(), checked: false };
+		}
 	}
 
 	async reports(_context: Context): Promise<readonly ConfigFileReport[]> {
-		return [...this.#winners.values()].flatMap((winner) => {
+		return this.#reportsNow();
+	}
+
+	/** Every declared file's report now; one not read yet with its reporters pending. */
+	#reportsNow(): ConfigFileReport[] {
+		return [...this.#winners.values()].map((winner) => {
 			const state = winner.publisher.state;
-			return state === undefined ? [] : [fileReport(winner, state)];
+			return state === undefined ? unreadReport(winner) : fileReport(winner, state);
+		});
+	}
+
+	/**
+	 * Whether `winners` are still the declarations, each quiet with a state and a report of each of its reporters for
+	 * that state's generation (a publisher keeps only the current generation's reports).
+	 */
+	#checkedNow(winners: readonly Winner[]): boolean {
+		if (!this.#stillDeclared(winners)) return false;
+		return winners.every(({ publisher, token }) => {
+			if (!publisher.quiet || publisher.state === undefined) return false;
+			return token[CONFIG_FILE].reporters.every(({ id }) => publisher.reports.has(id));
+		});
+	}
+
+	/** Whether `winners` are the declarations now, each as it was. */
+	#stillDeclared(winners: readonly Winner[]): boolean {
+		if (winners.length !== this.#winners.size) return false;
+		return winners.every((winner) => this.#winners.get(winner.token.name) === winner);
+	}
+
+	/** Resolves at the next change of `winners`' publishers (an observation ended, a publication, a report) or of the declarations. */
+	#nextChange(winners: readonly Winner[], context: Context): Promise<void> {
+		const signal = context.abortSignal;
+		if (signal?.aborted === true) return Promise.reject(signal.reason);
+		return new Promise<void>((resolve, reject) => {
+			const stops: (() => void)[] = [];
+			const finish = () => {
+				for (const stop of stops) stop();
+				signal?.removeEventListener("abort", abort);
+			};
+			const changed = () => {
+				finish();
+				resolve();
+			};
+			const abort = () => {
+				finish();
+				reject(signal?.reason);
+			};
+			for (const { publisher } of winners) stops.push(publisher.onChange(changed));
+			this.#declarationsChanged.add(changed);
+			stops.push(() => void this.#declarationsChanged.delete(changed));
+			signal?.addEventListener("abort", abort, { once: true });
 		});
 	}
 
@@ -235,16 +500,27 @@ export class ConfigReader implements ServerConfig {
 		for (const { publisher } of this.#winners.values()) publisher.close();
 		this.#winners.clear();
 		this.#own.cancel(new Error("p4: the config reader closed"));
-		this.#files.close();
+		this.#watch?.files.close();
 	}
 
 	/** A publisher for `token`'s file, observing through this reader's places, io and watch plan. */
 	#publisher(token: ConfigFileToken): Publisher {
+		const watch = this.#watch;
+		const declared = () => !this.#closed && this.#winners.get(token.name)?.publisher === publisher;
+		let armedFirst = false;
 		const publisher: Publisher = new Publisher(token[CONFIG_FILE], {
 			observe: async (file) => {
+				// Arm, then read: the folders every observation looks in are watched and listed before the first, so only a
+				// chain that leads elsewhere costs a second one.
+				if (watch !== undefined && !armedFirst) {
+					armedFirst = true;
+					const looked = { folders: lookedFolders(file.name, this.#places), walks: [] };
+					await watch.plan.update(publisher, looked, this.#own.context);
+				}
 				const observation = await observe(file, this.#places, this.#io, this.#env);
-				if (this.#closed) return { observation, armed: false };
-				const armed = await this.#plan.update(publisher, observation.looked, this.#own.context);
+				// A publisher closed meanwhile (the reader's close, its name withdrawn or won by another) takes no watch.
+				if (watch === undefined || !declared()) return { observation, armed: false };
+				const armed = await watch.plan.update(publisher, observation.looked, this.#own.context);
 				return { observation, armed };
 			},
 			extraProblems: () => this.#watching,
@@ -280,19 +556,27 @@ export class ConfigReader implements ServerConfig {
 			if (next === undefined) continue;
 			this.#winners.set(name, { plugin: next.plugin, token: next.token, publisher: this.#publisher(next.token) });
 		}
+		this.#declared();
+	}
+
+	/** Tells the waits on the declarations (`check`'s) they changed. */
+	#declared(): void {
+		for (const listener of [...this.#declarationsChanged]) listener();
 	}
 
 	/** Ends `winner`'s hold of `name`: its publisher closed, its watches released. */
 	#end(name: string, winner: Winner): void {
 		winner.publisher.close();
-		this.#plan.release(winner.publisher);
+		this.#watch?.plan.release(winner.publisher);
 		this.#winners.delete(name);
 	}
 
 	/** A change at `paths`: the declarations watching there observe. */
 	#touched(paths: readonly string[]): void {
 		const owners = new Set<Publisher>();
-		for (const path of paths) for (const owner of this.#plan.ownersOf(path)) owners.add(owner);
+		const plan = this.#watch?.plan;
+		if (plan === undefined) return;
+		for (const path of paths) for (const owner of plan.ownersOf(path)) owners.add(owner);
 		for (const owner of owners) owner.request();
 	}
 }
@@ -317,76 +601,47 @@ function limited(io: ConfigIo, reads: ContentReads, context: Context): ConfigIo 
 	};
 }
 
-/**
- * Whether `winner`'s file settled and every reporter reported for the settled generation within `context`: observed
- * again, then waited for at once; a newer generation meanwhile starts over.
- */
-async function checked({ publisher, token }: Winner, context: Context): Promise<boolean> {
-	const reporters = token[CONFIG_FILE].reporters;
-	try {
-		for (;;) {
-			await publisher.settled(context);
-			const generation = publisher.state!.generation;
-			await until(
-				publisher,
-				() =>
-					publisher.state!.generation !== generation ||
-					reporters.every((reporter) => publisher.reports.has(reporter)),
-				context,
-			);
-			if (publisher.state!.generation === generation) return true;
-		}
-	} catch {
-		// The deadline: what is there is answered, the silent reporters pending.
-		return false;
-	}
-}
-
-/** Resolves once `done()` holds, checked now and at each change of `publisher`; rejects at `context`'s end. */
-function until(publisher: Publisher, done: () => boolean, context: Context): Promise<void> {
-	if (done()) return Promise.resolve();
-	const signal = context.abortSignal;
-	return new Promise<void>((resolve, reject) => {
-		const stop = publisher.onChange(() => {
-			if (!done()) return;
-			finish();
-			resolve();
-		});
-		const abort = () => {
-			finish();
-			reject(signal?.reason);
-		};
-		const finish = () => {
-			stop();
-			signal?.removeEventListener("abort", abort);
-		};
-		if (signal?.aborted === true) abort();
-		else signal?.addEventListener("abort", abort, { once: true });
-	});
+/** A declared file not read yet (no state): its name and plugin, every reporter pending. */
+function unreadReport({ plugin, token }: Winner): ConfigFileReport {
+	const file = token[CONFIG_FILE];
+	return {
+		name: file.name,
+		declaredBy: plugin,
+		layers: [],
+		problems: [],
+		entries: [],
+		pending: file.reporters.map(({ id }) => id),
+	};
 }
 
 /** `winner`'s file as a report shows it: through its display only. */
 function fileReport({ plugin, token, publisher }: Winner, state: AnyState): ConfigFileReport {
 	const file = token[CONFIG_FILE];
-	const latest = publisher.latest;
+	const seen = publisher.published;
 	const layers = (["admin", "pi"] as const).map((layer) => {
 		const read = state.layers[layer];
-		const seen = latest?.layers[layer];
-		const endsAt = (path: string) => seen?.sources.find(({ key }) => key === path)?.endsAt;
 		const shown = layerShown(read);
-		const unreadable = read.kind === "unreadable" ? read.problems.map(({ source }) => source) : [];
+		// Each source the state's observation saw, once: read, kept (its last good value stands) or unreadable. The
+		// leaves are what the layer applies (held while it is unreadable), apart from them. A source read is the very
+		// object of the observation it was published from: told apart by identity.
+		const kept = new Set(
+			read.kind === "read" ? read.sources.filter((source) => source.kept).map(({ source }) => source) : [],
+		);
+		const sources = (seen?.layers[layer].sources ?? []).map(({ source, endsAt, outcome }) => ({
+			source,
+			...(endsAt === undefined ? {} : { endsAt }),
+			state:
+				outcome.kind === "good"
+					? ("read" as const)
+					: kept.has(source)
+						? ("kept" as const)
+						: ("unreadable" as const),
+		}));
 		return {
-			layer: layer as ConfigLayer,
+			layer,
 			state: read.kind,
-			looked: [...(seen?.looked ?? [])],
-			sources: [
-				...(shown?.sources ?? []).map(({ source, kept }) => ({
-					source,
-					...optionalEnd(source.kind === "file" ? endsAt(source.path) : undefined),
-					state: kept ? ("kept" as const) : ("read" as const),
-				})),
-				...unreadable.map((source) => ({ source, state: "unreadable" as const })),
-			],
+			looked: [...(seen?.layers[layer].looked ?? [])],
+			sources,
 			leaves: shown === undefined ? [] : shownLeaves(shown.value, file.display),
 		};
 	});
@@ -399,7 +654,7 @@ function fileReport({ plugin, token, publisher }: Winner, state: AnyState): Conf
 		layers,
 		problems: state.problems.map((problem) => shownProblem(problem, token)),
 		entries,
-		pending: file.reporters.filter((reporter) => !publisher.reports.has(reporter)),
+		pending: file.reporters.filter(({ id }) => !publisher.reports.has(id)).map(({ id }) => id),
 	};
 }
 
@@ -407,10 +662,6 @@ function fileReport({ plugin, token, publisher }: Winner, state: AnyState): Conf
 function layerShown(read: LayerRead<JsonValue>) {
 	if (read.kind === "read") return read;
 	return read.kind === "unreadable" ? read.held : undefined;
-}
-
-function optionalEnd(endsAt: string | undefined): { endsAt?: string } {
-	return endsAt === undefined ? {} : { endsAt };
 }
 
 /** `problem` with its pointer cut back by `token`'s display. */

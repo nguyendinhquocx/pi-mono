@@ -64,12 +64,13 @@ const SEND = "[data-coding-start-composer] [data-composer-send]";
 
 /**
  * Waits until the start screen is drawn for good around its field: the machine and folder pill (or, while a failed
- * first message's session is kept, its location read only) comes once the place's Defaults load and, on a phone, wraps
+ * first message's session is kept, its location read only; with no project and a scratch folder, "without a project")
+ * comes once the place's Defaults load and, on a phone, wraps
  * onto a line of its own above the field, moving it after a click was aimed.
  */
 async function stillScreen(browser: Browser): Promise<void> {
 	await browser.wait(
-		`document.querySelector("[data-coding-start-composer] [data-sessions-location], [data-coding-start-composer] [data-sessions-location-words]") !== null`,
+		`document.querySelector("[data-coding-start-composer] :is([data-sessions-location], [data-sessions-location-words], [data-coding-start-scratch], [data-coding-start-change-folder])") !== null`,
 	);
 	await browser.settled(FIELD);
 }
@@ -250,7 +251,7 @@ describe("the start screen's session", { skip: BROWSER_SKIP }, () => {
 				await browser.wait(`${refusal} !== null`);
 				// Its Where says so too, never an empty pill.
 				await browser.wait(`document.querySelector("[data-coding-where]")?.textContent === "Not available"`);
-				// In a session (Deploy fix, where Leo may make notes): its Make is there, no session kind among its makes.
+				// In a session (Deploy fix, where Leo may make documents): its Make is there, no session kind among its makes.
 				await w.page.open(`/-/~new/${w.deployFix}?app=pi.coding.app`);
 				await browser.wait(`${refusal} === "A session can't be started here."`);
 				assert.deepEqual(browser.errors, []);

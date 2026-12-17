@@ -118,8 +118,8 @@ const From = oneOf("", "here", "above");
 
 /** The things a caller sees in a workspace (`ThingsList`), nearest last, one source per caller and filter. */
 const ThingRows = thingsPlugin.local("thing-rows", {
-	// 3: a row's `kept`.
-	version: 3,
+	// 3: a row's `kept`. 4: a row's `blocked`.
+	version: 4,
 	params: { workspace: WorkspaceId, callerKey: CallerKey, kind: KindName, from: From },
 	members: { rows: ThingRowOrder },
 });
@@ -159,8 +159,8 @@ const AgentRows = thingsPlugin.local("agent-rows", {
 
 /** The management listing of a workspace for one caller and filter (`ManagedThingsList`). */
 const ManagedRows = thingsPlugin.local("managed-rows", {
-	// 3: a row's `kept`.
-	version: 3,
+	// 3: a row's `kept`. 4: a row's `blocked`.
+	version: 4,
 	params: { workspace: WorkspaceId, callerKey: CallerKey, kind: KindName, from: From },
 	members: { rows: ManagedRowOrder },
 });
@@ -190,7 +190,8 @@ const PiGroupRows = thingsPlugin.local("pi-group-rows", {
 /** Every person in the Pi, for one owner (`AllPeople`). */
 const PiPersonRows = thingsPlugin.local("pi-person-rows", {
 	// 2: a row's `machineOwner`. 3: its roles summed up, its groups gone.
-	version: 3,
+	// 4: a roster-created person's provider and whether they have direct grants.
+	version: 4,
 	params: { callerKey: CallerKey },
 	members: { rows: PiPersonRowOrder },
 });
@@ -312,6 +313,7 @@ export function serveLists(host: FacetHost<P4Principal>): void {
 			return {
 				list: self.list("rows", self.get(PiPersonRows, { callerKey: callerKey(principal) }).rows).value,
 				removePerson: ({ person }, ctx) => store.removePerson({ person, caller }, ctx),
+				revokeDirectAccess: ({ person }, ctx) => store.revokeDirectAccess({ person, caller }, ctx),
 				setOwner: ({ person, owner }, ctx) => store.setOwner({ person, owner, caller }, ctx),
 			};
 		},
@@ -483,8 +485,8 @@ function serveRolePlaces(host: FacetHost<P4Principal>): void {
 /** Where one target sits for one caller (`Locate`): the World's keyed answer, followed. */
 const Located = thingsPlugin.local("located", {
 	// 3: its answer's `group` placement (`Locate` 3). 4: a people row without `inherited` and `whenPrivate`, with
-	// `extrasHere` (`Locate` 4). 5: a thing row's `kept` (`Locate` 5).
-	version: 5,
+	// `extrasHere` (`Locate` 4). 5: a thing row's `kept` (`Locate` 5). 6: a thing row's `blocked` (`Locate` 6).
+	version: 6,
 	params: {
 		workspace: WorkspaceId,
 		thing: ThingId,

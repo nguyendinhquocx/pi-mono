@@ -24,6 +24,7 @@ import {
 import { ThingPages, useOpenThing, WorkspacePages } from "@earendil-works/p4/v1/web/kit";
 import { useMemo, useState } from "react";
 import { ErrorLine } from "./error-line.tsx";
+import type { LockedSeeds } from "./file-policy-lines.tsx";
 import { useKindsData } from "./kinds-data.ts";
 import { page } from "./page-messages.ts";
 import { useSheetActions } from "./row-actions.ts";
@@ -38,12 +39,14 @@ import { INFO } from "./workspace-info.ts";
 export function ThingRowSheet({
 	workspace,
 	row,
+	locked,
 	destination,
 	from,
 	onClose,
 }: {
 	readonly workspace: WorkspaceId;
 	readonly row: ManagedRow;
+	readonly locked: LockedSeeds;
 	readonly destination: "settings" | "view";
 	readonly from: string;
 	readonly onClose: () => void;
@@ -60,7 +63,7 @@ export function ThingRowSheet({
 	const hide = ready?.can.hide;
 	// What the sheet offers, by the rule a row asks before giving its ⋯.
 	const asked = useMemo(() => [row], [row]);
-	const shows = useSheetActions(workspace, asked, destination)(row);
+	const shows = useSheetActions(workspace, asked, destination, locked)(row);
 	// The note follows the kind, not the offer: one of an `override` kind hides its kind also where Override here isn't
 	// offered (session defaults in a session).
 	const overrides = useKindsData(KINDS)?.kinds[row.kind]?.override === true;
@@ -72,19 +75,22 @@ export function ThingRowSheet({
 	const fixedLine = useFixedLine(workspace);
 	const text = useMessageText();
 	const hiddenLine = pageOfKind?.hiddenLine === undefined ? t("hiddenOverride") : text(pageOfKind.hiddenLine);
-	const note = here
-		? row.fixed
-			? fixedLine?.line
-			: row.kept !== null
-				? text(keptLine(row.kept))
-				: move === undefined
+	const note =
+		row.blocked !== null
+			? text(blockedLine(row.blocked))
+			: here
+				? row.fixed
+					? fixedLine?.line
+					: row.kept !== null
+						? text(keptLine(row.kept))
+						: move === undefined
+							? undefined
+							: t("deleteNote")
+				: !shows.hide
 					? undefined
-					: t("deleteNote")
-		: hide === undefined
-			? undefined
-			: overrides
-				? hiddenLine
-				: t("hideNote", from);
+					: overrides
+						? hiddenLine
+						: t("hideNote", from);
 	return (
 		<RowSheet
 			data={{ "data-things-thing-sheet": row.thing }}
@@ -236,6 +242,36 @@ export function useFixedLine(workspace: WorkspaceId): { readonly kind: KindName;
  */
 export function keptLine(kept: KeptFrom): MessageData {
 	return page.message(KEPT_LINE[kept.layer], kept.file);
+}
+
+/** Why device policy holds a row's thing back (a list row's `blocked`). */
+export type RowBlock = NonNullable<ManagedRow["blocked"]>;
+
+/**
+ * Why device policy holds a thing back (target §4, "Device policy"), as a manager's row and its Settings face say it:
+ * not allowed by a layer, being checked or applied, a lock that can't be applied or that keeps another thing, or its
+ * plugin missing.
+ */
+export function blockedLine(block: RowBlock): MessageData {
+	const by = block.by ?? "";
+	switch (block.reason) {
+		case "noMake":
+		case "notListed":
+		case "notAllowed":
+		case "invalid":
+			return page.message("blockedByPolicy", by);
+		case "checking":
+			return page.message("blockedChecking");
+		case "applying":
+			return page.message("blockedApplying");
+		case "unapplied":
+			return page.message("blockedUnapplied", by);
+		case "locked":
+			return page.message("blockedNotAppliedHere", by);
+		case "unregistered":
+		case "gone":
+			return page.message("notAvailable");
+	}
 }
 
 /** A kept thing's line, by its layer. */

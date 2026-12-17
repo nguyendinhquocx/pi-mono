@@ -76,9 +76,17 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "no code mode section either",
 	},
 	{
+		rule: "hot swap: the base selection is kept only while its registry state lives",
+		file: `${H}/settings.ts`,
+		find: "new WeakMap<RegistrySnapshot, readonly Extension[]>()",
+		replace: "new Map<RegistrySnapshot, readonly Extension[]>()",
+		tests: SETTINGS,
+		fails: "keeps none the registry replaced since the last selection and follow",
+	},
+	{
 		rule: "subagents: a change of the installed tools reaches an allowlist at the next follow",
 		file: `${H}/settings.ts`,
-		find: "(from.installed === done.installed || !this.allowlists())",
+		find: "(from.installed === done.installed.deref() || !this.allowlists())",
 		replace: "true",
 		tests: SETTINGS,
 		fails: "a tool installed later in its namespace",
@@ -476,8 +484,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "§3: the same sections in a new list are the same prompt",
 		file: `${H}/agent-parts.ts`,
-		find: "sameList(a.result.prompt, b.result.prompt)",
-		replace: "a.result.prompt === b.result.prompt",
+		find: "sameList(a.prompt, b.prompt)",
+		replace: "a.prompt === b.prompt",
 		tests: PARTS,
 	},
 	{

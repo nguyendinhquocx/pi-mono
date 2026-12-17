@@ -168,7 +168,6 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 	const dirs = inOneDirectory(dataDir);
 	const { reader } = await openConfig(await configPlaces(dirs.config, NO_ADMIN), context);
 	const runtime: ServerRuntime = {
-		configDir: dirs.config,
 		config: reader,
 		dataDir,
 		stateDir: dirs.state,
@@ -183,6 +182,7 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 		worker: { entry: "", execArgv: [] },
 		workerIdleMs: idleMs,
 		workerScripts: async () => [],
+		excluded: () => [],
 		listening: () => undefined,
 		apply: () => Promise.reject(new Error("topology: no apply")),
 		// No apply and no runner here: its workers are hosts, which report nothing.
@@ -198,6 +198,7 @@ export async function topology(context: Context, idleMs = 60_000, agents: Agents
 		log: serverLog(dirs.state),
 		// No listener: no link to close.
 		closeLinks: () => {},
+		newPlugin: () => Promise.reject(new Error("topology: no plugin repositories")),
 	};
 	// Chord's HTTP component without a listener: its registries are served (the probe's route, `LinkOpened`).
 	const http = createHttp(server, { onError: (error) => errors.push({ kind: "http", error }) }, context);

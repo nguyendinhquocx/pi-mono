@@ -43,12 +43,13 @@ import {
 import { type ThingFaceShown, ThingPages, useThingFaces } from "@earendil-works/p4/v1/web/kit";
 import { type RefObject, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { ErrorLine } from "./error-line.tsx";
+import { FilePolicyLines, useLockedSeeds } from "./file-policy-lines.tsx";
 import { useKindsData } from "./kinds-data.ts";
 import { OpensWithRow, useOpensWithChoices, viewOpensWith } from "./opens-with-choice.tsx";
 import { page } from "./page-messages.ts";
 import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
-import { keptLine, useFixedLine } from "./thing-row-sheet.tsx";
+import { blockedLine, keptLine, type RowBlock, useFixedLine } from "./thing-row-sheet.tsx";
 import styles from "./thing-settings.module.css";
 import { Name } from "./thing-title.tsx";
 import { ThingTitleScope, useRenameStart, useThingTitleScope } from "./title-scope.ts";
@@ -134,6 +135,8 @@ function FaceRows({
 			)}
 			{here && row.fixed ? <FixedLine workspace={workspace} /> : null}
 			{here && row.kept !== null ? <KeptLine kept={row.kept} /> : null}
+			{row.blocked === null ? null : <BlockedLine block={row.blocked} />}
+			<FilePolicyLines row={row} />
 			{here ? null : <FromLine path={path} row={row} workspace={workspace} />}
 			{row.letIn ? (
 				<div className={styles.part} data-things-awaits={page?.settings === undefined ? undefined : ""}>
@@ -252,7 +255,7 @@ function Status({
  * where `makes` offers the kind (the add sheet on its make form, starting from this one); then, for a Hide holder, its
  * Hide switch: "From Pi · Hide here" ("Hide here" under the override line), any kind (an override kind's hides the kind
  * from above here, a hidden one turns it back); a reader without Hide and no override line "From Pi · read only here";
- * then "Edit where it lives ›".
+ * then "Edit where it lives ›". A locked kind's seed has no Hide switch (a lock's seed comes down everywhere).
  */
 function FromLine({
 	workspace,
@@ -266,7 +269,10 @@ function FromLine({
 	const { t } = useMessages(page);
 	const names = useNames();
 	const held = useWorkspace(workspace, NO_READ);
-	const hide = held.kind === "ready" ? held.held.can.hide : undefined;
+	const locked = useLockedSeeds();
+	// A lock's seed comes down everywhere: no Hide on it, nor while what the files fix loads.
+	const hideable = locked !== "loading" && !locked.has(row.thing);
+	const hide = held.kind === "ready" && hideable ? held.held.can.hide : undefined;
 	const makes = useWatch(held.kind === "ready" ? held.held.can.present?.makes : undefined);
 	const kinds = useKindsData(["kinds"])?.kinds;
 	const links = useLinks();
@@ -483,6 +489,16 @@ function KeptLine({ kept }: { readonly kept: KeptFrom }) {
 	return (
 		<RowNote data={{ "data-things-kept-line": kept.layer }} Icon={LockIcon}>
 			{text(keptLine(kept))}
+		</RowNote>
+	);
+}
+
+/** Why device policy holds the thing back (`blockedLine`): a manager reaching it can only delete it. */
+function BlockedLine({ block }: { readonly block: RowBlock }) {
+	const text = useMessageText();
+	return (
+		<RowNote data={{ "data-things-blocked-line": block.reason }} Icon={LockIcon}>
+			{text(blockedLine(block))}
 		</RowNote>
 	);
 }

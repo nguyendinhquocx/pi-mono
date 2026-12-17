@@ -11,9 +11,13 @@ import type { PluginManifest } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
 import type { ConfigSource } from "../src/api/v1/shared/config-layer.ts";
 import type { SwitchRequest } from "../src/api/v1/shared/plugin-state.ts";
+import type { ConfigState, LayerRead } from "../src/config/config-file.ts";
+import type { PiConfig } from "../src/config/pi-config.ts";
+import { pluginStateReport } from "../src/plugin-state-report.ts";
 import {
 	ALWAYS_ON,
-	type JudgedPlugin,
+	fileSwitchesOf,
+	type ListedPlugin,
 	proposalFor,
 	type SwitchInputs,
 	selected,
@@ -67,11 +71,8 @@ describe("which source decides", () => {
 	it("the device policy's deny over the file: a denied plugin in the file's on stays off", () => {
 		assert.deepEqual(
 			switchOf({ denied: new Map([[x, POLICY]]), file: { off: new Map(), on: new Map([[x, PI_JSON]]) } }),
-			{
-				kind: "locked",
-				on: false,
-				by: { kind: "denied", origin: POLICY },
-			},
+			{ kind: "locked", on: false, by: { kind: "denied", origin: POLICY } },
+			"deny wins over the file",
 		);
 	});
 
@@ -142,6 +143,16 @@ describe("a switch's check", () => {
 
 	it("others: leave switches the named plugin alone", () => {
 		assert.deepEqual(check({ plugins: ["pi.files"], on: false, others: "leave" }), []);
+	});
+
+	it("turning off proposes what runs needing it, also through a plugin that is off", () => {
+		// A (on) requires B (off), B requires C.
+		const chain = [plugin("acme.a", ["acme.b"]), plugin("acme.b", ["acme.c"], "off"), plugin("acme.c")];
+		assert.deepEqual(
+			proposalFor({ plugins: ["acme.c"], on: false }, chain, NOTHING),
+			[{ kind: "also", off: ["acme.a"], on: [] }],
+			"A proposed through B",
+		);
 	});
 
 	it("turning off proposes only what is on: an off dependent needs nothing more", () => {
@@ -234,8 +245,77 @@ describe("a switch's check", () => {
 	});
 });
 
+describe("the Pi's pi.json's switches", () => {
+	/** A state of the Pi's pi.json whose layer is `pi`. */
+	const stateOf = (pi: LayerRead<PiConfig>): ConfigState<PiConfig, unknown> => ({
+		name: "pi.json",
+		generation: 1,
+		layers: { admin: { kind: "absent" }, pi },
+		problems: [],
+	});
+	const value: PiConfig = { plugins: { off: ["pi.ssh", "Not A Name"], on: ["acme.x"] } };
+
+	it("takes each listed plugin name with the source that set it, and leaves out what is no plugin name", () => {
+		const switches = fileSwitchesOf(
+			stateOf({ kind: "read", value, sources: [{ source: PI_JSON, value, kept: false }] }),
+		);
+		assert.deepEqual(switches, {
+			off: new Map([[ids.plugin("pi.ssh"), PI_JSON]]),
+			on: new Map([[ids.plugin("acme.x"), PI_JSON]]),
+		});
+	});
+
+	it("an unreadable file's held value still applies; an absent file sets nothing", () => {
+		const held = stateOf({
+			kind: "unreadable",
+			problems: [],
+			held: { value, sources: [{ source: PI_JSON, value, kept: false }] },
+		});
+		assert.deepEqual(fileSwitchesOf(held).off, new Map([[ids.plugin("pi.ssh"), PI_JSON]]));
+		assert.deepEqual(fileSwitchesOf(stateOf({ kind: "absent" })), { off: new Map(), on: new Map() });
+	});
+});
+
+describe("what the Pi's pi.json on and off entries did", () => {
+	const at = (state: ConfigState<PiConfig, unknown>, inputs: Partial<SwitchInputs>) =>
+		pluginStateReport(state, [plugin("acme.x"), plugin("acme.core"), plugin("acme.ports"), plugin("pi.backup")], {
+			...NOTHING,
+			...inputs,
+		}).entries.map(({ at: pointer, status, text }) => [pointer, status, text]);
+	const file = (value: PiConfig): ConfigState<PiConfig, unknown> => ({
+		name: "pi.json",
+		generation: 3,
+		layers: {
+			admin: { kind: "absent" },
+			pi: { kind: "read", value, sources: [{ source: PI_JSON, value, kept: false }] },
+		},
+		problems: [],
+	});
+
+	it("loses to what is stronger, saying so: required, denied, the base's always-on", () => {
+		const value: PiConfig = { plugins: { off: ["acme.core", "pi.backup", "acme.x"], on: ["acme.ports"] } };
+		assert.deepEqual(
+			at(file(value), {
+				required: new Map([[ids.plugin("acme.core"), { kind: "base" }]]),
+				denied: new Map([[ids.plugin("acme.ports"), POLICY]]),
+			}),
+			[
+				["/plugins/off/0", "not-applied", "acme.core is required: it stays on"],
+				["/plugins/off/1", "not-applied", "pi.backup is always on: backups need it"],
+				["/plugins/off/2", "applied", "acme.x off: set in pi.json"],
+				["/plugins/on/0", "not-applied", "acme.ports is denied by the device policy: it stays off"],
+			],
+		);
+	});
+
+	it("reports a generation with no plugins section too, empty, bound to its generation", () => {
+		const report = pluginStateReport(file({}), [plugin("acme.x")], NOTHING);
+		assert.deepEqual([report.generation, report.reporter, report.entries], [3, "pi.plugin-state", []]);
+	});
+});
+
 /** A plugin of `name` requiring `requires`, on or off by default. */
-function plugin(name: string, requires: readonly string[] = [], on: "on" | "off" = "on"): JudgedPlugin {
+function plugin(name: string, requires: readonly string[] = [], on: "on" | "off" = "on"): ListedPlugin {
 	const manifest: PluginManifest = {
 		name: ids.plugin(name),
 		version: "1.0.0",

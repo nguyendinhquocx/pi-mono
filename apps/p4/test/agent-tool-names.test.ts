@@ -29,14 +29,15 @@ const folder = (path: string) => fileURLToPath(new URL(`../${path}/`, import.met
 
 /**
  * The built-in plugins whose worker facets give the agent tools, besides the base's (things, harness, sessions), and
- * the mentions plugin, whose registry the notebooks' and the tallies' mentions join.
+ * the mentions plugin, whose registry the documents' and the tallies' mentions join.
  */
 const BUILT_IN = [
 	"plugins/mentions",
-	"plugins/notes",
 	"plugins/markdown-documents",
+	"plugins/canvas",
 	"plugins/html-widgets",
 	"plugins/tools",
+	"plugins/model-tools",
 	"plugins/coding",
 	"plugins/providers",
 	"plugins/environments",
@@ -76,6 +77,13 @@ const INVENTORY = [
 	"history__search",
 	"p4_test_harness_probe__counter__add",
 	"p4_test_harness_probe__counter__list",
+	"pi__canvas__board__change",
+	"pi__canvas__board__draw",
+	"pi__canvas__board__erase",
+	"pi__canvas__board__make",
+	"pi__canvas__board__read",
+	"pi__canvas__board__snapshots",
+	"pi__canvas__board__view",
 	"pi__coding__project__make",
 	"pi__html_widgets__widget__change_state",
 	"pi__html_widgets__widget__edit",
@@ -90,15 +98,14 @@ const INVENTORY = [
 	"pi__markdown_documents__document__make",
 	"pi__markdown_documents__document__read",
 	"pi__markdown_documents__document__write",
-	"pi__notes__notes__add",
-	"pi__notes__notes__edit",
-	"pi__notes__notes__make",
-	"pi__notes__notes__order",
-	"pi__notes__notes__read",
-	"pi__notes__notes__remove",
+	"pi__model_tools__tools__make",
+	"pi__model_tools__tools__read",
+	"pi__model_tools__tools__switch",
 	"pi__ports__forwards__close",
 	"pi__ports__forwards__list",
 	"pi__ports__forwards__open",
+	"pi__providers__model_provider__config",
+	"pi__providers__model_provider__configure",
 	"pi__providers__model_provider__models",
 	"pi__sessions__defaults__edit",
 	"pi__sessions__defaults__make",

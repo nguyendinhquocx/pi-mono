@@ -39,7 +39,7 @@ import {
 	type LinkPeopleSource,
 	linkPeople,
 } from "./invite-links.ts";
-import { keptOf } from "./kept.ts";
+import { keptFromColumns } from "./kept.ts";
 import { labelled, labelOf } from "./labels.ts";
 import {
 	AgentPickRowOrder,
@@ -179,7 +179,8 @@ export function thingAt(r: ListReads, here: Here, thing: ThingId, filter: Things
 	if (given === undefined) return hiddenOf(r, here)?.at(thing, filter);
 	const row = r.c.things.get({ thing });
 	if (row === undefined || !shows(r, here, filter, row.kind, given.at)) return undefined;
-	const answer = r.rules.thingAnswer(here.workspace, thing, given, here.depths, here.who);
+	// Listing only: a thing of a kind no plugin registers stays listed, unavailable (target §7).
+	const answer = r.rules.listedThingAnswer(here.workspace, thing, given, here.depths, here.who);
 	return answer === undefined ? undefined : { row, at: given.at, hidden: false, answer };
 }
 
@@ -205,7 +206,7 @@ function hiddenOf(
 			const row = r.c.things.get({ thing });
 			if (row === undefined || !shows(r, here, filter, row.kind, given.at)) return undefined;
 			// Its answer as it would be here shown: the caller's role on it seen from here.
-			const answer = r.rules.thingAnswer(here.workspace, thing, given, here.depths, here.who);
+			const answer = r.rules.listedThingAnswer(here.workspace, thing, given, here.depths, here.who);
 			return answer === undefined ? undefined : { row, at: given.at, hidden: true, answer };
 		},
 	};
@@ -252,7 +253,9 @@ export function thingRow(
 		available: kinds.versionOf(row.kind) > 0,
 		letIn: true,
 		fixed: row.fixed,
-		kept: keptOf(row),
+		kept: keptFromColumns(row),
+		// Listed while blocked only as a manager's bare row, or a kind no plugin registers (unavailable).
+		blocked: r.rules.blocked(row) ?? null,
 		shares,
 		ticks,
 	};
@@ -629,7 +632,8 @@ export type KeyedSource =
 	| ({ readonly kind: "locate" } & LocateSource)
 	| ({ readonly kind: "place" } & PlaceSource)
 	| ({ readonly kind: "inherited" } & InheritedSource)
-	| { readonly kind: "roles"; readonly workspace: WorkspaceId; readonly asker: Caller };
+	| { readonly kind: "roles"; readonly workspace: WorkspaceId; readonly asker: Caller }
+	| { readonly kind: "rolePersons"; readonly workspace: WorkspaceId; readonly asker: Caller };
 
 /** A computed list's source as its object names it: which list, where, for whom, filtered how. */
 export type ComputedSource =

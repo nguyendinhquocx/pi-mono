@@ -216,7 +216,7 @@ export async function codingStandIns(
 		 * and of those `conversations` names (by default each with its main conversation alone).
 		 */
 		readonly agents?: AgentsStandIn;
-		/** More built-in plugins' real page facets (a thing kind's views: `["notes"]`). */
+		/** More built-in plugins' real page facets (a thing kind's views: `["markdown-documents"]`). */
 		readonly builtIns?: readonly string[];
 		/** What the owner's plugins say (`ControlPlugins.status`): by default nothing changed. */
 		readonly pluginsStatus?: StandInValue<PluginsStatus>;
@@ -283,6 +283,7 @@ export function sessionModels(providers: StandInValue<ProviderId[]> = standInVal
 					definition: (args, ctx) =>
 						calls.answer({ contract: SessionModels.name, params, method: "definition", args }, ctx),
 					list: (args, ctx) => calls.answer({ contract: SessionModels.name, params, method: "list", args }, ctx),
+					typed: (args, ctx) => calls.answer({ contract: SessionModels.name, params, method: "typed", args }, ctx),
 				}),
 				{ admit: () => constant(allow({})) },
 			);

@@ -56,7 +56,7 @@ import { availableParallelism, tmpdir, totalmem } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { parseArgs, stripVTControlCharacters } from "node:util";
-import { browserSelection, changedFiles } from "./test-changes.ts";
+import { browserSelection, changedFiles, perChange } from "./test-changes.ts";
 import {
 	type Concurrency,
 	concurrencyFor,
@@ -66,7 +66,9 @@ import {
 	hasSlowCases,
 	isHeavy,
 	type Job,
+	STAND_IN_FILES,
 	slowJobs,
+	TEST_FILES,
 	type Timings,
 } from "./test-plan.ts";
 import { setTestTemp } from "./test-temp.ts";
@@ -251,21 +253,10 @@ function selectFiles(): {
 		named.length > 0
 			? named
 			: [
-					...(values.page
-						? []
-						: globSync(
-								[
-									"test/*.test.ts",
-									"test/things/*.test.ts",
-									"test/plugin-sources/*.test.ts",
-									"test/config/*.test.ts",
-									"plugins/*/test/*.test.ts",
-								],
-								{ cwd: P4 },
-							)),
+					...(values.page ? [] : globSync([...TEST_FILES], { cwd: P4 })),
 					...(values["no-page"]
 						? []
-						: globSync(["test/*.test.tsx", "test/things/*.test.tsx", "plugins/*/test/*.test.tsx"], {
+						: globSync([...STAND_IN_FILES], {
 								cwd: P4,
 							}).map((file) => `./${file}`)),
 				];
@@ -298,8 +289,9 @@ function selectBrowserFiles(): string[] {
 	};
 	const selection = browserSelection(changedFiles(values.range), browserFiles, read);
 	if (selection.kind === "all") {
-		console.log(`p4 tests: every browser file (${browserFiles.length}): ${selection.why}`);
-		return browserFiles;
+		const every = browserFiles.filter(perChange);
+		console.log(`p4 tests: every browser file but the hot-swap probe's (${every.length}): ${selection.why}`);
+		return every;
 	}
 	console.log(
 		`p4 tests: ${selection.files.size} of ${browserFiles.length} browser files, for the plugins the range changes:`,

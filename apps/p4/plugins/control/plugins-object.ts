@@ -17,6 +17,7 @@ import {
 	type OrderedMember,
 	type P4Principal,
 	type PluginRow,
+	type PluginRowKey,
 	type Schema,
 	type Static,
 	sortedSplices,
@@ -28,6 +29,7 @@ import {
 	pluginTopicNames,
 	readPluginFile,
 	ServerRuntime,
+	type SwitchProjection,
 	statPluginFile,
 } from "@earendil-works/p4/v1/server";
 import {
@@ -35,14 +37,15 @@ import {
 	FailingOrder,
 	type PluginDetails,
 	PluginEntryOrder,
-	type PluginRowKey,
 	ProblemOrder,
 	TOPICS_PAGE,
 	type TopicRow,
 } from "./contract.ts";
 import { controlPlugin } from "./plugin.ts";
-import { entryRows, failingRows, pluginsStatus, switchedOff } from "./plugin-states.ts";
+import { switchedAnswer } from "./plugin-list.ts";
+import { entryRows, failingRows, needsOf, pluginsStatus, toApplyOf } from "./plugin-states.ts";
 import { restartSupervised } from "./restart.ts";
+import { SourcesObject } from "./sources-object.ts";
 
 /** What a restart on a server no supervisor runs says. */
 const NO_SUPERVISOR = "control: no supervisor would start the server again";
@@ -68,8 +71,16 @@ export function servePluginsObject(host: FacetHost<P4Principal>): void {
 		return {
 			plugins: self.ordered(
 				spliced(
-					[view().discovery, view().marks, view().failures, view().applied, view().owed] as const,
-					([rows, marks, failures, applied, owed]) => entryRows(rows.plugins, { marks, failures, applied, owed }),
+					[
+						view().discovery,
+						view().marks,
+						view().failures,
+						view().applied,
+						view().owed,
+						view().projection,
+					] as const,
+					([rows, marks, failures, applied, owed, projection]) =>
+						entryRows(rows.plugins, { marks, failures, applied, owed, projection }),
 					PluginEntryOrder,
 				),
 			),
@@ -91,29 +102,58 @@ export function servePluginsObject(host: FacetHost<P4Principal>): void {
 			const runtime = self.registry(ServerRuntime);
 			const view = () => runtime.value.plugins;
 			const lists = self.get(PluginLists, {});
+			const sources = self.get(SourcesObject, {});
 			const marks = self.follow((observer, ctx) => view().marks(observer, ctx));
 			const failures = self.follow((observer, ctx) => view().failures(observer, ctx));
+			const policy = self.follow((observer, ctx) => view().policy(observer, ctx));
+			const projection = self.follow((observer, ctx) => view().projection(observer, ctx));
+			const discovery = self.follow((observer, ctx) => view().discovery(observer, ctx));
+			const owed = self.follow((observer, ctx) => view().owed(observer, ctx));
 			self.onLive(async () => view().recordBases());
 			const plugins = self.list("plugins", lists.plugins, { first: PLUGIN_ROWS_WINDOW });
+			// Over every row, never only the window a page loaded.
+			const toApply = self.derive([discovery, marks, owed], ([rows, given, debts]) =>
+				toApplyOf(rows.plugins, given, debts),
+			);
 			return {
 				// A derive's equal value sends nothing: a worker starting or stopping changes the chip only when it says so.
-				status: self.derive([marks, failures], ([given, failed]) => pluginsStatus(given, failed)),
+				status: self.derive(
+					[failures, marks, policy, toApply, sources.available],
+					([failed, given, device, changes, updates]) => pluginsStatus(failed, given, device, changes, updates),
+				),
+				toApply,
 				plugins: plugins.value,
 				problems: self.list("problems", lists.problems).value,
 				failing: self.list("failing", lists.failing).value,
 				marks,
 				lastApply: self.follow((observer, ctx) => view().lastApply(observer, ctx)),
 				supervised: constant(runtime.value.supervised),
+				policy,
 				apply: async (_args, ctx) => ({ seq: (await runtime.value.apply(ctx)).record.seq }),
 				restart: async (_args, ctx) => restartSupervised(runtime.value, NO_SUPERVISOR, ctx),
+				switch: async (request, ctx) =>
+					switchedAnswer(runtime.value, await runtime.value.plugins.change({ kind: "switch", request }, ctx), ctx),
+				recheck: (key, ctx) => runtime.value.plugins.recheck(key, ctx),
 				more: (ctx) => plugins.more(ctx),
-				details: async (key) => detailsOf(view().rows(), key),
+				details: async (key) => detailsOf(view().rows(), key, projection.value),
 				file: async ({ file, ...key }, ctx) => {
-					const read = await readPluginFile(locationOf(view().rows(), key), file, ctx);
-					if (file.kind === "topic" && read.kind === "none") throw invalid("args", NO_TOPIC);
-					return read;
+					const location = locationOf(view().rows(), key);
+					// A topic is one the plugin lists, checked before anything is read.
+					if (file.kind === "topic" && !(await pluginTopicNames(location, ctx)).includes(file.topic))
+						throw invalid("args", NO_TOPIC);
+					return readPluginFile(location, file, ctx);
 				},
 				topics: async ({ after, ...key }, ctx) => topicsOf(locationOf(view().rows(), key), after, ctx),
+				// Whole: the owner's sources are few.
+				sources: self.list("sources", sources.rows).value,
+				updates: sources.updates,
+				lookUp: (args, ctx) => sources.lookUp(args, ctx),
+				install: (args, ctx) => sources.install(args, ctx),
+				removeSource: (args, ctx) => sources.removeSource(args, ctx),
+				update: (args, ctx) => sources.update(args, ctx),
+				retrySource: (args, ctx) => sources.retrySource(args, ctx),
+				checkUpdates: (args, ctx) => sources.checkUpdates(args, ctx),
+				setAutomatic: (args, ctx) => sources.setAutomatic(args, ctx),
 			};
 		},
 		{ admit: admitOwner },
@@ -138,17 +178,22 @@ function locationOf(rows: PluginRows, key: PluginRowKey): PluginLocation {
 	return location;
 }
 
-/** One plugin's details (see `PluginDetails`): who requires it is the snapshot's index of dependents, never a walk. */
-function detailsOf(rows: PluginRows, key: PluginRowKey): PluginDetails {
+/**
+ * One plugin's details (see `PluginDetails`): who requires it is the snapshot's index of dependents, never a walk; what
+ * of its requirements don't run with it by the projection's switches, as the page's rows show them.
+ */
+function detailsOf(rows: PluginRows, key: PluginRowKey, projection: SwitchProjection): PluginDetails {
 	const row = rowOf(rows, key);
 	// Only a chosen row holds its name: a refused or shadowed copy saying it is no one's requirement.
 	const name = row.verdict.kind === "chosen" ? row.manifest?.name : undefined;
+	const shown = new Map(projection.map(({ plugin, switch: current }) => [plugin, current] as const));
 	return {
 		warnings: [...row.warnings],
 		requires: [...(row.manifest?.requires ?? [])],
-		needs: (row.manifest?.requires ?? []).filter((required) => {
+		needs: needsOf(row, (required) => {
 			const holder = rows.byName(required);
-			return holder !== undefined && switchedOff(holder);
+			// The holder's switch as the projection shows it, as the page's rows do.
+			return holder === undefined ? undefined : (shown.get(required) ?? holder.switch);
 		}),
 		neededBy: name === undefined ? [] : [...rows.neededBy(name)],
 		docs: row.docs,
@@ -162,7 +207,7 @@ async function topicsOf(
 	after: string | null,
 	ctx: Context,
 ): Promise<{ readonly topics: TopicRow[]; readonly more: boolean }> {
-	const names = await pluginTopicNames(location);
+	const names = await pluginTopicNames(location, ctx);
 	const from = after === null ? 0 : names.findIndex((topic) => topic > after);
 	const page = from === -1 ? [] : names.slice(from, from + TOPICS_PAGE);
 	const topics: TopicRow[] = [];

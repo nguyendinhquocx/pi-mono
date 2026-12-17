@@ -7,7 +7,9 @@ import {
 	type EpochMs,
 	epochNow,
 	eq,
+	forbidden,
 	invalid,
+	isChordError,
 	type KindName,
 	type PartyKey,
 	type PluginName,
@@ -43,11 +45,13 @@ import {
 	THINGS_PLUGIN,
 } from "./contract.ts";
 import { foldName } from "./fold.ts";
-import { keptColumns, keptOf, keptStays } from "./kept.ts";
+import { keptColumns, keptFromColumns, keptStays } from "./kept.ts";
 import type { KindInfo } from "./kind.ts";
-import { messages } from "./messages.ts";
+import { messages, refusalKey } from "./messages.ts";
 import type { MovedUses } from "./moves.ts";
 import { type InviteId, Invites } from "./people.ts";
+import type { ThingRuns } from "./policy-compile.ts";
+import type { Locks } from "./policy-locks.ts";
 import { outsideSubtree, type RoleWrites, usableAt } from "./role-rows.ts";
 import {
 	type Changes,
@@ -59,6 +63,7 @@ import {
 	pathOf,
 	type Retired,
 	Roles,
+	SET,
 	type Tables,
 	Things,
 	Workspaces,
@@ -98,6 +103,11 @@ export type Made<I extends ThingOrWorkspaceId = ThingOrWorkspaceId> = {
 	readonly fixed: boolean;
 	/** A thing's: who keeps it from which config file (target §8, "Kept things"); `null`: nobody. */
 	readonly kept: KeptFrom | null;
+	/**
+	 * A thing's: what it runs, as its make judged it (a kind whose things run something, target §4 "Device policy"),
+	 * written as its fact (`SET`); `undefined`: its kind's things run nothing.
+	 */
+	readonly runs: ThingRuns | undefined;
 	/** The plugin of its kind. */
 	readonly plugin: PluginName;
 };
@@ -212,6 +222,26 @@ export class TreeWrites {
 			changes.archivedRemoved.add(line.parent);
 		}
 		return null;
+	}
+
+	/**
+	 * Where each of `things` lives, read from disk (archived rows included: the caches hold live rows only): the
+	 * workspaces from Pi down to its own, for a check deciding whether a workspace holds it. A thing with no place is
+	 * left out.
+	 */
+	async placesOf(
+		tx: Tx,
+		things: Iterable<ThingId>,
+	): Promise<readonly { readonly thing: ThingId; readonly path: readonly WorkspaceId[] }[]> {
+		const found: { thing: ThingId; path: readonly WorkspaceId[] }[] = [];
+		for (const thing of things) {
+			const place = await tx.get(this.#t.places, { thing });
+			if (place === undefined) continue;
+			const line = await tx.get(this.#t.workspaces, { workspace: place.workspace });
+			if (line === undefined) continue;
+			found.push({ thing, path: [...pathOf(line.pathText), place.workspace] });
+		}
+		return found;
 	}
 
 	/**
@@ -528,7 +558,8 @@ export class TreeWrites {
 			view,
 			fixed,
 			kept,
-		}: Pick<Made<ThingId>, "thing" | "kind" | "name" | "by" | "view" | "fixed" | "kept">,
+			runs,
+		}: Pick<Made<ThingId>, "thing" | "kind" | "name" | "by" | "view" | "fixed" | "kept" | "runs">,
 	): void {
 		const now = epochNow();
 		tx.put(this.#t.things, {
@@ -541,6 +572,7 @@ export class TreeWrites {
 			madeAt: now,
 			fixed,
 			...keptColumns(kept),
+			...(runs === undefined ? {} : { runsState: SET, runs }),
 			...newFacts(now),
 		});
 	}
@@ -722,7 +754,7 @@ export function moveRefusal(c: Reads, kinds: TreeKinds, { workspace, from, thing
 	if (row === undefined || c.places.get({ thing })?.workspace !== from) throw notHere(thing, from);
 	if (row.fixed) throw fixedStays(thing);
 	// A kept thing stays in Pi, whoever moves it (server code too).
-	const kept = keptOf(row);
+	const kept = keptFromColumns(row);
 	if (kept !== null) throw keptStays(thing, kept);
 	const line = mustBeLive(c, workspace);
 	if (workspace === from) throw invalid("args", `things: ${thing} lives in ${workspace} already`);
@@ -743,17 +775,29 @@ export function livesHereRefusal(c: Reads, workspace: WorkspaceId, thing: ThingI
 }
 
 /**
- * Throws why `item`'s switch may not be set in `workspace` (`TreeWrites.setSwitch`'s check, target §8): a live
- * workspace and a thing coming down to it from above (available in the workspace above, whatever its switch here: one
- * message for a thing living here, gone, or of another place, `fromAboveOnly`). Any kind may be hidden or shown (one
- * of an `override` kind hidden hides its kind from above there: `accessHere`).
+ * Throws why `item`'s switch may not be set to `shown` in `workspace` (`TreeWrites.setSwitch`'s check, target §8): a
+ * live workspace and a thing coming down to it from above (available in the workspace above, whatever its switch here:
+ * one message for a thing living here, gone, or of another place, `fromAboveOnly`). Any kind may be hidden or shown
+ * (one of an `override` kind hidden hides its kind from above there: `accessHere`), but a locked kind's seeded thing
+ * (`locks`, requested or in force) may not be hidden: it comes down everywhere (a hide stored before stays, ignored).
  */
-export function switchRefusal(asks: Asks, { workspace, item }: { workspace: WorkspaceId; item: Item }): void {
+export function switchRefusal(
+	asks: Asks,
+	{ workspace, item, shown }: { workspace: WorkspaceId; item: Item; shown?: boolean },
+	locks: Locks,
+): void {
 	const line = mustBeLive(asks.reads, workspace);
 	if (line.parent === NO_PARENT || asks.available(line.parent, item.thing) === undefined)
 		throw invalid("args", `things: ${item.thing} does not come down to ${workspace} from above`, {
 			message: messages.message("fromAboveOnly"),
 		});
+	if (shown !== false) return;
+	for (const entry of [...locks.gates.values(), ...locks.locked.values()]) {
+		if (entry.seed === item.thing)
+			throw forbidden(`things: ${item.thing} is locked by ${entry.by}: it can't be hidden`, {
+				message: messages.message("policyLocked", entry.by),
+			});
+	}
 }
 
 /**
@@ -768,7 +812,7 @@ export function removeRefusal(
 	const row = c.things.get({ thing });
 	if (row === undefined || c.places.get({ thing })?.workspace !== workspace) throw notHere(thing, workspace);
 	if (row.fixed) throw fixedStays(thing);
-	const kept = keptOf(row);
+	const kept = keptFromColumns(row);
 	if (kept !== null && caller !== undefined && caller.kind !== "server") throw keptStays(thing, kept);
 }
 
@@ -781,6 +825,14 @@ function fixedStays(thing: ThingId): Error {
 function notHere(thing: ThingId, workspace: WorkspaceId): Error {
 	return invalid("args", `things: ${thing} does not live in ${workspace}`, { message: messages.message("notHere") });
 }
+
+/** Whether `error` is a removal's or a move's `notHere`: the thing is gone, or lives elsewhere now. */
+export function isNotHere(error: unknown): boolean {
+	return isChordError(error, "invalid") && refusalKey(error) === NOT_HERE;
+}
+
+/** `notHere`'s message key. */
+const NOT_HERE = messages.message("notHere").key;
 
 /** The keys of the rows a move removes: role rows and invites naming a group outside its manager's subtree. */
 type GroupUses = {

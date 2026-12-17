@@ -1,14 +1,17 @@
 // The one plugins component every caller in the base uses: Chord's `Plugins`, called through and seen after each call.
-// Chord replaces its `discovery` with a new object at every discovery; each new one is judged by the selection (its
-// folders' manifests read), and a judged one becomes `ControlPlugins`' rows, published only when a row changed. No
-// polling: a discovery happens only inside a call, and every call passes here.
+// Chord replaces its `discovery` with a new object at every discovery, each one judged by the selection's hook before
+// Chord installs it (`SelectionHook`: a discovery whose files can't be read is refused, nothing installed); the hook's
+// judgement of the installed discovery's choices is taken synchronously whenever the installed discovery changed: after
+// each call, before each rollout step reloads, and at each read of the rows. It becomes `ControlPlugins`' rows,
+// published only when a row changed, and its folders' claims the selection's last (`adopt`). No polling: a discovery
+// happens only inside a call, and every call passes here.
 //
-// Judgements run one after another in the order discoveries were seen: a later one's outcome wins, so a slow earlier
-// read never overwrites it, and a failed read keeps the last judged rows (reported). The rows are judged before
-// anything reads them: the server's start awaits its first judgement before it loads, and an apply's steps each await
-// the judgement of the apply's discovery before they reload; after the close a judgement takes nothing. Beside the rows
-// it keeps which folder each kind runs (`AppliedPlugins`): each kind's first set as its baseline, the server load's
-// failures dropped.
+// Beside the rows it keeps which folder each kind runs (`AppliedPlugins`): each kind's first set as its baseline, the
+// server load's failures dropped. A baseline is named only by the judgement of the discovery whose files its set was
+// built from: Chord builds a first set from the files as they are (a save not applied, an apply refused), and a plugin
+// with no set holds no mark, so a kind's first take discovers first; when that discovery is refused the kind stays
+// without a baseline until a step or a later first take records one (an older judgement's names would label code built
+// from other files, for good: such code is no longer dirty). After the close nothing is taken or recorded.
 //
 // Base files count as changed only when their code changed: each base record is hashed as code beside Chord's record
 // and never waited for (a file still being hashed counts as changed). The marks are one value fed by one watch of
@@ -17,16 +20,17 @@
 // the apply path compares afresh once per apply (`changedBaseNow`, its record's `restartNeeded`), and the marks take
 // that comparison. Marks that equal those shown are not published again.
 
-import { awaitWithContext, type Context, withCancel } from "@earendil-works/chord/context";
+import type { Context } from "@earendil-works/chord/context";
 import type {
 	AppliedChanges,
 	BaseInputs,
 	Built,
-	Discovery,
 	HostPackages,
+	PluginChoice,
 	PluginScript,
 	PluginSource,
 	Plugins,
+	PluginsDiscovery,
 	PluginsState,
 	RolloutResult,
 	RolloutStep,
@@ -53,34 +57,41 @@ import {
 	type Watchable,
 } from "@earendil-works/p4/v1";
 import type { DiscoveryRows } from "@earendil-works/p4/v1/server";
-import { AppliedPlugins, type NameOf } from "./applied-plugins.ts";
+import { type AppliedIdentity, AppliedPlugins, type NameOf } from "./applied-plugins.ts";
 import { BaseCodeChanges } from "./base-code-changes.ts";
 import { FollowedValue } from "./followed-value.ts";
 import type { PluginFailures } from "./plugin-failures.ts";
 import { type PluginRows, pluginRows } from "./plugin-rows.ts";
-import type { PluginSelection, SelectionSnapshot } from "./plugin-selection.ts";
+import { folderKey, type SelectionSnapshot } from "./plugin-selection.ts";
+
+/** The selection's hook as this component reads it (`SelectionHook`). */
+type Judgements = {
+	/** The judgement that answered `choices`: what Chord installed with them. */
+	of(choices: ReadonlyMap<string, PluginChoice>): SelectionSnapshot | undefined;
+	/** Takes the installed discovery's judgement's claims as the folders' last. */
+	adopt(snapshot: SelectionSnapshot): void;
+};
+
+/** No folder claims a name: before any judgement. */
+const NO_NAMES: NameOf = () => null;
 
 /** Chord's plugins component, seen after each call: its discovery judged as rows, and the page's first web scripts. */
 export class ObservedPlugins implements Plugins {
 	readonly #inner: Plugins;
 	readonly #failures: PluginFailures;
-	readonly #selection: PluginSelection;
-	/** Told when a judgement failed (the last judged rows stay). */
-	readonly #onJudgeFailed: (error: unknown) => void;
-	/** The discovery last seen: its judgement is the last one started. */
-	#seen: Discovery;
-	/** The judgement of the last discovery seen; its outcome stands once it is the last one started. */
-	#judging: Promise<void>;
-	/** The last judgement that succeeded: what the rows are. */
+	readonly #judgements: Judgements;
+	/** The installed discovery's judgement (Chord's empty first discovery's: no rows): what the rows are. */
 	#snapshot: SelectionSnapshot;
-	/** The last judgement's failure, if it failed: before any judgement succeeded, an initial read failure fails the start. */
-	#failed: { readonly error: unknown } | undefined;
-	/** Whether a judgement succeeded yet. */
-	#judgedOnce = false;
-	/** The judgements' own context, ended at the close: a judgement still reading then takes nothing. */
-	readonly #judgements = withCancel(BACKGROUND_CONTEXT);
+	/** The name each folder of `#snapshot` claims: what a baseline of a set built from its discovery is named by. */
+	#names: NameOf = NO_NAMES;
+	/** The names of the judgement the last rollout's steps shipped by. */
+	#rolledNames: NameOf = NO_NAMES;
+	/** Whether the component closed: nothing is taken or recorded since. */
+	#closed = false;
 	/** The rows' lookups, made again when the snapshot or the applied record changed. */
-	#rows: { readonly snapshot: SelectionSnapshot; readonly applied: unknown; readonly rows: PluginRows } | undefined;
+	#rows:
+		| { readonly snapshot: SelectionSnapshot; readonly applied: AppliedIdentity; readonly rows: PluginRows }
+		| undefined;
 	/** What `ControlPlugins` follows of the last judged discovery. */
 	readonly discoveryRows: FollowedValue<DiscoveryRows>;
 	/** Which folder each host kind runs. */
@@ -103,24 +114,15 @@ export class ObservedPlugins implements Plugins {
 	#compareSeq = 0;
 
 	/**
-	 * Over `inner`, judging each discovery with `selection` (`onJudgeFailed` told of a failed one); `code` compares the
-	 * base files' code (a test's own while it holds a record open).
+	 * Over `inner`, whose discoveries `judgements` (the selection's hook, its `select`) judged; `code` compares the base
+	 * files' code (a test's own while it holds a record open).
 	 */
-	constructor(
-		inner: Plugins,
-		failures: PluginFailures,
-		selection: PluginSelection,
-		onJudgeFailed: (error: unknown) => void,
-		code = new BaseCodeChanges(),
-	) {
+	constructor(inner: Plugins, failures: PluginFailures, judgements: Judgements, code = new BaseCodeChanges()) {
 		this.#inner = inner;
 		this.#failures = failures;
-		this.#selection = selection;
-		this.#onJudgeFailed = onJudgeFailed;
+		this.#judgements = judgements;
 		this.#code = code;
-		this.#seen = inner.discovery;
 		this.#snapshot = { discovery: inner.discovery, verdicts: [], rows: [], locations: new Map() };
-		this.#judging = Promise.resolve();
 		this.discoveryRows = new FollowedValue(rowsOf(this.#snapshot));
 	}
 
@@ -128,26 +130,19 @@ export class ObservedPlugins implements Plugins {
 		return this.#inner.state;
 	}
 
-	get discovery(): Discovery {
+	get discovery(): PluginsDiscovery {
 		return this.#inner.discovery;
 	}
 
-	/**
-	 * Waits for the judgement of the last discovery seen; rejects with its error while no judgement ever succeeded (the
-	 * start's first read failed), else answers once it settled (a later failure keeps the rows, reported).
-	 */
-	async judged(context: Context): Promise<void> {
-		await awaitWithContext(this.#judging, context);
-		if (this.#failed !== undefined && !this.#judgedOnce) throw this.#failed.error;
-	}
-
-	/** The last judged discovery: each folder read and its verdict (what a plugin source's candidate check starts from). */
+	/** The installed discovery judged: each folder read and its verdict (what a source's candidate check starts from). */
 	get snapshot(): SelectionSnapshot {
+		this.#sync();
 		return this.#snapshot;
 	}
 
-	/** The last judged discovery's rows and lookups, with the applied identity. */
+	/** The installed discovery's rows and lookups, with the applied identity. */
 	rows(): PluginRows {
+		this.#sync();
 		const applied = this.applied.value;
 		const known = this.#rows;
 		if (known !== undefined && known.snapshot === this.#snapshot && known.applied === applied) return known.rows;
@@ -211,16 +206,38 @@ export class ObservedPlugins implements Plugins {
 	}
 
 	/**
-	 * The current set of `kind`, its discovery judged first (rejecting while no judgement ever succeeded): the set's
-	 * first use is `kind`'s baseline of what runs (the server's at the start, before anything loads).
+	 * The current set of `kind` (the first use's discovery refused: "p4: the plugins could not be read: …"): the set's
+	 * first use is `kind`'s baseline of what runs (the server's at the start, before anything loads), named by its
+	 * discovery's judgement (the file's head). A caller takes a kind's set through here while the kind has no baseline.
 	 */
 	async scripts(kind: string, context: Context): Promise<readonly PluginScript[]> {
+		const fresh = this.applied.has(kind) || (await this.#freshForBaseline(context));
 		const scripts = await this.#seenAfter(this.#inner.scripts(kind, context));
-		await this.judged(context);
-		this.applied.baseline(kind, scripts, this.nameOf());
+		if (fresh) this.#baseline(kind, scripts);
+		if (this.#closed) return scripts;
 		// The page's first set: later web sets are a rollout's web step, whose report the apply's record has.
 		if (kind === WEB_KIND) this.#failures.webStarted(servedPlugins(scripts), failedBuilds(scripts));
 		return scripts;
+	}
+
+	/**
+	 * Whether a kind's first set may be named by the installed discovery's judgement. Chord builds a set from its
+	 * plugins' files as they are now, which may differ from what the installed discovery read (a save not applied, an
+	 * apply refused), and a plugin with no set yet holds no mark: so the first set discovers first (but the first use,
+	 * which discovers anyway), and its names are judged from the files it builds. `false` when that discovery was
+	 * refused: no baseline from this set.
+	 */
+	async #freshForBaseline(context: Context): Promise<boolean> {
+		if (this.#inner.discovery.choices === undefined) return true;
+		return this.#seenAfter(this.#inner.build([], context)).then(
+			() => true,
+			() => false,
+		);
+	}
+
+	/** Takes `scripts` as `kind`'s baseline, named by the installed discovery's judgement, while open. */
+	#baseline(kind: string, scripts: readonly PluginScript[]): void {
+		if (!this.#closed) this.applied.baseline(kind, scripts, this.#names);
 	}
 
 	current(kind: string): readonly PluginScript[] | undefined {
@@ -234,8 +251,10 @@ export class ObservedPlugins implements Plugins {
 		context: Context,
 	): Promise<LoadReport> {
 		const report = await this.#seenAfter(this.#inner.load(host, options, context));
+		if (this.#closed) return report;
+		// The kind's baseline unless `scripts` took it already (the server's start does, before it loads).
 		const current = this.#inner.current(options.kind);
-		if (current !== undefined) this.applied.baseline(options.kind, current, this.nameOf());
+		if (current !== undefined) this.#baseline(options.kind, current);
 		this.applied.failedToLoad(
 			options.kind,
 			report.failed.map(({ plugin }) => plugin),
@@ -254,7 +273,7 @@ export class ObservedPlugins implements Plugins {
 	rollout(steps: readonly RolloutStep[], built: Built, context: Context): Promise<RolloutResult> {
 		return this.#seenAfter(
 			this.#inner.rollout(
-				steps.map((step) => this.#judgedStep(step)),
+				steps.map((step) => this.#namedStep(step)),
 				built,
 				context,
 			),
@@ -268,44 +287,53 @@ export class ObservedPlugins implements Plugins {
 	apply(steps: readonly RolloutStep[], context: Context): Promise<AppliedChanges> {
 		return this.#seenAfter(
 			this.#inner.apply(
-				steps.map((step) => this.#judgedStep(step)),
+				steps.map((step) => this.#namedStep(step)),
 				context,
 			),
 		);
 	}
 
-	/** `step` judging its discovery first, and taking a kind's first set made in it as that kind's baseline. */
-	#judgedStep(step: RolloutStep): RolloutStep {
+	/** Chord's scoped apply (`apply` for the plugins `which` takes), its steps named as `apply`'s. */
+	applyOnly(
+		which: (name: string) => boolean,
+		steps: readonly RolloutStep[],
+		context: Context,
+	): Promise<AppliedChanges> {
+		return this.#seenAfter(
+			this.#inner.applyOnly(
+				which,
+				steps.map((step) => this.#namedStep(step)),
+				context,
+			),
+		);
+	}
+
+	/**
+	 * `step` taking the apply's judgement before it reloads (Chord installed the apply's discovery, judged by the hook,
+	 * before its rollout), and a kind's first set made in it as that kind's baseline (also when its reload throws: Chord
+	 * made the set before it).
+	 */
+	#namedStep(step: RolloutStep): RolloutStep {
 		return {
 			...step,
 			reload: async (built, context) => {
-				// The apply's discovery is installed before its rollout: its rows are judged before any host reloads.
-				this.#see();
-				await this.#settled(context);
-				const reloaded = await step.reload(built, context);
-				for (const kind of step.kinds) {
-					const current = this.#inner.current(kind);
-					if (current !== undefined) this.applied.baseline(kind, current, this.nameOf());
+				try {
+					this.#sync();
+					this.#rolledNames = this.#names;
+					return await step.reload(built, context);
+				} finally {
+					for (const kind of step.kinds) {
+						const current = this.#inner.current(kind);
+						if (current !== undefined) this.#baseline(kind, current);
+					}
 				}
-				return reloaded;
 			},
 		};
 	}
 
-	/** Waits for the judgement of the last discovery seen; a failed one was reported and keeps the rows. */
-	async #settled(context: Context): Promise<void> {
-		await awaitWithContext(this.#judging, context);
-	}
-
-	/**
-	 * The name each folder of the last judged discovery claims, for the applied record: by its root and real path (a
-	 * folder of another discovery, gone since, claims none).
-	 */
-	nameOf(): NameOf {
-		const names = new Map<string, PluginName>();
-		for (const { candidate, claim } of this.#snapshot.verdicts)
-			if (claim !== undefined) names.set(`${candidate.plugin.root}\0${candidate.plugin.dir}`, claim);
-		return (plugin) => names.get(`${plugin.root}\0${plugin.dir}`) ?? null;
+	/** The name each folder claimed in the judgement the last rollout's steps shipped by: what its delivery records. */
+	rolledNames(): NameOf {
+		return this.#rolledNames;
 	}
 
 	installDependencies(name: string, context: Context): Promise<void> {
@@ -343,60 +371,56 @@ export class ObservedPlugins implements Plugins {
 	}
 
 	close(): void {
-		this.#judgements.cancel(new Error("p4: the plugins component closed"));
+		this.#closed = true;
 		void this.#marks?.then(({ watch }) => watch.stop());
 		this.#inner.close();
 	}
 
-	/** `call`'s outcome, once the discovery it may have made is seen (also when it rejected: a discovery may stand). */
+	/** `call`'s outcome, once the discovery it may have made is taken (also when it rejected: a discovery may stand). */
 	async #seenAfter<T>(call: Promise<T>): Promise<T> {
 		try {
 			return await call;
 		} finally {
-			this.#see();
+			this.#sync();
 		}
 	}
 
 	/**
-	 * Judges the last discovery when Chord made a new one, after the judgements before it: its rows published when they
-	 * differ from the last ones.
+	 * Takes the hook's judgement of the installed discovery when Chord installed another (Chord's empty first discovery,
+	 * which no hook answered, has no rows), unless closed.
 	 */
-	#see(): void {
+	#sync(): void {
 		const discovery = this.#inner.discovery;
-		if (discovery === this.#seen) return;
-		this.#seen = discovery;
-		// One judgement at a time, in order (the folders' claims carry from one to the next); one whose discovery was
-		// replaced meanwhile is skipped: the later one is judged instead.
-		this.#judging = this.#judging.then(async () => {
-			if (discovery !== this.#seen || this.#closed()) return;
-			try {
-				const snapshot = await this.#selection.judge(discovery, this.#judgements.context);
-				// After the close nothing is taken.
-				if (!this.#closed()) this.#take(snapshot);
-			} catch (error) {
-				if (this.#closed()) return;
-				this.#failed = { error };
-				this.#onJudgeFailed(error);
-			}
-		});
-	}
-
-	/** Whether the component closed: its judgements' context ended. */
-	#closed(): boolean {
-		return this.#judgements.context.abortSignal?.aborted === true;
+		if (discovery === this.#snapshot.discovery || discovery.choices === undefined || this.#closed) return;
+		const judged = this.#judgements.of(discovery.choices);
+		if (judged !== undefined) this.#take({ ...judged, discovery });
 	}
 
 	/** Takes `snapshot` as the rows, published when they differ from the last ones, field by field. */
 	#take(snapshot: SelectionSnapshot): void {
+		this.#judgements.adopt(snapshot);
 		this.#snapshot = snapshot;
-		this.#judgedOnce = true;
-		this.#failed = undefined;
+		this.#names = namesOf(snapshot);
 		const rows = rowsOf(snapshot);
 		const last = this.discoveryRows.value;
 		if (sameRows(rows.plugins, last.plugins, samePlugin) && sameRows(rows.problems, last.problems, sameProblem))
 			return;
 		this.discoveryRows.set(rows);
 	}
+}
+
+/** The plugins' files could not be read: what the selection's hook refuses a discovery with (a start fails with it). */
+export function unread(error: unknown): Error {
+	const why = error instanceof Error ? error.message : String(error);
+	return new Error(`p4: the plugins could not be read: ${why}`, { cause: error });
+}
+
+/** The name each folder of `snapshot` claims, for the applied record: by its root and real path, looked up in one map. */
+function namesOf(snapshot: SelectionSnapshot): NameOf {
+	const names = new Map<string, PluginName>();
+	for (const { candidate, claim } of snapshot.verdicts)
+		if (claim !== undefined) names.set(folderKey(candidate.plugin.root, candidate.plugin.dir), claim);
+	return (plugin) => names.get(folderKey(plugin.root, plugin.dir)) ?? null;
 }
 
 /** The facet kind the page's scripts are. */

@@ -3,7 +3,8 @@
 // files' bytes come from the shared reader (`plugin-files.ts`), bounded there; this module judges their text.
 
 import { MANIFEST_BOUNDS, type PluginManifest, type PluginName, type PluginOrigin } from "@earendil-works/p4/v1";
-import { pluginNameProblem } from "./api/v1/shared/plugin.ts";
+import { arr, obj, oneOf, opt, type Schema, str } from "@earendil-works/pi-schema";
+import { kebabPart, pluginNameProblem } from "./api/v1/shared/plugin.ts";
 
 /** A manifest's text as read: its manifest with warnings, or why it is refused and the name it says, if any. */
 export type ManifestRead =
@@ -41,6 +42,7 @@ export function readManifest(text: string, origin: PluginOrigin, p4Version: stri
 	const read = readFields(fields, origin, p4Version, warnings);
 	if (read.kind === "refused") return refused(read.error, pluginName);
 	for (const key of Object.keys(fields)) if (!KNOWN_FIELDS.has(key)) warnings.push(`unknown field ${quoted(key)}`);
+	if (fields.$schema !== undefined && typeof fields.$schema !== "string") warnings.push("$schema: not a string");
 	return { kind: "read", manifest: { name: pluginName, ...read.fields }, warnings };
 }
 
@@ -117,13 +119,23 @@ function versionOf(value: unknown, origin: PluginOrigin, p4Version: string, warn
 	return boundedText(value, "version", MANIFEST_BOUNDS.version);
 }
 
-/** A required text field of at least one and at most `max` characters. */
+/**
+ * A required text field of at least one and at most `max` characters, counted as code points (as JSON Schema's
+ * `maxLength` counts them, so the published schema says the same).
+ */
 function boundedText(value: unknown, field: string, max: number): Field<string> {
 	if (value === undefined) return { kind: "refused", error: `${field}: missing` };
 	if (typeof value !== "string") return { kind: "refused", error: `${field}: not a string` };
 	if (value.trim() === "") return { kind: "refused", error: `${field}: empty` };
-	if (value.length > max) return { kind: "refused", error: `${field}: longer than ${max} characters` };
+	if (codePoints(value) > max) return { kind: "refused", error: `${field}: longer than ${max} characters` };
 	return { kind: "value", value };
+}
+
+/** How many code points `text` holds: a character outside the Basic Multilingual Plane counts once. */
+function codePoints(text: string): number {
+	let count = 0;
+	for (const _ of text) count++;
+	return count;
 }
 
 /** The icon: a name of p4's set; an unknown name warns and shows the default icon (`null`). */
@@ -313,6 +325,7 @@ export const PLUGIN_ICONS: ReadonlySet<string> = new Set([
 	"dock_to_right",
 	"download",
 	"draft",
+	"draw",
 	"edit",
 	"edit_square",
 	"error",
@@ -326,6 +339,7 @@ export const PLUGIN_ICONS: ReadonlySet<string> = new Set([
 	"home",
 	"how_to_vote",
 	"info",
+	"ink_eraser",
 	"keyboard_arrow_down",
 	"keyboard",
 	"key",
@@ -337,23 +351,67 @@ export const PLUGIN_ICONS: ReadonlySet<string> = new Set([
 	"menu",
 	"more_horiz",
 	"move_up",
+	"neurology",
 	"open_in_full",
 	"person_add",
 	"person",
 	"person_remove",
+	"plug_connect",
+	"redo",
 	"refresh",
 	"reply",
 	"restart_alt",
 	"search",
+	"settings_ethernet",
 	"settings",
+	"settings_ethernet",
 	"shapes",
 	"smart_toy",
 	"steps",
 	"stop_circle",
+	"subdirectory_arrow_right",
 	"terminal",
+	"title",
 	"unarchive",
+	"undo",
 	"upload_file",
 	"visibility",
 	"visibility_off",
 	"warning",
 ]);
+
+/** A plugin name as `pluginNameProblem` takes one: dot-separated kebab-case parts, not `pi`, nothing under `mcp`. */
+const NAME_PATTERN = `^(?!pi$)(?!mcp(\\.|$))${kebabPart()}(\\.${kebabPart()})*$`;
+
+/** A required text of at most `max` characters with something besides white space in it. */
+function textField(max: number, description: string): Schema<string> {
+	return str({ minLength: 1, maxLength: max, pattern: "\\S", description });
+}
+
+/**
+ * `plugin.json` as written, before defaults: what the reader reads with no warning, for the published
+ * `p4-plugin.schema.json` (`scripts/generate-schemas.ts`), so an editor flags what p4 refuses or warns on. What it
+ * can't say, since it doesn't know where the file sits: `version` is required outside Pi's shipped plugins and left out
+ * in them, and a name under `pi` or `earendil` is refused outside them (`reservedName`); nor does it bound the file's
+ * bytes (`MANIFEST_BOUNDS.file`).
+ */
+export const PluginManifestFile = obj({
+	name: str({
+		maxLength: MANIFEST_BOUNDS.name,
+		pattern: NAME_PATTERN,
+		description: "The plugin's name: its identity, which every name it makes starts with (acme.polls).",
+	}),
+	version: opt(
+		textField(MANIFEST_BOUNDS.version, "Required outside Pi's shipped plugins; a shipped plugin's version is p4's."),
+	),
+	title: textField(MANIFEST_BOUNDS.title, "The plugin's title, as the Plugins page shows it."),
+	description: textField(MANIFEST_BOUNDS.description, "One or two sentences: the plugin's summary."),
+	icon: opt(oneOf([...PLUGIN_ICONS].sort(), { description: "A Material name of p4's icon set." })),
+	requires: opt(
+		arr(str({ maxLength: MANIFEST_BOUNDS.name, pattern: NAME_PATTERN }), {
+			uniqueItems: true,
+			description: "The plugins it can't work without.",
+		}),
+	),
+	default: opt(oneOf(["on", "off"], { description: "Whether it is on until switched (on unless said)." })),
+});

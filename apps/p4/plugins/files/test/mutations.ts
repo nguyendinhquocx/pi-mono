@@ -93,14 +93,6 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a picture's text means nothing",
 	},
 	{
-		rule: "ERNDL-1659: a file only the text viewer shows has no preview in place",
-		file: `${F}/file-preview.tsx`,
-		find: "if (!listedViewers(name, registered).some((viewer) => viewer.previews)) return null;",
-		replace: "",
-		tests: PANE,
-		fails: "the text file is its link only",
-	},
-	{
 		rule: "ERNDL-1659: a browser without a PDF viewer says so",
 		file: `${F}/pdf-viewer.tsx`,
 		find: "const viewable = navigator.pdfViewerEnabled;",
@@ -438,6 +430,22 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: "maxEntries: 1_000_000,",
 		tests: SEARCH,
 		fails: "asked within the bounds",
+	},
+	{
+		rule: "a search for folders answers folders alone",
+		file: `${F}/search.ts`,
+		find: 'if (only === "folders" && kind !== "directory") continue;',
+		replace: "",
+		tests: SEARCH,
+		fails: "directory:deploys",
+	},
+	{
+		rule: "a daemon search for folders answers the folders above its matches too",
+		file: `${F}/file-index.ts`,
+		find: "candidates.add(match.path.slice(0, end));",
+		replace: "continue;",
+		tests: [`${F}/test/file-index.test.ts`],
+		fails: "the folder holding the files it matched",
 	},
 	{
 		rule: "ERNDL-710: the walk counts every entry it reads, skipped ones too",

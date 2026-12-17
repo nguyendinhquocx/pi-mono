@@ -86,14 +86,24 @@ function built(plugins: readonly Plugin[], facets: readonly BuiltFacet[], remove
 	return { plugins: Object.fromEntries(plugins.map((each) => [each.name, each])), facets, removed };
 }
 
-/** Takes `outcome` of shipping `shipped` into `record`, over `kinds`. */
+/** Every step of `outcome` shipping `shipped`, by step name (Chord filters each step's; most cases ship one `Built`). */
+function eachStep(outcome: AppliedChanges, shipped: Built): ReadonlyMap<string, Built> {
+	return new Map(outcome.steps.map(({ name }) => [name, shipped]));
+}
+
+/** What `outcome` of shipping `shipped` at every step delivered. */
+function deliveryIn(outcome: AppliedChanges, shipped: Built) {
+	return deliveryOf(outcome, eachStep(outcome, shipped), KINDS);
+}
+
+/** Takes `outcome` of shipping `shipped` (at every step) into `record`, over `kinds`. */
 function deliver(
 	record: AppliedPlugins,
 	outcome: AppliedChanges,
 	shipped: Built,
 	kinds: readonly string[] = ["server", "worker", "web"],
 ): void {
-	record.delivered(deliveryOf(outcome, shipped, KINDS), shipped, kinds, nameOf);
+	record.delivered(deliveryIn(outcome, shipped), kinds, nameOf);
 }
 
 /** The Chord names `record` holds for `kind`. */
@@ -107,7 +117,11 @@ describe("baselines", () => {
 		const a = plugin("a", "server");
 		const b = plugin("b", "server");
 		record.baseline("server", [script(a, "server"), script(b, "server", "failed")], nameOf);
-		assert.deepEqual(record.value.kinds.server, [{ plugin: "a", root: "/r", dir: "/r/a", name: "acme.a" }]);
+		assert.deepEqual(
+			record.value.kinds.server,
+			[{ plugin: "a", root: "/r", dir: "/r/a", name: "acme.a" }],
+			"a failed build runs nowhere",
+		);
 		record.baseline("server", [script(b, "server")], nameOf);
 		assert.deepEqual(names(record, "server"), ["a"]);
 	});
@@ -117,7 +131,7 @@ describe("baselines", () => {
 		const a = plugin("a", "server");
 		record.baseline("server", [script(a, "server")], nameOf);
 		record.failedToLoad("server", ["a"]);
-		assert.deepEqual(names(record, "server"), []);
+		assert.deepEqual(names(record, "server"), [], "a failed evaluation runs nowhere");
 		deliver(record, applied({ server: [reloaded("server")] }), built([a], [facet("a", "server")]));
 		assert.deepEqual(names(record, "server"), ["a"]);
 	});
@@ -163,7 +177,7 @@ describe("deliveries", () => {
 			applied({ workers: [] }),
 			built([good, bad], [facet("good", "worker"), facet("bad", "worker", "failed")]),
 		);
-		assert.deepEqual(names(record, "worker"), ["good"]);
+		assert.deepEqual(names(record, "worker"), ["good"], "a failed build never delivered");
 	});
 
 	it("keeps a plugin's old folder on a host it failed on, and a kind's whole set when a host failed", () => {
@@ -171,8 +185,7 @@ describe("deliveries", () => {
 		const a = plugin("a", "server", "worker");
 		const shipped = built([a], [facet("a", "server"), facet("a", "worker")]);
 		const outcome = applied({ server: [reloaded("server", "a")], workers: [reloaded("s0"), FAILED_HOST] });
-		const delivery = deliveryOf(outcome, shipped, KINDS);
-		assert.equal(delivery.built("a" as PluginPath, "server"), "script");
+		const delivery = deliveryIn(outcome, shipped);
 		assert.equal(delivery.delivered("a" as PluginPath, "server"), false, "its new code failed there");
 		assert.equal(delivery.delivered("a" as PluginPath, "worker"), false, "a worker of the step failed");
 		deliver(record, outcome, shipped);
@@ -183,7 +196,7 @@ describe("deliveries", () => {
 	it("counts a stopped host as delivered: it takes the current set at its next start", () => {
 		const a = plugin("a", "worker");
 		const shipped = built([a], [facet("a", "worker")]);
-		const delivery = deliveryOf(applied({ workers: [{ kind: "stopped", host: "s1" }] }), shipped, KINDS);
+		const delivery = deliveryIn(applied({ workers: [{ kind: "stopped", host: "s1" }] }), shipped);
 		assert.equal(delivery.delivered("a" as PluginPath, "worker"), true);
 	});
 
@@ -227,5 +240,32 @@ describe("deliveries", () => {
 		const a = plugin("a", "worker");
 		deliver(record, applied({ workers: [] }), built([a], [facet("a", "worker")]), ["worker"]);
 		assert.equal(record.value.kinds.worker, undefined);
+	});
+
+	it("takes a facet a step left out (a newer build superseded it) for no removal: its plugin still declares it", () => {
+		const record = new AppliedPlugins();
+		const a = plugin("a", "worker", "server");
+		record.baseline("worker", [script(a, "worker")], nameOf);
+		deliver(record, applied({ server: [reloaded("server")], workers: [] }), built([a], [facet("a", "server")]));
+		assert.deepEqual(names(record, "worker"), ["a"], "a facet left out keeps its folder");
+	});
+
+	it("reads each step from what it shipped: a worker facet the workers step left out isn't delivered there", () => {
+		const record = new AppliedPlugins();
+		const a = plugin("a", "worker", "server");
+		record.baseline("worker", [script(a, "worker")], nameOf);
+		const outcome = applied({ server: [reloaded("server")], workers: [] });
+		const delivery = deliveryOf(
+			outcome,
+			new Map([
+				["server", built([a], [facet("a", "server"), facet("a", "worker")])],
+				["workers", built([a], [facet("a", "server")])],
+			]),
+			KINDS,
+		);
+		assert.equal(delivery.delivered("a" as PluginPath, "worker"), false, "not shipped by the workers step");
+		assert.equal(delivery.delivered("a" as PluginPath, "server"), true);
+		record.delivered(delivery, ["worker"], () => "acme.new" as PluginName);
+		assert.equal(record.value.kinds.worker?.[0]?.name, "acme.a", "the worker keeps its old folder and name");
 	});
 });

@@ -50,10 +50,33 @@ export const BaseComparison = union([
 /** Whether an apply compared every base (see `BaseComparison`). */
 export type BaseComparison = Static<typeof BaseComparison>;
 
+/** A plugin source's key: the repository it names, without transport, account or what it asks for. */
+export type PluginSourceKey = Brand<string, "pi.plugin-source">;
+
+/** A plugin source's key (see the type). */
+export const PluginSourceKey = str<PluginSourceKey>();
+
+/**
+ * What a targeted apply rolled out (an apply without one is Apply: every pending edit), named by the change that
+ * started it: the plugins a switch or a `pi.json` change owes, the plugin sources a publication owes, the plugins of one
+ * row's "Check again". The rollout takes everything owed then, of either kind: a switch's rollout also ships the
+ * sources still owed, a publication's the plugins still owed, which its scope doesn't name.
+ */
+export const ApplyScope = union([
+	obj({ kind: lit("switch"), plugins: arr(PluginName) }),
+	obj({ kind: lit("config"), plugins: arr(PluginName) }),
+	obj({ kind: lit("source"), sources: arr(PluginSourceKey) }),
+	obj({ kind: lit("recheck"), plugins: arr(PluginName) }),
+]);
+
+/** What a targeted apply rolled out (see `ApplyScope`). */
+export type ApplyScope = Static<typeof ApplyScope>;
+
 /**
  * One settled apply, as the base's one apply path records it (the Apply button, `p4 apply`, an agent's shell alike):
  * its number (rising across restarts), when it settled, each step's hosts (the server, each worker, the page's
- * publish), the step that stopped it, the base files that need a restart, and whether every base was compared.
+ * publish), the step that stopped it, the base files that need a restart, whether every base was compared, and what it
+ * rolled out when it was targeted (`scope`; absent: Apply, every pending edit; a record from before scopes reads so).
  */
 export const ApplyRecord = obj({
 	seq: int(),
@@ -62,6 +85,7 @@ export const ApplyRecord = obj({
 	stopped: union([nul(), obj({ step: str(), lines: arr(str()) })]),
 	restartNeeded: arr(str()),
 	comparison: BaseComparison,
+	scope: opt(ApplyScope),
 });
 
 /** One settled apply (see `ApplyRecord`). */
@@ -193,6 +217,24 @@ export const PluginMarks = obj({ dirty: arr(PluginPath), install: arr(PluginPath
 /** The plugins' marks (see `PluginMarks`). */
 export type PluginMarks = Static<typeof PluginMarks>;
 
+/**
+ * The device policy over plugins as the owner's Plugins page shows it: whether the owner's plugin roots load (and the
+ * file that says so: `null` when nothing does), and what its plugins section in the device policy's files now would
+ * change at the next start: nothing, some fields (and the files that set them), or nothing it could apply (its
+ * problems, value-free: the next start refuses until they are fixed).
+ */
+export const PluginsPolicy = obj({
+	ownFolder: obj({ on: bool(), origin: union([nul(), str()]) }),
+	change: union([
+		obj({ kind: lit("same") }),
+		obj({ kind: lit("changed"), fields: arr(str()), origins: arr(str()) }),
+		obj({ kind: lit("invalid"), problems: arr(str()) }),
+	]),
+});
+
+/** The device policy over plugins (see `PluginsPolicy`). */
+export type PluginsPolicy = Static<typeof PluginsPolicy>;
+
 /** A switch asked for: these plugins on or off; `others: "leave"` switches no dependent or requirement with them. */
 export const SwitchRequest = obj({ plugins: arr(str(), { min: 1 }), on: bool(), others: opt(oneOf("ask", "leave")) });
 
@@ -238,12 +280,6 @@ export type PluginOnOff = Static<typeof PluginOnOff>;
  * command, a scaffold's folder): a URL's or a path's bound.
  */
 export const SOURCE_TEXT_MAX = 4096;
-
-/** A plugin source's key: the repository it names, without transport, account or what it asks for. */
-export type PluginSourceKey = Brand<string, "pi.plugin-source">;
-
-/** A plugin source's key (see the type). */
-export const PluginSourceKey = str<PluginSourceKey>();
 
 /** What a plugin source resolved to: the exact thing installed (an npm version, a git commit, a folder). */
 export const Artifact = union([
@@ -341,12 +377,13 @@ export const SourceOutcomeEntry = obj({ source: PluginSourceKey, outcome: Source
 export type SourceOutcomeEntry = Static<typeof SourceOutcomeEntry>;
 
 /**
- * A change of what runs, answered once it settled: delivered (written, and everything it owed rolled out; `record`
+ * A change of what runs, answered once it settled: refused (a switch, nothing written), delivered (written, and everything it owed rolled out; `record`
  * null when nothing was owed), or owed (written, not rolled out everywhere: the rollout's record when one ran, and why:
  * a rejected discovery or build, a stopped rollout, a failed host). `switched` is the switches it wrote (none for a
  * source change); `sources` each source's outcome as its publication answered it (none for a switch).
  */
 export const ChangeAnswer = union([
+	obj({ kind: lit("refused"), refusals: arr(SwitchRefusal) }),
 	obj({
 		kind: lit("delivered"),
 		switched: arr(PluginOnOff),
@@ -364,3 +401,23 @@ export const ChangeAnswer = union([
 
 /** A change of what runs, answered (see `ChangeAnswer`). */
 export type ChangeAnswer = Static<typeof ChangeAnswer>;
+
+/** A plugin folder's row by its key: its Chord name and its root (two owner roots may share a Chord name). */
+export const PluginRowKey = obj({ plugin: PluginPath, root: str() });
+
+/** A row's key (see `PluginRowKey`). */
+export type PluginRowKey = Static<typeof PluginRowKey>;
+
+/**
+ * Check again on one plugin folder, answered: applied (a targeted apply of that folder and the folders claiming its
+ * name, its record's number), or refused, nothing built: the name moved to another folder since it was applied or
+ * moved while it was checked, two folders claim it, only a copy the Pi's own shadows holds it, or the folder is no
+ * longer listed. Each of those is a full Apply's.
+ */
+export const RecheckAnswer = union([
+	obj({ kind: lit("applied"), seq: int() }),
+	obj({ kind: lit("refused"), why: oneOf("moved", "ambiguous", "shadowed", "gone"), plugins: arr(PluginPath) }),
+]);
+
+/** Check again, answered (see `RecheckAnswer`). */
+export type RecheckAnswer = Static<typeof RecheckAnswer>;

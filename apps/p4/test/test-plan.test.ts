@@ -1,11 +1,21 @@
 // The test runner's plan (`scripts/test-plan.ts`): the concurrency a machine gets, longest first, the slow cases in a
 // lane of their own, the stand-ins packed into groups; and the runner's facet build cache (`scripts/test.ts`): a folder made for the run and removed
 // at its end, also when a job fails, its log can't be written or its process can't start; one the caller names kept.
-// A job's complete report survives force exit, even with a large report and a leaked interval.
+// Name filters and Node arguments work on either side of a file. A job's complete report survives force exit, even
+// with a large report and a leaked interval.
 
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import {
+	existsSync,
+	globSync,
+	mkdirSync,
+	mkdtempSync,
+	readdirSync,
+	readFileSync,
+	rmSync,
+	writeFileSync,
+} from "node:fs";
 import { tmpdir } from "node:os";
 import { join, relative } from "node:path";
 import { describe, it } from "node:test";
@@ -19,6 +29,7 @@ import {
 	isHeavy,
 	SLOW,
 	slowJobs,
+	TEST_FILES,
 	type Timings,
 } from "../scripts/test-plan.ts";
 
@@ -26,6 +37,20 @@ const GIB = 1024 ** 3;
 
 /** A slow case's title suffix, spelled so that this file's own source has no slow case for the runner to find. */
 const SLOW_SUFFIX = `(${"slow"})`;
+
+describe("the files a whole run takes", () => {
+	it("include the hot-swap lanes and controls, which no plugin's test folder holds", () => {
+		const files = globSync([...TEST_FILES], { cwd: P4 });
+		for (const file of [
+			"test/hot-swap-controls.test.ts",
+			"test/hot-swap-together.test.ts",
+			"test/hot-swap-idle.test.ts",
+			"test/hot-swap-alone.test.ts",
+		]) {
+			assert.ok(files.includes(file), `${file} runs`);
+		}
+	});
+});
 
 describe("the concurrency", () => {
 	it("takes half the CPUs for test files, a third for browser files, bounded by memory", () => {
@@ -192,6 +217,40 @@ describe("the run's facet build cache", () => {
 /** The runner, and the folder it runs files from. */
 const RUNNER = fileURLToPath(new URL("../scripts/test.ts", import.meta.url));
 const P4 = fileURLToPath(new URL("..", import.meta.url));
+
+describe("the runner's options", () => {
+	it("takes --name and --node-arg before or after a file", () => {
+		const dir = mkdtempSync(join(tmpdir(), "p4-test-options-"));
+		try {
+			const file = join(dir, "options.test.mjs");
+			writeFileSync(
+				file,
+				`import assert from "node:assert/strict";
+				import { test } from "node:test";
+				test("chosen", () => assert.ok(process.execArgv.includes("--conditions=chosen")));
+				test("other", () => assert.fail("not selected"));`,
+			);
+			const path = relative(P4, file);
+			const options = ["--name", "chosen", "--node-arg=--conditions=chosen"];
+			for (const args of [
+				[path, ...options],
+				[...options, path],
+			]) {
+				const run = spawnSync(process.execPath, [RUNNER, ...args, "--logs", join(dir, "logs")], {
+					cwd: P4,
+					env: { ...process.env, NODE_TEST_CONTEXT: undefined },
+					encoding: "utf8",
+					timeout: 60_000,
+				});
+				assert.ifError(run.error);
+				assert.equal(run.status, 0, run.stderr + run.stdout);
+				assert.match(stripVTControlCharacters(run.stdout), /^ℹ tests 1\nℹ pass 1$/m);
+			}
+		} finally {
+			rmSync(dir, { recursive: true, force: true });
+		}
+	});
+});
 
 describe("the runner's report", () => {
 	it("keeps every case and the last failure's stack even when an open interval needs force exit", () => {

@@ -21,7 +21,7 @@ after 1, 2, 4, 8 and 16 s, then it gives up), the
 | `src/` | What |
 | --- | --- |
 | `start-check.ts` | whether a restart would start: a checkout's lockfile installed, the built files its bases load not older than their sources, its server's and workers' entries loading (`ServerRuntime.startCheck`) |
-| `bin.ts`, `supervisor.ts` | the command (`start`, `server`, `status`, `stop`, `restart`, `apply`, `list`, `paths`, `restore`) |
+| `bin.ts`, `supervisor.ts` | the command (`start`, `server`, `status`, `stop`, `restart`, `apply`, `list`, `paths`, `config`, `restore`) |
 | `stall-watch.ts` | `p4 server`'s watch on its own event loop: a check 5 s late or more is logged |
 | `local-socket.ts`, `local-pipe.ts` | `server.sock`, `supervisor.sock`: each a lock and the command's channel; the short link a socket path too long is bound and connected through (`socketAddress`, `shortLink`); on Windows each a named pipe whose holder proves itself (`local-pipe.ts`) |
 | `files.ts` | a Pi's directories by kind (`PiDirs`: config, data, state, cache where the platform puts each, `piDirsOn`, or `--dir`'s one), private modes, the config folder's and plugin roots' checks (`checkConfigDir`, `checkPluginRoots`), the port a Pi picked (`<data>/port.json`), `openPrivateStore`, `writePrivate`, the staged data a start takes (`takeStaged`) |
@@ -32,7 +32,7 @@ after 1, 2, 4, 8 and 16 s, then it gives up), the
 | `api/v1/shared/ids.ts`, `api/v1/testing/test-ids.ts` | the typed ids (`WorkspaceId`, `SessionId`, `ThingId`, keys, `KindName`, `EpochMs` with `epochNow`, `epochPlus`, `epochOf` and `NO_TIME`, `FolderPath`, `WorkspacePath`, `ViewId`, `PI_WORKSPACE`; target §2) and the tests' `ids` (`/v1/testing`) |
 | `api/v1/shared/full-paths.ts` | full paths on a machine by its system's rules (POSIX's, Windows'), picked by a path's own spelling: the wire's patterns (`FULL_PATH_PATTERN`, a `TypedPath`'s; `PLACED_PATH_PATTERN`, a `FolderPath`'s: joined as its system joins one), taking a path apart and joining it, its folder, its names below a folder, its words from home, its segments in an address; the page, the server and the worker take paths apart alike |
 | `placed-folder.ts` (`placedFolder`, `/v1/server`), `api/v1/shared/ids.ts` (`mintedFolder`) | the one minting point of a placed folder: a typed path as its machine spells it, through its environment (`canonicalPath`, a folder there), joined; `FolderPath`'s only cast is `mintedFolder`'s (also the base's home, and `/v1/testing`'s `ids.folder`, a test's stand-in that asks no machine: a test realpaths its folder first); `scripts/check-machine-paths.ts` holds the code to it |
-| `shipped-docs.ts` (`SHIPPED_DOCS`, `statShippedDoc`, `readShippedDoc`, `/v1/server`) | the base's docs agents read, `pi:<topic>` (the docs plugin's tools): the overview `docs/pi-roam.md`, the plugin guides, the guides they link and the references (`target-api`, `things`, `sessions` read by section only); each file in `package.json`'s `files`, read through the plugin-file reader at p4's own folder; a topic not in the list reads nothing. A shipped doc stands alone: its relative links name shipped files only, the rest are repository addresses (`test/shipped-docs.test.ts`) |
+| `shipped-docs.ts` (`SHIPPED_DOCS`, `statShippedDoc`, `readShippedDoc`, `/v1/server`) | the base's docs agents read, `pi:<topic>` (the docs plugin's tools): the overview `docs/pi-roam.md`, the plugin guides, the guides they link and the references (`target-api`, `things`, `sessions` read by section only); each file in `package.json`'s `files`, read through the plugin-file reader at p4's own folder (a doc answered whole within a plugin text's bound, `PLUGIN_TEXT_MAX`; a section-only one read as large as it is, `readOwnFile`, its sections each within that bound); a topic not in the list reads nothing. A shipped doc stands alone: its relative links name shipped files only, the rest are repository addresses (`test/shipped-docs.test.ts`) |
 | `applying.ts`, `apply-records.ts`, `base-code.ts`, `observed-plugins.ts`, `plugin-failures.ts` | the apply path, its record, base-change detection, the plugins view |
 | `page-plugins.ts`, `page-plugins-server.ts`, `web/page-plugins.ts` | the owner's pages' reports of web facets that failed to load there, into the plugins view's failures |
 | `links.ts`, `route-recovery.ts`, `closing-link.ts`, `current-workers.ts` | open links per sign-in; restarts held against an unsettled start; each session's current worker |
@@ -52,15 +52,22 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
 ## The command, its sockets, a Pi's directories
 
 - **A Pi's directories** (`files.ts`): config (`pi.json` and the other config files, read by the config reader and
-  never written, target §28; the owner's plugin root; a logical path, never made real or made; the commands plugin's
-  `keybindings.json` still read through `ServerRuntime.configDir` until it moves onto `configFile`), data (stores,
+  never written, target §28, the commands plugin's `keybindings.json` among them; the owner's plugin root; a logical
+  path, never made real or made), data (stores,
   sign-ins, sockets, the port a Pi picked at its first start without a declared one, `port.json`:
   `ServerRuntime.dataDir`), state (the log: `stateDir`), cache (`cacheDir`), each where the platform puts that kind
   (`piDirsOn`: Apple's folders on macOS, the XDG base directories elsewhere; the config in `pi/server/<name>`, the rest
   in `pi/pis/<name>`), or one directory with `--dir`, and its plugin roots, resolved once (`PiDirs.plugins`): its
-  config's, then the family folder's (`pi/plugins`); `--dir` its own alone. The server's roots are them in order after
-  the built-ins, so a plugin of one name loads from the Pi's own (Chord's discovery takes the first root's and
-  reports the other as a problem).
+  config's, then the family folder's (`pi/plugins`); `--dir` its own alone. The server's roots are its root set
+  (`root-set.ts`, `rootSetOf`, made from the device policy compiled before the start, `ServerOptions.policy`): the
+  shipped roots (required), the device policy's folders of repositories (required), the plugin sources' root (each
+  plugin's source and origin by its link, as the sources' list names it now), a test's own roots (required), then the
+  owner's roots in order, in one stack ("owner"), so a plugin of one name loads from the Pi's own and the other is
+  shadowed: listed apart, no problem (Chord's roots in a stack, `discovery.shadowed`: a row of its own, shadowed by the
+  Pi's own row, or by its broken folder's path; a broken own copy keeps the name, its problem shown).
+  Under the device policy's `ownFolder: false` neither owner root is made or discovered. `rootSet.sourceOf` and
+  `problemSource` say where a plugin or a discovery problem comes from (shipped, the admin's, an owner's source, an
+  owner's folder, a test's), by its listing root and link, never by its path.
   The layout is shared by every Pi tool and stated once in pi-env's `docs/paths.md`; its fixture
   `docs/platform-paths.json` pins `piDirsOn` (`test/files.test.ts`). On macOS no variable is read: the Mac app,
   started from Finder, would not see them. The supervisor's server opens the real paths the command resolved
@@ -127,7 +134,7 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
   `backup-list` and `backup-restore` (`plugins/backup/commands.ts`) restore it; the server restarts into it and the
   restored owner's link is printed. The command calls them by name over the Pi's socket (`ServerCommands`): the base
   imports no plugin's module. With `--from` the command first refuses a data directory that holds anything: it makes
-  a new Pi only (a Pi with no session yet may hold projects, notes, people and settings).
+  a new Pi only (a Pi with no session yet may hold projects, documents, people and settings).
 - **Failures:** one nobody awaits goes to `reportError` (stderr; `<state directory>/logs/server.log` for a background
   server).
   `storage_failed` closes the server, which exits non-zero; the supervisor starts it again.
@@ -238,22 +245,53 @@ disk; no older copy exists), after 1, 2, 4, 8 and 16 s, logged "the server died 
 again in 1000 ms (1 of 5)", then "... giving up". The start that serves gets the failed ones (`FAILED_STARTS`,
 `ServerRuntime.failedStarts`): `p4 status`' "failed starts" row and the agents' restart answer say them, with the log.
 
+**The start result** (`src/start-result.ts`). A server tells its supervisor over IPC `{ kind: "listening", port }` once
+it listens (the picked port kept first: only that message counts as served) or `{ kind: "start-failed", failure }`
+before it exits (it exits only once the message is sent). `StartFailure` is `{ code: "config" | "policy" | "sources" |
+"plugins" | "port" | "other", problems: { path?, at?, text }[] }`, value-free: the config reader's refusal (the file,
+the place in it, why), a busy port, the required plugins' (`plugins`: a required plugin missing, refused, denied or
+without a facet its job needs, or one that failed to start, by name; what it threw only to the log), or "the server
+failed to start; see the log" (the error itself only to the log).
+The supervisor keeps a start's failure in the Pi's state folder, `start.json` (`{ "v": 1, "at", "failure" }`, version
+1, stable: the Mac app reads it from `p4 paths --json`'s `state`), before it releases its socket, and removes it once a
+start listens; a start that said nothing leaves none. `p4 start` (`untilRunning`) waits while the server answers
+`starting` and prints each new step of it (`ServerStatus`'s `step`: "opening the store", "loading the plugins"; a
+long step says itself), fails with the kept failure's lines and the log once the supervisor is gone, and after 30 s
+with no answer at all (`START_MS`) says it is still starting, never that it failed. `p4 status` of a stopped Pi prints
+a kept failure. A foreground `p4 server` prints the problems to stderr and exits 1.
+
 **One apply path:** `ServerRuntime.apply`, behind `p4 apply`, `ControlPlugins`' `apply()` and `testServer.apply` (and
 the agents' `pi__control__plugins__apply`).
 One at a time; a requester's abort counts only before the rollout's first step; recorded in
 `server/last-apply.json`. Base files are recorded at the first apply or once the owner holds `ControlPlugins`.
 
-**One ordering point for what runs** (`src/plugin-changes.ts`, `PluginChanges`): Apply and a plugin source's
-publication (`ServerRuntime.plugins.change({ kind: "source", sources, publish })`) take turns, one at a time, each to
-settlement, starting once the plugins loaded. A caller aborted before its turn drops its change (nothing written);
+**One ordering point for what runs** (`src/plugin-changes.ts`, `PluginChanges`): Apply, a switch
+(`ServerRuntime.plugins.change({ kind: "switch", request })`) and a plugin source's publication
+(`ServerRuntime.plugins.change({ kind: "source", sources, publish })`) take turns, one at a time, each to settlement,
+starting once the plugins loaded. A switch is checked whole at its turn against the rows listed now (`proposalFor`, and
+each named plugin's scope: a name two folders claim, or whose folder moved, is refused `identity`); refused, nothing is
+written. Else it is written to the selection store and taken by the selection (the next discovery chooses by it), and
+each named plugin whose wanted state differs from what runs, or that is still owed, is owed in the latest direction
+(`OwedState.plugins`): its removal while some kind runs its folder, its start while a kind of its facets doesn't (a kind
+with no set yet runs nothing). An enable is paid once, for each kind of its facets, the facet the rollout built is a
+script that reached every host of the kind (a kind's first set too), or, not built by it, the kind runs its folder; a
+removal once no kind runs its folder and a removal the rollout shipped reached every host of each kind of its facets.
+Each listed plugin's switch from the selection's inputs now, whatever is owed or delivered, is published at each
+commit and each installed discovery (`ServerRuntime.plugins.projection`): the Plugins page, `p4 plugin list` and the
+agents' list show it, so a committed switch shows at once, also one whose rollout failed. A caller aborted before its turn drops its change (nothing written);
 from its turn on a change runs in the server's own context: `publish` (its checks, the transaction, the links), the
 repositories it published owed (`ServerRuntime.plugins.owed`, followed), a rollout of everything owed, and an answer
-(`ChangeAnswer`): `delivered`, or `owed` with the record and why. A repository is paid by a rollout (this change's,
-a later one's or an Apply's) that stopped at no step, failed no host and failed none of its plugins (Chord names
-`<repository>` or under `<repository>/`). Until the targeted apply lands
-([ERNDL-1666 Turn any plugin off and on in Pi's Settings](https://linear.app/earendil/issue/ERNDL-1666)), a change's
-rollout is the full apply (`Applying.start`): it ships every other pending edit too, so nothing may rely on a source
-change shipping only its own repository.
+(`ChangeAnswer`): `delivered`, or `owed` with the record and why. What is owed is kept in memory: a restart forgets
+it, and pays it, since the start loads what is listed. A repository is paid by a rollout (this change's, a later one's
+or an Apply's) that stopped at no step and delivered each of its plugins (Chord names `<repository>` or under
+`<repository>/`), per kind: every facet of theirs it built is a script (a failed build is never paid, also where no
+host of its kind runs, so no host failed) that reached every host of its kind (the rollout's evidence, `deliveryOf`,
+`src/delivery.ts`), and no kind still runs one of theirs it removed or rebuilt without a facet of that kind (the record
+of what each kind runs after the rollout, `src/applied-plugins.ts`: a kind whose step failed keeps the old facet, a
+kind that never ran the plugin has nothing to remove). A change's rollout is a targeted apply (`Applying.applyOnly`,
+Chord's `applyOnly`, recorded as `ApplyRecord.scope`: a switch's plugins, a publication's sources): it builds and
+removes only what is owed, the owed plugins' folders (every copy claiming the name, and any a kind runs under it) and
+every plugin under an owed repository, never another pending edit; Apply ships everything and pays what it delivered.
 
 **A hung recording never holds an apply for good** (`BASE_RECORD_MS` in `src/base-code.ts`, 3 minutes; on an idle
 machine each recording takes about 0.4 s, the worst in the gates 50 s): a Node base's scan past it has its base child
@@ -271,47 +309,134 @@ any plugin loads, live in the base's local `pi.plugin-state.store` (`PluginState
 file (`readSelectionStore`), after a staged restore is taken: no facet is served before the first discovery, which
 the selection filters. Each table's record in Chord's catalog is checked first, with Chord's own refusals; the columns
 read keep their meaning at every version ([data.md](data.md) "Read before Chord: the selection store"). Turning
-plugins off and on reads and writes it: [ERNDL-1666 Turn any plugin off and on in Pi's
+plugins off and on writes it: [ERNDL-1666 Turn any plugin off and on in Pi's
 Settings](https://linear.app/earendil/issue/ERNDL-1666), planned.
 
+**Which plugins load** (`src/selection-hook.ts`, Chord's `select`): every discovery is judged before Chord installs it,
+in one order: the manifest's rules (`PluginSelection.judge`), the plugin sources' verdict (ERNDL-1737's place), the
+required set (`requiredVerdict`, `src/required-plugins.ts`, target §21 "Required plugins": its refusal fails the
+discovery; a targeted apply's scope reaches it in its discovery's context, `TARGETED_APPLY`), the
+identity a targeted apply was made for (`src/captured-identity.ts`: for each target, a switch's owed plugin by its
+name or Check again's folder, the folder holding it and the other folders claiming its name, captured when the apply
+is asked for and carried in that apply's context alone; a target held or claimed otherwise now refuses the discovery,
+nothing built; a target refused at the capture rolls nothing out), then the
+switches (`selectionOf`, `src/plugin-switches.ts`:
+the stored switches, the Pi's `pi.json` `plugins.off` and `plugins.on` live, the device policy's deny as the start read
+it). Each `pi.json` state the reader publishes queues a turn of the change queue, which takes the newest generation then
+(one taken already is not taken again), reports its entries (`pi.plugin-state`, `src/plugin-state-report.ts`: applied,
+waiting for a plugin of that name, or not applied with why; an empty report for a generation without them) and owes and
+rolls out each listed plugin whose effective on or off it changed. A chosen
+plugin that isn't selected is excluded: listed, never built or loaded on any host, its row's switch saying why. A
+discovery that can't be judged is refused before Chord installs it. The judgement is kept with the choices it answered,
+so the rows (`ObservedPlugins`) are the judgement of the discovery Chord installed. Every other folder claiming a name
+turned off (a shadowed shared copy, a refused duplicate) is excluded too, so an off name never runs through a second
+copy: every refused folder is excluded with its refusal, every folder the Pi's own copy of its name shadows with what
+shadows it (a copy Chord shadowed was never handed to the hook: no choice names it). A refused folder of a root
+required as a whole but Pi's own (a test's tested root, an admin's folder of repositories) refuses the discovery: the
+start fails naming it, an apply ships nothing (such a folder may hold no name the required set could name). A refused
+folder of the shipped roots is a row like any other: the required set judges it by its name (a required plugin held
+only by a refused folder refuses the discovery; another is excluded, listed refused).
+What other plugins contribute to an excluded plugin's registries, and wait for of its types, is expected: the server's
+host reporter drops `registry_undeclared` and `unbound_long` about a name of a plugin excluded on purpose
+(`aboutExcluded`, `src/excluded-names.ts`), the names read at each report from the installed discovery's rows
+(`excludedNames`, the rule `OffPlugins` tells the pages too); each worker's reporter does the same with the names its
+runner sends (`ServerRuntime.excluded()`, with its start and, when a rollout finds them changed, as a message of their
+own: an exclusion of a plugin with no worker facet changes no worker script, so no reload carries it), and the page's
+with the names of `OffPlugins` (`src/web/quiet-reports.ts`: the two reports held until its first value after the
+start and after each loss of the link, then judged; a hold that fails or ends reports what it held). A name a plugin
+serves outside its own prefix stays reported.
+
 **Plugin sources** (`src/plugin-sources/`): what people write as a source (`source.ts`: the grammar, the lossless
-request, keys, labels, symlink names), versions (`versions.ts`, semver in the base, which facets can't import), and the
+request, keys, labels, symlink names; `placeSource`: a folder source placed at its real path, the one its key,
+request and label are made of, for a request, a staging and each `pi.json` generation's entries alike; a folder that
+can't be looked at, for any reason, keeps its written path and is refused by the staging with the reason, never
+failing the start, the file's follow or a request), versions (`versions.ts`, semver in the base, which facets can't import), and the
 inert preview (`staging.ts`, `stage`): a source's target resolved (npm's newest version within the want whose
 `@earendil-works/p4` peer range admits this p4; a git ref exactly, through `git ls-remote` with full ref names) and
 fetched into an owned copy under `<data>/plugin-copies/<id>/` (`.p4-copy` written first, Chord's `fetchPlugin` writes
 `package/`, `copy.json` last), walked before anything reads it (regular files and folders only, at most 100,000 entries
 and 256 MiB), then discovered under its final link name and read: each plugin's manifest and maker as the selection
-reads them, each package's p4 peer range and dependencies (no host package), no `.npmrc` at an install top. Nothing of
-the package runs and no dependency is installed. npm runs as `[node, npm-cli.js]` from Node's own distribution beside
-`process.execPath`; git and tar from the system, each checked once per process. The commands (`commands.ts`) run in
-their own process group, killed and awaited at their deadline (30 s for metadata, 10 minutes for a fetch) or on abort;
-their output goes to the server's log only. The disk (`disk.ts`): the sources root under `<data>/plugin-sources/` holds
+reads them, each package's p4 peer range and dependencies (no host package, at any install top either), no `.npmrc`
+at an install top; no text the preview shows from the package (a manifest's fields, a warning) holds a control
+character. Nothing of the package runs and no
+dependency is installed. npm runs as `[node, npm-cli.js]` from Node's own distribution beside `process.execPath`; git
+and tar from the system, each checked once per server (a check its caller stopped is not kept). The commands
+(`commands.ts`) run in their own process group (on Windows their process tree, through a bounded `taskkill`), killed
+and awaited, the killer too, at their deadline (30 s for metadata, 10 minutes for a fetch) or on abort; their output
+goes to the server's log only, its last 64 KiB, terminal controls stripped, as everything the sources log. A staging
+that throws is a failed attempt like any other, one its caller stopped none. The disk (`disk.ts`): the sources root under `<data>/plugin-sources/` holds
 one link per source (a directory junction on Windows), published under a hidden temporary name and renamed over the old
-one; the copies under `<data>/plugin-copies/`; p4 deletes only a link with a reserved name (never its target) and a copy
-holding `.p4-copy`; the sweep deletes every such copy no link points at. The effective list (`effective.ts`): the
-admin's sources, `pi.json`'s and the app's merged by key, admin over file over app, each with its record's case
-(current; exact recovery of the running artifact when its copy is gone; a changed request to resolve; the app's approved
-artifact back once the file dropped it; dropped), an owner's copy never serving the admin's; `byLink` answers a plugin's
-source by its link's name. The start's plan (`start.ts`): pending intents judged against the list first, then the links
-to make, the missing folders and the startup commit's record changes. The base's object (`plugin-sources.ts`,
+one; the copies under `<data>/plugin-copies/` (both private, `sourceDirs` in `files.ts`; `p4 paths` names them
+`sources` and `copies`); p4 deletes only a link with a reserved name (never its target) and a copy
+holding `.p4-copy`, and never replaces or removes something at a link's name that is no link (the start leaves it and
+logs it); only `ENOENT` counts as nothing there. A copy counts only whole and exactly (`copyHolds`: its `package/` there,
+its record naming the record's source and exact artifact, its dependencies installed). The sweep deletes every owned
+copy no link points at but those being staged (each kept from the moment its folder is made) and those a record names
+(a running copy or a pending target whose link is blocked, retried later), asked at each deletion (a staging begun
+during the inventory is kept), and nothing at all when it can't list the root, the copies or a link. The effective list (`effective.ts`): the
+admin's sources (but its folders of repositories, each a root of its own in the root set, never also linked),
+`pi.json`'s and the app's merged by key, admin over file over app, each with its record's case
+(current; exact recovery of the running artifact when its copy is gone, or of a committed target for the same request;
+a changed request to resolve, also when the record is another layer's; the app's approved artifact back once the file
+dropped it, the file's copy stopped; dropped), an owner's copy never serving the admin's; a `pi.json` never read whole
+keeps its sources as recorded. A listed source's `running` is what may run now; a record no layer lists is listed
+`dropped` (its link's name and revision) until a `follow` without a stage made against that revision unlinks it and
+deletes it. A `follow` takes exactly the artifact its case names (exact recovery, an unshadowing), a staged one for a
+source no longer listed is refused (its copy discarded), one without a stage links only what may run, as its case names it and whole (never a copy or folder that is gone; an
+unshadowed source whose approved artifact isn't fetched has the file's copy stopped, the approved artifact its exact
+target; one whose approval is on disk already makes the record the app's again, no link changed), and a refused one
+is remembered as the source's failed state for the inputs it was made against. A failure counts only for the listed
+request's inputs now (a stale one, or one of another request, never replaces it), and a stop that leaves the source
+waiting for its artifact keeps it. A superseded pending removal (the file's copy stopped, its key still the app's)
+keeps the record's exact approval. `byLink` answers a plugin's source by
+its link's name. The start's plan (`start.ts`): pending intents judged against the list first (a pending target
+promoted only whole: a copy holding it, a folder source's folder there), then the links to make, the missing folders
+and the startup commit's record changes; a link something else occupies isn't made, so its source runs nothing and
+its pending target isn't promoted. A publication's parts (`publication.ts`): each change planned against one snapshot
+of the list (`plannedChange`), its link action, what a failed flip leaves; the rows and reports (`listing.ts`); the
+update checks (`update-check.ts`). The base's object (`plugin-sources.ts`,
 `ServerRuntime.plugins.sources`): at the start, after a staged restore is taken and before the store opens, the records
 are read below Chord (`readSelectionStore`), the list made from them and `pi.json`'s boot state, and the sources root
-made to match what may run; the sources root is a plugin root between the shipped and required roots and the owner's
-folders. The startup commit is the change queue's first turn (queued before the plugins load): the plan's record changes
-in one transaction, then the sweep, and only then is the list `ready` (`starting` before). After the start, `pi.json` is
-followed: each generation makes the list again, republished and reported (`pi.plugin-sources`: each
-`/plugins/sources/<i>` applied, held, waiting or not applied, value-free). Every change of a record goes through
-`submit`: a staged copy's dependencies installed first (never a folder source's), then at its turn of
-`ServerRuntime.plugins.change` its `publish` checks each change again against the list then (still listed or not, the
-record's revision, the request, admission, the `pi.json` generation) and judges the batch's plugins with the plugins
+made to match what may run; the sources root is a plugin root of the root set, after the shipped roots and the
+device policy's folders, before a test's and the owner's. The startup commit is the change queue's first turn (queued before the plugins load): the plan's record changes
+in one transaction fenced by the `pi.json` generation the plan was judged on (a plan `pi.json` overtook is made again
+from the list then, its changed links owed to the queue's rollout under their sources: the startup change declares
+every record's link, dropped ones too), then the sweep, and only then is the list `ready`
+(`starting` before); the server's close cancels it quietly (no error, the list left `starting`); a failed one is
+logged, sweeps nothing and leaves the list `starting` until the next start. After the start, `pi.json` is
+followed: each generation makes the list again, republished and reported (`pi.plugin-sources`, a reporter
+`PiConfigFile` declares, so `p4 config check` waits for it: each `/plugins/sources/<i>` applied, held, waiting or not
+applied, value-free; one the device policy's entry shadows not applied; a failure of what the entry asks now reported
+again under the generation then, an older one ignored). Chord's marks are followed too: a folder source whose
+dependencies Chord marks for install is listed `deps_changed` without a change of the source. Every change of a record goes through
+`submit` (one change per source in a batch: a second is refused before anything installs, and never takes a copy
+the first keeps; stopped before its turn, it discards every copy of its batch once, those it didn't reach too): a staged copy's dependencies installed first (never a folder source's),
+then at its turn of `ServerRuntime.plugins.change` its `publish` checks each change again against one snapshot of the
+list then (still listed or not, the record's revision, the request, admission, the `pi.json` generation, the staging's
+`against` as the staging began, its `pi.json` generation the entry's now in both directions (a file's entry gone or
+come); a follow of a source current already takes nothing staged; a folder source read again in place, refused when it no longer reads as its preview
+showed: its plugins, their manifests, its peers; a copy refused unless still whole, `copyHolds`) and judges the batch's plugins with the plugins
 found now by the selection's rules (`candidates.ts`: each changed source's old plugins left out, its staged ones in
 under their final names; a change whose plugin wouldn't be chosen is refused and the rest judged again until nothing
-more drops), commits the passing ones in one transaction (`publishSources`, fenced by the generation in the
-transaction's check), and flips their links; a failed flip keeps the commit and marks the record pending, and on Windows
-a replaced or removed link waits for the next start. Only repositories whose link changed are owed; the queue's rollout
-delivers them. The rest (the required plugins' part of the candidate check, the selection's part, the start's
-device-policy installs, the update checks' schedule and the surfaces): [ERNDL-1737 Install plugins from npm, git or a
-local folder](https://linear.app/earendil/issue/ERNDL-1737), planned.
+more drops), commits the passing ones in one transaction (`publishSources`, fenced by the snapshot's generation in the
+transaction's check, an app's own change too), and flips their links. From its turn's start the publication owns the
+staged copies (it discards each it doesn't commit; a caller that stops waiting undoes nothing). A failed flip keeps the
+commit and marks the record pending (a failure to write that mark is logged, the publication kept): what ran before
+stays its running artifact when it was the same layer's (another layer's copy is no fallback), the committed one
+its target, and a `follow` without a stage flips it again while that
+change still stands (the record's layer and request the effective ones). On Windows a replaced or removed link (a
+removal, a drop, a relink) waits for the next start, recorded as the pending change with the layer it is for. A link
+already pointing where it should is no change. Only repositories whose link changed are owed; the queue's rollout
+delivers them. The owner's way to them is the control plugin's `pi.control.sources` (target-api §21, "Plugin
+sources"), with `p4 plugin install|remove|update|retry|check-updates|sources` and the agents' tools on top; `p4 plugin
+new` and the agents' `new` add a scaffolded repository through the same add (`ServerRuntime.newPlugin`, then `add`:
+`plugins/control/new-plugin.ts`). The rest (the required plugins' part of a change's candidate check, the selection's
+part): [ERNDL-1737 Install plugins from npm, git or a local folder](https://linear.app/earendil/issue/ERNDL-1737),
+planned. The start installs and links the device policy's own sources before discovery (`SourcesBase.prepare`),
+refusing the start (`SourcesRefused`) for one it can't install with no earlier copy of the device policy's serving; a
+provisional one that would break the set goes back to its earlier copy before anything loads, and one whose plugins
+fail to load is marked so the next start serves the earlier copy. The
+Plugins page's source parts are the chrome's (target-api §21, "Plugin sources").
 
 ## The API surface
 

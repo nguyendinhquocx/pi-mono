@@ -18,6 +18,7 @@ export const catalog = {
 		unknownError: "Etwas ist schiefgelaufen.",
 		notReachable: "Dies ist von hier aus nicht erreichbar.",
 		tickPresent: "Anwesend",
+		tickRequest: "Anfragen",
 		tickMake: "Erstellen",
 		tickMove: "Verschieben",
 		tickHide: "Deaktivieren",
@@ -25,6 +26,19 @@ export const catalog = {
 		tickShare: "Teilen",
 		tickSetHome: "Startseite für alle festlegen",
 		tickChange: "Gruppe verwalten",
+		requestPlaceUnavailable: "Der Arbeitsbereich ist nicht verfügbar.",
+		requestAskerUnavailable: "Die anfragende Person ist nicht mehr verfügbar.",
+		requestTypeUnavailable: "Dieser Anfragetyp ist nicht verfügbar.",
+		requestLifetime: "Die Anfrage kann nicht so lange offen bleiben.",
+		requestRecipients: "Mindestens eine der ausgewählten Personen darf diese Anfrage nicht beantworten.",
+		requestNobody: "Niemand darf diese Anfrage beantworten.",
+		requestQuorum: "Diese Anfrage benötigt mehr Antworten, als es Empfänger gibt.",
+		requestSettled: "Diese Anfrage ist bereits abgeschlossen.",
+		requestExpired: "Diese Anfrage ist abgelaufen.",
+		requestNotReadable: "Diese Anfrage ist nicht mehr verfügbar.",
+		requestInputInvalid: "Die Angaben zur Anfrage sind ungültig.",
+		requestAnswerInvalid: "Die Antwort ist ungültig.",
+		requestChooseAnswer: "Wähle eine der angebotenen Antworten.",
 		notOffered:
 			"Diese Person kann hier nicht hinzugefügt werden: Weise ihr zuerst eine Rolle an einem gemeinsamen Ort zu oder lade sie ein.",
 		groupNotOffered:
@@ -34,6 +48,7 @@ export const catalog = {
 		ownersOnly: "Nur Eigentümer können das tun.",
 		ownerNotRemoved: "Eigentümer können hier nicht entfernt werden.",
 		personPluginManaged: "Diese Person wird von einem Plugin verwaltet.",
+		personLocallyManaged: "Diese Person wird in Pi verwaltet.",
 		machineOwnerStays: "Der eigene Eigentümer dieses Pi bleibt Eigentümer: Der Eigentümer-Link meldet ihn an.",
 		fromAboveOnly: "Nur geerbte Dinge können hier deaktiviert oder aktiviert werden.",
 		staysPrivate: "Dies bleibt privat, solange seine Agenten außerhalb davon eine Rolle haben.",
@@ -121,6 +136,40 @@ export const catalog = {
 		policyBadMatcher: "Keine Webadresse mit Host: Die Art ist nicht verfügbar.",
 		policyWorkspaceKind: "Arten von Arbeitsbereichen können nicht eingeschränkt werden.",
 		policyNotRestrictable: "Diese Art kann nicht eingeschränkt werden.",
+		policyValueNotSeeded: "Werte und Sperren gibt es nur für eine Art, von der Pi ein Ding hält.",
+		policyNoSuchField: "Diese Art hat kein solches Feld.",
+		policyFieldInvalid: "Kein gültiger Wert für dieses Feld.",
+		policyNoLock: "Diese Art nimmt Werte, aber keine Sperre.",
+		policyNotAThing: 'Kein Name eines Dings: Schreibe "<kind>:<key>" oder "<kind>".',
+		policyFieldOverridden: (by: string): string =>
+			by === "admin"
+				? "Stattdessen durch die Geräterichtlinie gesetzt."
+				: by === "organization"
+					? "Stattdessen durch die Richtlinie deiner Organisation gesetzt."
+					: "Stattdessen in pi.json gesetzt.",
+		policyPushUnanswered: "Die Übernahme wurde nicht abgeschlossen.",
+		policyNeedsRuns: (field: string): string =>
+			`Bei dieser Art lässt sich nur das Anlegen verbieten: nichts zu ${field === "deny" ? "verbieten" : "erlauben"}, daher ist sie nicht verfügbar.`,
+		policyKept: (by: string) =>
+			by === "pi"
+				? "Von pi.json gehalten."
+				: by === "organization"
+					? "Von der Richtlinie deiner Organisation gehalten."
+					: "Von der Geräterichtlinie gehalten.",
+		policyKeptInside: (by: string) =>
+			by === "pi"
+				? "Etwas darin wird von pi.json gehalten: verschiebe es zuerst hinaus."
+				: by === "organization"
+					? "Etwas darin wird von der Richtlinie deiner Organisation gehalten: verschiebe es zuerst hinaus."
+					: "Etwas darin wird von der Geräterichtlinie gehalten: verschiebe es zuerst hinaus.",
 		renameFailed: (why: string) => `Das hat nicht funktioniert: ${why}`,
+		textTooLong: "Der Text wäre länger als erlaubt.",
+		textUnconfirmed:
+			"Bearbeitungen, während diese Seite lange weg war, konnten nicht bestätigt werden und wurden nicht übernommen.",
+		textSplitsCharacter: "Eine Ersetzung würde ein Zeichen teilen.",
+		textMoved: "Der Text wurde inzwischen neu geordnet: versuche es erneut.",
+		textAgent: "Agent",
+		textNotFound: "Der zu ersetzende Text steht nicht im Text.",
+		textNotUnique: "Der zu ersetzende Text steht mehrmals im Text.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;
