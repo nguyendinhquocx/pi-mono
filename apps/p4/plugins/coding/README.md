@@ -42,18 +42,20 @@ return workspace;
 ```
 
 ## For people
-- **The rail** (a sidebar on a desktop, a drawer behind ☰ or a swipe on a phone): "+ New" starts a session at the
+- **The rail** (a sidebar on a desktop, a drawer behind the left button or a swipe on a phone): "+ New" starts a session at the
   rail's root, its ⋯ offers New Project and the other kinds recommended there, and New Thing…; the search (magnifier)
-  finds sessions by title and messages by text. **Inbox** sits below the toolbar and counts requests waiting for
-  you. Next come **Pinned** (your pinned sessions, newest activity first) and the tree from the root, each place's
-  sessions newest first, then its places by name. The root's **Archive**
-  lists archived places and sessions with Restore and Delete.
+  finds sessions by title and messages by text. **More sessions** below the matching titles shows the next twelve.
+  Below the toolbar are **Pinned** (your pinned sessions, newest activity first) and the tree from the root, each
+  place's sessions newest first, then its places by name.
+  **Inbox** counts requests waiting for you and sits just below the tree, directly above **Archive**, which lists
+  archived places and sessions with Restore and Delete. In the phone bar shared with Radius, Inbox is in the
+  menu on the right instead. A dot on the menu means you have requests waiting.
 - **A row's menu** (right click or ⋯; on a phone ⋯): Pin or Unpin, Open in <app>, New in <place>…, Rename, Move…,
   Copy link, Share…, Disable here or Enable here (a thing from above), plugins' items, Settings, then apart Archive and
   Delete…. Each only where your role allows it.
-- **The rail's foot** has Collapse on desktop, Things to show each level's things, and Settings to open or close
-  Global settings. The collapsed sidebar keeps Inbox and Settings above Expand. The sidebar's width and collapse
-  are kept per person on the device.
+- **The rail's foot** has the Pi mark on the left, with Collapse beside it on desktop. On the right, Things shows
+  each level's things and Settings opens or closes Global settings. The collapsed sidebar stacks Inbox, Settings and
+  Expand above the mark. The sidebar's width and collapse are kept per person on the device.
 - **The start screen** ("What do you want to do?"): its Where says where the session is made and works: "Work without
   a project" (a scratch folder), "Work in <folder>", or "Work on <project>", with Change folder. Pick the model, write
   the first message and Send: the session is made and the message is its first input. Attached files upload into the
@@ -63,7 +65,12 @@ return workspace;
   the next session at that level.
 - **A session's area**: the transcript (Chat) and the views opened beside it (Files, Terminals, things) in a pane grid
   you drag, split and resize, kept per session; on a phone one view under a strip of tabs. "+" after a pane's tabs
-  opens a view; the layers button brings back a thing not shown.
+  opens a view; the layers button brings back a thing not shown. In a session frame with a header, **Things · N**
+  opens the list of things in that session in a popover on desktop or a sheet on a phone.
+- **Share**, at the right above the composer, shows who else has the session open. A blue dot marks their names:
+  “Ann, Kim” or, with more people, “Ann + 2 others”. When nobody else is here, Share counts the people and groups
+  given access directly on the session. If there are none, only people who can share see the grey invitation icon.
+  A lock marks a Private session. Open Share to see the full list, with the people here now first.
 - **Settings**: a place's or thing's Settings show in the app's main area, reached from a row's ⋯ Settings or Cmd+K's
   Open settings.
 - **Inbox** opens in the main area. **Waiting for me** groups requests by workspace. **History** appears when

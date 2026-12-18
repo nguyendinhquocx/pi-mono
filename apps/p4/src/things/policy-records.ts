@@ -13,8 +13,20 @@
 // field's removal reads as absent (a field named again is pushed again even while the delete waits), and a receipt of a
 // step older than its field's removal is refused (an answer from before a re-add). A removal is forgotten once nothing
 // older than it is left: no row, no receipt and no step of that kind from before it.
+// A kind's steps run one at a time across its pushers, each under a claim its pusher names: a step of a registration
+// gone (its plugin reloaded or removed while it pushed) ends, its answers kept, before the next registration's step
+// reads the records, so a field it pushed is never pushed again over a person's later edit. The pusher ends its claim
+// whatever came of it (a cancelled wait, an answer it never received), so no claim is left behind.
 
-import { type Context, type JsonValue, type KindName, query, type TableOf, type Tx } from "@earendil-works/p4/v1";
+import {
+	awaitWithContext,
+	type Context,
+	type JsonValue,
+	type KindName,
+	query,
+	type TableOf,
+	type Tx,
+} from "@earendil-works/p4/v1";
 import { isRestoreRefusal } from "./restores.ts";
 import { PolicyPushed } from "./tables.ts";
 
@@ -26,6 +38,9 @@ export type Receipt = { readonly value: JsonValue; readonly generation: number }
 
 /** A transaction through the store's restore gate. */
 export type GatedTransact = <T>(body: (tx: Tx) => Promise<T>, ctx: Context) => Promise<T>;
+
+/** Why a claim's wait for its kind's turn stopped: the claim was ended (its pusher gave it up). */
+const CLAIM_ENDED = new Error("things: a push step's claim ended before its turn");
 
 /** The pushed values of one store attempt (see the file's head). */
 export class PushRecords {
@@ -39,9 +54,14 @@ export class PushRecords {
 	readonly #removed = new Map<KindName, Map<string, number>>();
 	/** The fields the last install whose layers were known named, by kind. */
 	#named: ReadonlyMap<KindName, ReadonlySet<string>> = new Map();
-	/** The steps running, by kind: each step's generation, by its number. */
-	readonly #steps = new Map<KindName, Map<number, number>>();
-	#step = 0;
+	/** The steps running, by kind: each step's generation, by its claim. */
+	readonly #steps = new Map<KindName, Map<string, number>>();
+	/** The end of each kind's step running now, by kind: the kind's next step begins after it. */
+	readonly #ends = new Map<KindName, PromiseWithResolvers<void>>();
+	/** The claims waiting for their kind's turn: ending one stops its wait. */
+	readonly #waiting = new Map<string, (reason: unknown) => void>();
+	/** The waiting claims ended meanwhile: never taken, though their kind's turn came in the same turn. */
+	readonly #stopped = new Set<string>();
 
 	constructor(table: TableOf<typeof PolicyPushed>, transact: GatedTransact) {
 		this.#table = table;
@@ -56,20 +76,45 @@ export class PushRecords {
 	}
 
 	/**
-	 * A step of kind `kind` at `generation` begins: its number, what ends it (`endStep`). While it runs, a removal newer
-	 * than its generation is kept, so its receipts are refused.
+	 * Claim `claim` on kind `kind` at `generation` begins, once the kind's step running now ended (waited for under
+	 * `context`; ending the claim meanwhile stops the wait): what ends it is `endStep`. While it runs, a removal newer
+	 * than its generation is kept, so its receipts are refused. A context ended before the turn takes nothing. A claim's
+	 * name is its step's alone, never used again (a pusher names each step anew): the waits are kept by name.
 	 */
-	beginStep(kind: KindName, generation: number): number {
-		const step = ++this.#step;
-		rowsOf(this.#steps, kind).set(step, generation);
-		return step;
+	async beginStep(kind: KindName, generation: number, claim: string, context: Context): Promise<void> {
+		context.abortSignal?.throwIfAborted();
+		for (let running = this.#ends.get(kind); running !== undefined; running = this.#ends.get(kind)) {
+			const ended = Promise.withResolvers<never>();
+			this.#waiting.set(claim, ended.reject);
+			let stopped = false;
+			try {
+				await awaitWithContext(Promise.race([running.promise, ended.promise]), context);
+			} finally {
+				this.#waiting.delete(claim);
+				stopped = this.#stopped.delete(claim);
+			}
+			// Ended in the turn the kind's running step ended too: the turn isn't taken.
+			if (stopped) throw CLAIM_ENDED;
+		}
+		this.#ends.set(kind, Promise.withResolvers());
+		rowsOf(this.#steps, kind).set(claim, generation);
 	}
 
-	/** Step `step` of kind `kind` ended: the removals it kept may be forgotten. */
-	endStep(kind: KindName, step: number): void {
+	/**
+	 * Claim `claim` on kind `kind` ended: still waiting, its wait stops; running, the removals it kept may be forgotten
+	 * and the kind's next step begins; else (never taken, or ended already) nothing.
+	 */
+	endStep(kind: KindName, claim: string): void {
+		const waiting = this.#waiting.get(claim);
+		if (waiting !== undefined) {
+			this.#stopped.add(claim);
+			waiting(CLAIM_ENDED);
+		}
 		const steps = this.#steps.get(kind);
-		steps?.delete(step);
-		if (steps?.size === 0) this.#steps.delete(kind);
+		if (steps?.delete(claim) !== true) return;
+		if (steps.size === 0) this.#steps.delete(kind);
+		this.#ends.get(kind)?.resolve();
+		this.#ends.delete(kind);
 		this.#release(kind);
 	}
 

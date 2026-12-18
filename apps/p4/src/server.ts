@@ -46,6 +46,7 @@ import {
 	createPlugins,
 	discoverPlugins,
 	type FacetCache,
+	HostExports,
 	PluginError,
 	type PluginsDiscovery,
 	type PluginsError,
@@ -84,6 +85,7 @@ import {
 	type WorkerRunnerWrap,
 	WorkerRunnerWraps,
 } from "@earendil-works/p4/v1/server";
+import type { TelemetryContext } from "@earendil-works/pi-telemetry";
 import { mintedFolder } from "./api/v1/shared/ids.ts";
 import {
 	callerKey,
@@ -117,7 +119,7 @@ import {
 	takeStaged,
 } from "./files.ts";
 import { HOST_PACKAGES } from "./host-packages.ts";
-import { CHECKOUT, PLUGIN_API, ROOT, WEB_ENTRY } from "./install.ts";
+import { CHECKOUT, PLUGIN_API, PLUGIN_HOSTS, ROOT, WEB_ENTRY } from "./install.ts";
 import { A_DAY, INSTALLABLE_CSP, INSTALLABLE_HEAD, installableFiles } from "./installable.ts";
 import { SignInLinks } from "./links.ts";
 import { channelName, type ServerAnswer, type ServerStatus, serverSocket, takeSocket } from "./local-socket.ts";
@@ -127,7 +129,7 @@ import { type FileTurn, PluginChanges } from "./plugin-changes.ts";
 import { type BaseHost, PluginFailures } from "./plugin-failures.ts";
 import { pluginRootsToAvoid } from "./plugin-kit/roots.ts";
 import { scaffoldPlugin } from "./plugin-kit/scaffold.ts";
-import type { PluginPolicy } from "./plugin-policy.ts";
+import { deniedOf, type PluginPolicy } from "./plugin-policy.ts";
 import { PluginsPolicyView } from "./plugin-policy-view.ts";
 import { PluginSelection, type SelectionSnapshot } from "./plugin-selection.ts";
 import { nodeNpm } from "./plugin-sources/commands.ts";
@@ -140,7 +142,7 @@ import { ownRootsOf, rootSetOf, type ShippedRoot } from "./root-set.ts";
 import { RouteRecovery } from "./route-recovery.ts";
 import { SelectionHook } from "./selection-hook.ts";
 import { PluginStateStore, readSelectionStore, servePluginStateStore } from "./selection-store.ts";
-import { admittedSources } from "./source-admission.ts";
+import { admittedSources, admittedVerdicts } from "./source-admission.ts";
 import { type StartCheck, startCheck } from "./start-check.ts";
 import thingsServerFacet from "./things/server.ts";
 
@@ -193,6 +195,8 @@ export type ServerOptions = {
 	readonly workerIdleMs?: number;
 	/** p4's version, for the command's `status`. */
 	readonly version: string;
+	/** Where its host records telemetry (none by default): a test server's in-memory recorder, for counted work. */
+	readonly telemetry?: TelemetryContext;
 	/** Facets of the server's own besides the base's, loaded with them (the memory test's telemetry ingest). */
 	readonly facets?: readonly { readonly name: string; readonly facet: Facet<P4Principal> }[];
 	/**
@@ -205,6 +209,11 @@ export type ServerOptions = {
 	 * builds every facet (Chord's decision "A facet build cache for test harnesses").
 	 */
 	readonly facetCache?: FacetCache;
+	/**
+	 * The host packages' names plugin builds check ES imports against (a test harness's, shared by its process's
+	 * servers); the server's own over `PLUGIN_HOSTS` when absent.
+	 */
+	readonly hostExports?: HostExports;
 	/**
 	 * The API plugins build against (`PLUGIN_API` unless given): where `@earendil-works/p4/v1/<plugin>` contracts come
 	 * from. A test server whose built-in plugins are a copy gives one whose contracts are the copy's.
@@ -294,13 +303,15 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		runner: undefined,
 		applying: undefined,
 	};
+	// This device's home as given: the one the policy's folder labels were made with (`serve` compiles with it).
+	const givenHome = options.home ?? homedir();
 	let dirs: PiDirs;
 	let home: FolderPath;
 	let taken: Awaited<ReturnType<typeof takeSocket>>;
 	try {
 		// The owner's plugin roots the device policy lets load are checked before anything is made; the others never.
 		dirs = await openPiDirs(options.dirs, ownRootsOf(options.policy, options.dirs.plugins));
-		home = await homeFolder(options.home ?? homedir());
+		home = await homeFolder(givenHome);
 		taken = await takeSocket(serverSocket(dirs.data), context, (request) => answer(request, answering, context));
 	} catch (error) {
 		reader.close();
@@ -359,6 +370,8 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		// The owner's plugin roots the device policy lets load: made when missing, checked before each apply.
 		const ownRoots = ownRootsOf(policy, dirs.plugins);
 		for (const path of ownRoots) await madeRoot(path);
+		// A root that is another's folder refuses the start here, with its place and why (`UntrustedFolder`).
+		await rootSet.resolve(context);
 		const storeFile = join(dataDir, "server", "store.sqlite");
 		// The plugin sources' links made to match the records before discovery (read below Chord: the store is closed).
 		const sources = new SourcesBase({
@@ -398,15 +411,19 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		// The start's candidate check over the device policy's provisional links: every root discovered and judged as the
 		// first discovery will be, the required set over it.
 		const check: CandidateCheck = async (ctx) => {
-			await rootSet.resolve(ctx);
+			const listed = await discoverPlugins(roots, { kinds: Object.keys(KINDS) }, ctx);
+			// The roots resolved once, after the listing, for the root set and the selection alike.
+			const real = await rootSet.judging(listed, ctx);
 			// Made by the sources' prepare, before it checks.
 			const realSources = await realpath(sourcesRoot);
-			const snapshot = await selection.judge(await discoverPlugins(roots, { kinds: Object.keys(KINDS) }, ctx), ctx);
+			const snapshot = await selection.judge(listed, ctx, real);
 			const refused = new Map<string, string>();
 			for (const { candidate, verdict } of snapshot.verdicts)
 				if (candidate.plugin.root === realSources && verdict.kind === "refused")
 					refused.set(candidate.plugin.name.split("/")[0] ?? "", verdict.reason);
-			const judged = requiredVerdict(required, snapshot, policy, { kind: "all" });
+			// The required set over the plugins the selection would load: an owner's source the device policy doesn't admit
+			// satisfies no requirement. It is no refused link: it stays linked, refused by the selection, until admitted.
+			const judged = requiredVerdict(required, admittedSources(snapshot, rootSet, policy), policy, { kind: "all" });
 			return { refused, required: judged.kind === "refused" ? judged.error.problems : [] };
 		};
 		await sources.prepare(stored, options.config.boot, check, context);
@@ -428,6 +445,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			// One person, one caller on every device.
 			principalKey: callerKey,
 			store,
+			...(options.telemetry === undefined ? {} : { telemetry: options.telemetry }),
 			onError: (error) => {
 				if (starting && error.kind === "activation_failed" && error.object === HttpListener.name) {
 					unheard.reject(listenFailed(listen, error.failure.error.cause));
@@ -491,15 +509,18 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		// The root set follows the owner's roots' targets as discovery does: resolved again before each judgement.
 		const judged = {
 			judge: async (discovery: PluginsDiscovery, ctx: Context) => {
-				// The roots resolved once, for the root set and the selection alike.
-				return selection.judge(discovery, ctx, await rootSet.resolve(ctx));
+				// The roots resolved once, for the root set and the selection alike; a root moved since the listing refuses it.
+				return selection.judge(discovery, ctx, await rootSet.judging(discovery, ctx));
 			},
-			adopt: (snapshot: SelectionSnapshot) => selection.adopt(snapshot),
+			adopt: (snapshot: SelectionSnapshot) => {
+				rootSet.adopt(snapshot.discovery);
+				selection.adopt(snapshot);
+			},
 		};
 		const hook = new SelectionHook(
 			judged,
 			{
-				denied: policy.deny,
+				denied: deniedOf(policy),
 				file: fileSwitchesOf(options.config.boot),
 				switches: stored.switches,
 			},
@@ -523,6 +544,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 					// Where the page surface serves the plugins' web assets (a `?url` import, a stylesheet's `url()`).
 					publicPath: `${WEB_PREFIX}assets/`,
 					...(options.facetCache === undefined ? {} : { cache: options.facetCache }),
+					hostExports: options.hostExports ?? new HostExports(PLUGIN_HOSTS),
 					onError: (error) => options.onError({ kind: "plugins", error }),
 				},
 				context,
@@ -635,7 +657,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			policy,
 			places: reader.adminPlaces,
 			// The home its start compiled the policy with: the labels of its folders the same.
-			home: options.home ?? homedir(),
+			home: givenHome,
 			config: reader,
 			listed: { has: (name: PluginName) => plugins.rows().byName(name) !== undefined },
 		});
@@ -695,10 +717,13 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			// The device policy's file first: a start it would refuse is no restart, whatever the checkout; and again once the
 			// checkout's check answered (seconds), with every state of the file since judged.
 			startCheck: async (ctx) => {
+				ctx.abortSignal?.throwIfAborted();
 				const before = policyCheck(policyView.value);
 				if (before !== undefined) return before;
 				const checkout = await startCheck(CHECKOUT, ctx);
-				return policyCheck(await policyView.settled()) ?? checkout;
+				const after = await awaitWithContext(policyView.settled(), ctx);
+				ctx.abortSignal?.throwIfAborted();
+				return policyCheck(after) ?? checkout;
 			},
 			failedStarts: options.failedStarts,
 			log: serverLog(dirs.state),
@@ -751,15 +776,16 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 					return [...chosen, ...excluded.map(({ plugin }) => plugin), ...shadowed.map(({ plugin }) => plugin)];
 				},
 				candidates: () => plugins.snapshot.verdicts.map(({ candidate }) => candidate),
-				// The required set as the batch would leave it: the discovery's problems under a changed link no longer count.
+				// The required set as the batch would leave it, over the plugins the selection would load (an owner's source the
+				// device policy doesn't admit satisfies nothing): the discovery's problems under a changed link no longer count.
 				required: (verdicts, links) => {
 					const { discovery } = plugins.snapshot;
 					const problems = discovery.problems.filter(
 						({ root, entry }) => root !== realSources || entry === undefined || !links.has(entry),
 					);
-					const verdict = requiredVerdict(required, { discovery: { ...discovery, problems }, verdicts }, policy, {
-						kind: "all",
-					});
+					const admitted = admittedVerdicts(verdicts, rootSet, policy, links);
+					const projected = { discovery: { ...discovery, problems }, verdicts: admitted };
+					const verdict = requiredVerdict(required, projected, policy, { kind: "all" });
 					return verdict.kind === "refused" ? verdict.error.problems : [];
 				},
 				marks: plugins.marks,

@@ -5,9 +5,10 @@
 // (pressed again, or Escape, folds them; opening another's folds them too, so one is open at most); while signing in
 // the same skeleton holds "Waiting for you to sign in…" (none while a step under it asks for a key or shows a code)
 // and a ghost Cancel, focus on it (Cancel puts the button back and focuses it; the ring shows there only when the
-// press was the keyboard's); signed in, how many models came. A signed-in built-in provider is made in Pi here; Radius
-// makes its own models provider once the Pi is signed in (no Radius card without the Radius plugin's thing).
-// `onSignedIn` hands the flight its source, the card's mark.
+// press was the keyboard's); signed in, how many models came. A signed-in built-in provider is made in Pi here; Radius's
+// card is Radius's own sign-in (`RadiusSignIn`), which signs the Pi in, Radius then making its models provider (no Radius
+// card without the Radius plugin's thing); signed in with Radius's models off, its press opens Radius's Settings
+// instead. `onSignedIn` hands the flight its source, the card's mark.
 
 import type { IdOf, KindName, WorkspaceId } from "@earendil-works/p4/v1";
 import { type AttemptId, flowOf } from "@earendil-works/p4/v1/auth";
@@ -23,11 +24,18 @@ import {
 	PublicIcon,
 	useAction,
 	useComponent,
+	useLinks,
 	useMakeIn,
 	useMessages,
 	useThing,
 } from "@earendil-works/p4/v1/web";
-import { SignInPress, type SignInPressProps, type SignInPressState } from "@earendil-works/p4/v1/web/auth";
+import {
+	SignInPress,
+	type SignInPressProps,
+	type SignInPressState,
+	SignInResume,
+} from "@earendil-works/p4/v1/web/auth";
+import { RadiusSignIn } from "@earendil-works/p4/v1/web/radius";
 import {
 	type ComponentType,
 	createContext,
@@ -45,15 +53,10 @@ import {
 import { messages } from "./messages.ts";
 import styles from "./provider-choice.module.css";
 import { Mark } from "./provider-mark.tsx";
+import rows from "./value-rows.module.css";
 
 /** The common providers shown as rows, by pi-ai's id. */
 const COMMON = ["anthropic", "openai", "github-copilot", "google"] as const;
-
-/** OAuth only for the Pi's Radius sign-in (as Settings offers it). */
-const OAUTH = ["oauth"] as const;
-
-/** What the choice reads of the Radius thing: nothing (its `signIn` is a call). */
-const NO_READ = [] as const;
 
 /** A sign-in finished: where its mark sits (the flight's source), none for a row (its mark appears in place). */
 export type SignedIn = { readonly source: HTMLElement | null };
@@ -76,31 +79,32 @@ export function ProviderChoice({ pi, radius, models, onSignedIn }: ProviderChoic
 	return (
 		<OpenWays value={ways}>
 			<div className={styles.providers} data-home-providers="">
-				{Press === undefined ? null : (
-					<>
-						{radius === undefined ? null : (
-							<RadiusCard models={models} onSignedIn={onSignedIn} pi={pi} Press={Press} radius={radius} />
-						)}
-						<BuiltInCard models={models} onSignedIn={onSignedIn} pi={pi} Press={Press} />
-					</>
+				{radius === undefined ? null : (
+					<RadiusCard models={models} onSignedIn={onSignedIn} pi={pi} radius={radius} />
 				)}
-				<ul aria-label={t("moreProviders")} className={styles.rows}>
-					{Press === undefined
-						? null
-						: COMMON.map((type) => (
-								<CommonRow key={type} onSignedIn={onSignedIn} pi={pi} Press={Press} providerType={type} />
-							))}
-					<li>
-						<button className={`${styles.row} ${styles.more}`} onClick={() => setAdding(true)} type="button">
-							<span aria-hidden="true" className={styles.letter}>
-								<KeyIcon />
-							</span>
-							<span className={styles.name}>{t("allProviders")}</span>
-							<span className={styles.how}>{t("orCompatible")}</span>
-							<ChevronRightIcon />
-						</button>
-					</li>
-				</ul>
+				{/* These presses also create providers. They must not take the sign-in of All model providers. */}
+				<SignInResume value="started-here">
+					{Press === undefined ? null : (
+						<BuiltInCard models={models} onSignedIn={onSignedIn} pi={pi} Press={Press} />
+					)}
+					<ul aria-label={t("moreProviders")} className={styles.rows}>
+						{Press === undefined
+							? null
+							: COMMON.map((type) => (
+									<CommonRow key={type} onSignedIn={onSignedIn} pi={pi} Press={Press} providerType={type} />
+								))}
+						<li>
+							<button className={`${rows.row} ${styles.more}`} onClick={() => setAdding(true)} type="button">
+								<span aria-hidden="true" className={rows.mark}>
+									<KeyIcon />
+								</span>
+								<span className={styles.name}>{t("allProviders")}</span>
+								<span className={styles.how}>{t("orCompatible")}</span>
+								<ChevronRightIcon />
+							</button>
+						</li>
+					</ul>
+				</SignInResume>
 				{adding ? (
 					<AddThing
 						kind={ModelProviderV5}
@@ -146,40 +150,60 @@ const NO_SOURCE: SignedIn = { source: null };
 /** The press component, as `useComponent` answers it. */
 type PressComponent = ComponentType<SignInPressProps>;
 
-/** Radius's card: the Pi's own Radius sign-in, its models provider made by Radius once signed in. */
+/**
+ * Radius's card: the Pi's own Radius sign-in, through Radius's own sign-in (`RadiusSignIn`: Radius signs itself in and says
+ * why under the card if it fails), its models provider made by Radius once signed in. Signed in with that provider
+ * turned off (deleted by hand), its title asks to enable Radius's models, its line says they are off, and its press
+ * opens Radius's Settings, where its switch turns it back on.
+ */
 function RadiusCard({
 	pi,
 	radius,
 	models,
-	Press,
 	onSignedIn,
 }: {
 	readonly pi: WorkspaceId;
 	readonly radius: IdOf<typeof RadiusAccount>;
 	readonly models: number | undefined;
-	readonly Press: PressComponent;
 	readonly onSignedIn: (signedIn: SignedIn) => void;
 }) {
 	const { t } = useMessages(messages);
-	const hold = useThing(RadiusAccount, pi, radius, NO_READ);
+	const SignIn = useComponent(RadiusSignIn);
+	const hold = useThing(RadiusAccount, pi, radius, RADIUS_READ);
 	const held = hold.kind === "ready" ? hold.held : undefined;
-	const manage = held?.can.manage;
-	const action = useAction(held);
 	const mark = useRef<HTMLSpanElement>(null);
+	const links = useLinks();
+	// Both fields read on every render: the hold warns about a read field a render never touches.
+	const data = held?.data;
+	const modelsOn = data?.models;
+	const modelsOff = data?.account.status === "signedIn" && modelsOn === false;
+	if (SignIn === undefined) {
+		return null;
+	}
+	// Signed in, its models off: say so, the press opening Radius's Settings, where its switch is.
+	if (modelsOff) {
+		return (
+			<FeaturedCard
+				action={t("enableRadiusModels")}
+				description={`${t("radiusPoints")} ${t("radiusWhy")}`}
+				line={<span className={styles.status}>{t("radiusModelsOff")}</span>}
+				mark={<Mark kind={RadiusModels.name} name={t("radius")} />}
+				markOf={RadiusModels.name}
+				markRef={mark}
+				models={models}
+				name={t("enableRadiusModels")}
+				press={{
+					kind: "rest",
+					pending: false,
+					options: null,
+					start: () => links.open({ kind: "thing", workspace: pi, thing: radius }, { kind: "settings" }),
+				}}
+				provider="radius"
+			/>
+		);
+	}
 	return (
-		<Press
-			flow={flowOf(RadiusAccount)}
-			methods={OAUTH}
-			name={t("radius")}
-			onDone={(attempt) => {
-				if (manage === undefined) return;
-				void action
-					.run((ctx) => manage.signIn({ attempt }, ctx))
-					.then((done) => {
-						if (done.kind === "done") onSignedIn({ source: mark.current });
-					});
-			}}
-		>
+		<SignIn onDone={() => onSignedIn({ source: mark.current })} pi={pi}>
 			{(press) => (
 				<FeaturedCard
 					action={t("signInRadius")}
@@ -201,19 +225,20 @@ function RadiusCard({
 						</span>
 					}
 					mark={<Mark kind={RadiusModels.name} name={t("radius")} />}
+					markOf={RadiusModels.name}
 					markRef={mark}
 					models={models}
 					name={t("radius")}
-					press={manage === undefined ? NO_PRESS : press}
+					press={press}
 					provider="radius"
 				/>
 			)}
-		</Press>
+		</SignIn>
 	);
 }
 
-/** A press that can't start (the Radius thing not held for managing). */
-const NO_PRESS: SignInPressState = { kind: "loading" };
+/** What Radius's card reads of the Radius thing: whether it is signed in, and whether its models provider is kept. */
+const RADIUS_READ = ["account", "models"] as const;
 
 /** OpenRouter's card: a built-in provider made in Pi once signed in. */
 function BuiltInCard({
@@ -239,6 +264,7 @@ function BuiltInCard({
 					description={undefined}
 					line={undefined}
 					mark={<Mark kind={make.kind} name={make.name} />}
+					markOf={make.kind}
 					markRef={mark}
 					models={models}
 					name={make.name}
@@ -283,6 +309,8 @@ type FeaturedCardProps = {
 	readonly description: string | undefined;
 	readonly mark: ReactNode;
 	readonly markRef: Ref<HTMLSpanElement>;
+	/** The kind of the provider thing the mark is of: the flight finds the mark as it is drawn now by it. */
+	readonly markOf: KindName;
 	/** Under the name at rest (Radius's points); none: the name is the one line. */
 	readonly line: ReactNode;
 	readonly models: number | undefined;
@@ -296,7 +324,8 @@ type FeaturedCardProps = {
  * second line (or, with one line, whose name's place) is the status, none while a step under the card asks the person,
  * and whose end is Cancel; signed in, the status says how many models came.
  */
-function FeaturedCard({ provider, name, action, description, mark, markRef, line, models, press }: FeaturedCardProps) {
+function FeaturedCard(props: FeaturedCardProps) {
+	const { provider, name, action, description, mark, markRef, markOf, line, models, press } = props;
 	const { t } = useMessages(messages);
 	const button = useRef<HTMLButtonElement>(null);
 	const cancel = useRef<HTMLButtonElement>(null);
@@ -304,7 +333,7 @@ function FeaturedCard({ provider, name, action, description, mark, markRef, line
 	useFocusFollows(press.kind, button, cancel, via);
 	useOneOpen(press);
 	const markBox = (
-		<span aria-hidden="true" className={styles.mark} ref={markRef}>
+		<span aria-hidden="true" className={styles.mark} data-mark-of={markOf} ref={markRef}>
 			{mark}
 		</span>
 	);
@@ -443,6 +472,7 @@ function CancelButton({
 function foldOnEscape(event: KeyboardEvent, fold: FoldState, via: RefObject<Via>): void {
 	if (event.key !== "Escape" || fold.close === undefined) return;
 	event.preventDefault();
+	event.stopPropagation();
 	via.current = "keyboard";
 	fold.close();
 }
@@ -537,8 +567,8 @@ function CommonRowFace({
 	useFocusFollows(press.kind, button, cancel, via);
 	useOneOpen(press);
 	const letter = (
-		<span aria-hidden="true" className={styles.letter}>
-			<span className={styles.rowMark} ref={markRef}>
+		<span aria-hidden="true" className={rows.mark}>
+			<span className={styles.rowMark} data-mark-of={kind} ref={markRef}>
 				<Mark kind={kind} name={name} />
 			</span>
 		</span>
@@ -546,7 +576,7 @@ function CommonRowFace({
 	if (press.kind === "waiting" || press.kind === "done")
 		return (
 			<li aria-label={name} data-state={press.kind}>
-				<div className={styles.row}>
+				<div className={rows.row}>
 					{letter}
 					<span className={styles.name}>{name}</span>
 					{press.kind === "waiting" ? (
@@ -570,7 +600,7 @@ function CommonRowFace({
 		<li data-state={fold.open ? "choosing" : undefined}>
 			<button
 				aria-expanded={fold.options === null ? undefined : fold.open}
-				className={styles.row}
+				className={rows.row}
 				disabled={fold.press === undefined}
 				onClick={(event) => {
 					via.current = viaOf(event);

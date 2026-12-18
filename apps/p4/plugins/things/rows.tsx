@@ -77,6 +77,7 @@ function Item({
 	depth,
 	data,
 	more,
+	aside,
 }: {
 	readonly Icon: ComponentType | undefined;
 	readonly children: ReactNode;
@@ -92,12 +93,15 @@ function Item({
 	readonly depth?: number;
 	readonly data?: RowData;
 	readonly more?: RowAct;
+	/** A control of its own over the row's end, before its › (a linked switch row's switch). */
+	readonly aside?: ReactNode;
 }) {
 	const narrow = useNarrowViewport();
 	const shared = {
 		className: styles.row,
 		"data-narrow": narrow ? "" : undefined,
 		"data-more": more === undefined ? undefined : "",
+		"data-aside": aside === undefined ? undefined : "",
 		"data-iconless": Icon === undefined ? "" : undefined,
 		"data-tone": tone,
 		"data-current": current === true ? "" : undefined,
@@ -131,6 +135,7 @@ function Item({
 				</div>
 			)}
 			{more === undefined ? null : <MoreButton more={more} />}
+			{aside === undefined ? null : <span className={styles.aside}>{aside}</span>}
 		</li>
 	);
 }
@@ -156,9 +161,35 @@ function MoreButton({ more }: { readonly more: RowAct }) {
 }
 
 /** A label and a switch; read only without `onChange` (or while `disabled`: a write out). */
-export function SwitchRow({ label, description, checked, onChange, disabled, more, Icon, data }: SwitchRowProps) {
+export function SwitchRow({ label, description, checked, onChange, disabled, more, href, Icon, data }: SwitchRowProps) {
 	const off = onChange === undefined || disabled === true;
 	const id = useId();
+	if (href !== undefined)
+		// The row's press opens `href` (its › says so); the switch is a target of its own over the row's end, named by
+		// the row's label.
+		return (
+			<Item
+				aside={
+					<Switch.Root
+						aria-labelledby={id}
+						checked={checked}
+						disabled={off}
+						onCheckedChange={(on) => onChange?.(on)}
+						{...data}
+					>
+						<Switch.Thumb />
+					</Switch.Root>
+				}
+				as="link"
+				href={href}
+				Icon={Icon}
+			>
+				<Label description={description} id={id} label={label} />
+				<span className={styles.end}>
+					<ChevronRightIcon />
+				</span>
+			</Item>
+		);
 	return (
 		// The whole row is the switch's label: a press anywhere on it turns it; its ⋯ stands apart, after it.
 		<Item as="div" disabled={onChange === undefined} Icon={Icon} more={more}>
@@ -172,12 +203,27 @@ export function SwitchRow({ label, description, checked, onChange, disabled, mor
 	);
 }
 
-/** A row's label, with its muted line under it when given. */
-function Label({ label, description }: { readonly label: ReactNode; readonly description: ReactNode | undefined }) {
-	if (description === undefined) return <span className={styles.label}>{label}</span>;
+/** A row's label, with its muted line under it when given; `id`, the label's (what names a control of the row's). */
+function Label({
+	label,
+	description,
+	id,
+}: {
+	readonly label: ReactNode;
+	readonly description: ReactNode | undefined;
+	readonly id?: string;
+}) {
+	if (description === undefined)
+		return (
+			<span className={styles.label} id={id}>
+				{label}
+			</span>
+		);
 	return (
 		<span className={styles.labelLines}>
-			<span className={styles.label}>{label}</span>
+			<span className={styles.label} id={id}>
+				{label}
+			</span>
 			<span className={styles.description}>{description}</span>
 		</span>
 	);
@@ -454,7 +500,7 @@ export function ActionRow({ label, Icon, onChoose, href, danger, plain, disabled
  * A row folding the rows below it open in place, the whole row its button: its label (a muted line under it with
  * `description`), then at its end their count while folded (none while it is not known yet) and ▾, or ▴ while open.
  * The things plugin's own views draw it (the add sheet's Configuration, a place's kind groups on Settings and in
- * `HereRows`, the invite sheet's What they will see); the rows it folds are the caller's, drawn below it while `open`.
+ * `HereRows`, the invite sheet's Options); the rows it folds are the caller's, drawn below it while `open`.
  */
 export function FoldRow({
 	label,

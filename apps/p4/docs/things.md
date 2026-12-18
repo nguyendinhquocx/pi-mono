@@ -113,8 +113,9 @@ cuts the top line in one commit (the subtree gives nothing from then on), then `
 it one workspace per background commit, found by parent, deepest first.
 
 **Moving a workspace** (`moveWorkspace` on the parent's `Workspace`, given by Move there; its report `MovePreview`). The write
-reads both lines at its turn (`tree.moving`), then its check decides at the commit: Move at the parent and at `to` for a
-wire caller (`moveWorkspaceCheck`), then the structure (`moveWorkspaceRefusal` in `tree.ts`: live and right below, `to`
+reads both lines at its turn (`tree.moving`), then its check decides at the commit: Move at the parent and at `to` and Share
+in the workspace for a wire caller (`moveWorkspaceCheck`: a move changes who gets it, so only who may share it moves
+it; `moveCheck` asks Share's check on a moved thing likewise), then the structure (`moveWorkspaceRefusal` in `tree.ts`: live and right below, `to`
 live and neither it nor below it, holding workspaces). The one commit removes the uses of groups whose managing
 workspace it leaves (`tree.moveWorkspace`, found by the groups, never the subtree), sets the line's parent, and rewrites
 the path text of the line and of every line below it, archived ones included, with one statement (`tree.moveWorkspace`).
@@ -145,7 +146,7 @@ choices naming a lost thing, and flags archived lines below with one index seek 
 | Presence paths | `presence-paths.ts`, `list-watches.ts` | Each reader's workspaces on a path to presence: inert ancestors and children read it |
 | Lines | `line-infos.ts` | `Workspace.info` and `Workspace.activity` per held workspace: two followers over one cached line, each told only a change of its part (a turn's facts reach no `info` follower) |
 | Archive lists | `archived-lists.ts`, `list-watches.ts` | Read from the store, only while open: the archived lines by path, each seek starting past the subtree of the last row a restore brings back; one statement for the reader's role rows at the rows and the rows naming their agents, a page at a time (a restore can make a session Private). `ArchivedPlace` (`archived-place.ts`): one archived line read by key and judged by the same rule, filed at Pi (asked by every archive-family write while held: a restore tool holds it for one call) |
-| Confirmations | `previews.ts`, `invite-links.ts`, `all-people.ts`, `move-preview.ts`, `pulses.ts`, `pulse-reads.ts` | What an open sheet shows, held only while it shows: an invite's preview and a session's agents' things, the parties Private would stop, a party's inherited role, a selected link's people, a person's roles (computed lists and a value, asked again by any presence or name change, a link's people also at its expiry); a move's report and `HasWorkspaceOfKind`, read from the store at the World's pulses (a count it raises at each change that can touch them), one read out at a time, a read a pulse overtook dropped and read again, an unchanged value not told again. The page holds them: the invite sheet `InvitePreview` and `InviteAgents`, Share's Private confirm and party sheet, a link's sheet and Revoke, a person's sheet, the move dialog `MovePreview` (`useMoveRead`) |
+| Confirmations | `previews.ts`, `invite-links.ts`, `all-people.ts`, `move-preview.ts`, `pulses.ts`, `pulse-reads.ts` | What an open sheet shows, held only while it shows: a session's agents' things, the parties Private would stop, a party's inherited role, a selected link's people, a person's roles (computed lists and a value, asked again by any presence or name change, a link's people also at its expiry); a move's report and `HasWorkspaceOfKind`, read from the store at the World's pulses (a count it raises at each change that can touch them), one read out at a time, a read a pulse overtook dropped and read again, an unchanged value not told again. The page holds them: the invite sheet `InviteAgents`, Share's Private confirm and party sheet, a link's sheet and Revoke, a person's sheet, the move dialog `MovePreview` (`useMoveRead`) |
 | Locate | `located.ts`, `locate.ts` | Path rows plus the target's row, O(depth); one identical `denied` for every case no list shows |
 | Names by id | `target-names.ts`, `target-names-view.ts` | `TargetNames`: a chunk of workspace or thing ids named for one caller, by the rules `Workspace`'s admission (`ownRole`, the paths to presence) and `ThingPlace` (`placedOf`) read, O(depth) a row (lines by key, nothing a workspace holds); the page's chunks `target-chunks.ts`; asked whole by a role row or the groups of its asker, patched by key by a line at, above or below an id, a thing's rename or move |
 | Facts, marks | `row-facts.ts`, `summaries.ts`, `marks.ts`, `my-marks.ts`, `kind-forms.ts` | `touchedAt`, `attention`, summaries (cached columns) and marks (one table) |
@@ -235,11 +236,15 @@ the rest are [testing.md](testing.md)'s.
   ([things-decisions.md](https://github.com/earendil-works/pi/blob/main/apps/p4/docs/things-decisions.md) 271).
 - **A seeded kind's values and locks** (`policy-values.ts`, `policy-push.ts`, `policy-locks.ts`, `policy-records.ts`;
   target §4 "Device policy: a seeded kind's values and locks"): a pusher per seeded kind with a value hook pushes what
-  the files set, per field, when the file's field changes; a lock is checked in every store write's commit and gates
-  the seed until the store reads the locked values
+  the files set, per field, when the file's field changes (a push answered after its kind's plugin went is still
+  recorded, and the kind's steps run one at a time across its pushers, so a plugin back pushes nothing again over a
+  person's later edit; one still unanswered a minute after its pusher ended is given up, its root cancelled so its
+  write can't land, and pushed again: with a server stopping mid-push, the only pushes made twice); a lock is checked
+  in every store write's commit and gates the seed until the store reads the locked values
   ([things-decisions.md](https://github.com/earendil-works/pi/blob/main/apps/p4/docs/things-decisions.md) 272).
-- **Kinds by their registration:** after a plugin reload the World reads the new kinds; holds catch up; a make that
-  started under the old registration is refused.
+- **Kinds by their registration:** after a plugin reload the World reads the new kinds, with the policy installed over
+  them first (a locked kind's new registration is gated from its first answer, never offered or answered ungated
+  between); holds catch up; a make that started under the old registration is refused.
 - **Typed ids:** the layer makes the `ThingId`s, `WorkspaceId`s (a session's as `SessionId` through `sessionOf`),
   `PersonId`s and `GroupId`s, every key (`partyKey`, `callerKeyOf`, `sourceKey`, `itemKey`, `managedByKey`) and its
   constants (`NEW_AGENTS`, a new session's own agents' caller key; `NO_PARENT`, the parent of Pi's line; `NO_KIND`, any kind in
@@ -270,7 +275,7 @@ adapter). Use the counters to pin a plugin's own cost and to see whether a cost 
 | `world-aged` | rows re-checked as their time window ended |
 | `target-names-asks` / `target-names-patches` | `TargetNames` sides asked again whole / ids patched by key |
 | `keyed-waits` | rounds keyed makes waited for runs keyed by their id (`keyed-make.ts`) |
-| `picker-reads` | person, group and session lines a picker read |
+| `picker-reads` | person, group and session lines a picker's whole computation read, each once (a row patched by key reads its line uncounted) |
 | `move-report-reads` | move reports a held `MovePreview` read (`move-preview.ts`) |
 | `world-apply` (histogram) | the World's time inside each commit |
 

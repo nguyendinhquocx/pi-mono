@@ -318,8 +318,13 @@ export class SourcesBase implements PluginSources {
 		if (waiting.length === 0) return;
 		const copies = await completeCopies(this.#options.copies);
 		for (const view of waiting) {
+			// The copy the record runs is no failed one, whatever its mark says (a Retry that couldn't clear it).
 			const failed = copies.some(
-				({ record }) => record.source === view.source && record.loadFailed && record.request === view.request,
+				({ id, record }) =>
+					id !== view.record?.copy &&
+					record.source === view.source &&
+					record.loadFailed &&
+					record.request === view.request,
 			);
 			if (failed) this.#failedLoads.set(view.source, { request: view.request, why: FAILED_LOAD });
 		}
@@ -857,6 +862,7 @@ export class SourcesBase implements PluginSources {
 	/** Publishes the list as listed sources. */
 	#publishListing(): void {
 		const facts = {
+			version: this.#options.version,
 			failed: this.#failed,
 			needsP4: this.#needsP4,
 			installMarks: this.#installMarks,
@@ -1412,6 +1418,25 @@ export class SourcesBase implements PluginSources {
 		return row.switch !== null && row.switch.kind !== "required" && !row.switch.on ? "off" : "on";
 	};
 
+	/**
+	 * The copy `planned` links now no longer counts as failed to load (a Retry of a pending update whose copy failed
+	 * once), once its link changed. A mark that can't be cleared is logged, never undoing the link or its rollout: a start
+	 * never counts the mark of the copy a record runs (`#readFailedLoads`).
+	 */
+	async #loadedAgain(planned: Planned): Promise<void> {
+		const copy = planned.record.kind === "put" ? planned.record.row.copy : undefined;
+		if (copy === undefined) return;
+		try {
+			const state = await copyState(this.#options.copies, copy);
+			if (state.kind === "complete" && state.record.loadFailed)
+				await writeCopyRecord(this.#options.copies, copy, { ...state.record, loadFailed: false });
+		} catch (error) {
+			this.#log(
+				`plugin sources: ${planned.label}: copy ${copy} is still marked failed to load: ${error instanceof Error ? error.message : String(error)}`,
+			);
+		}
+	}
+
 	/** Whether folder source `staged` reads now as its preview showed it: its plugins, their manifests, its peers. */
 	async #asPreviewed(staged: Staged, own: Context): Promise<boolean> {
 		const pi = this.#stagingContext(staged.link, staged.against);
@@ -1449,16 +1474,21 @@ export class SourcesBase implements PluginSources {
 				} catch (error) {
 					return failed("remove", error);
 				}
-			case "set":
+			case "set": {
+				let there: boolean;
 				try {
-					const there = (await linkTarget(root, link)) === action.target;
+					there = (await linkTarget(root, link)) === action.target;
 					if (!there) await publishLink(root, link, action.target);
-					this.#complete.add(source);
-					await this.#readPeer(source, action.target);
-					return { kind: "flipped", changed: !there };
 				} catch (error) {
 					return failed("install", error);
 				}
+				this.#complete.add(source);
+				await this.#readPeer(source, action.target);
+				await this.#loadedAgain(planned);
+				// A pending install whose link points there already (an earlier flip changed it, then failed after) may
+				// never have been rolled out: what runs is judged by the rollout, not by the link.
+				return { kind: "flipped", changed: !there || planned.before?.pending === "install" };
+			}
 		}
 	}
 }

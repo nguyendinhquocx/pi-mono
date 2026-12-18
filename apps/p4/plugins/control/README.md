@@ -15,11 +15,12 @@ switch per tool), and each call still needs Work on This device.
 - **The plugin sources** (`pi.control.sources`, on the server): the npm packages, git repositories and folders the Pi
   installs plugins from, as the owner, the command and the agents see them; their update checks run once a day (and
   at the server's start), reading registries and remotes only, never installing.
-- **The agents' tools** (namespace `pi__control__plugins`, behind code mode, in every conversation), over
+- **The agents' tools** (namespace `pi__control__plugins`, behind code mode, where the plugin tools thing in effect has
+  their switches on; its own `make`, `config` and `switch` in `pi__control__tools`), over
   `pi.control.agent-plugins`, admitted for a session's own worker only, and their cards in the transcript.
 - **Server commands** for `pi-roam`, the owner's alone over the data directory's socket: `stop`, `apply`, `config`,
-  `config-check`, `plugin-switch`, `plugin-list`, the plugin sources' (`pi-roam plugin
-  install|remove|update|retry|check-updates|sources`) and `plugin-new`.
+  `config-check`, `plugin-switch`, `plugin-list`, the plugin sources' (`plugin-look-up`, `plugin-cancel`, and
+  `pi-roam plugin install|remove|update|retry|check-updates|sources`) and `plugin-new`.
 
 ## For agents
 
@@ -44,7 +45,8 @@ at each call:
   owner's report. Nothing of a credential is shown.
 - `list({})`: every plugin as `pi-roam plugin list --json` prints it: `name`, `title`, `description`, `origin`
   (earendil, installed, yours), `switch` (`required`; `free`; `locked` and by what), `state` (off, off_pending,
-  on_pending, loaded, changed, failed, needs_install, refused, shadowed), `requires` and `needs` (those of them off).
+  on_pending, loaded, changed, failed, needs_install, refused, refused_running, shadowed), `requires` and `needs`
+  (those of them off).
 - `switch({ plugins, on, others? })`: turns plugins on or off, as the Plugins page's switch and `pi-roam plugin on|off`,
   rolled out to the server, every worker and the pages. Refused whole for a required, locked or unknown plugin, and for
   one other plugins need (off) or needing plugins that are off (on): name them too, or send `others: "leave"`. A
@@ -56,7 +58,8 @@ at each call:
 - `install({ source, turnOn? })`: looks up, installs and rolls out a source (`npm:<package>[@<version|range|tag>]`,
   `git:<host>/<path>[@<ref>]`, a git URL, or a full folder path or `~/…`). Its server code runs on the server's machine
   with access to all of this Pi's data: install only what the person asked for. No confirm: the call shows in the
-  transcript.
+  transcript. `turnOn`: plugins the source's plugins require that are off, turned on after the install (the answer's
+  `switched`); any other name refuses the install.
 - `remove({ source })`: removes a source added here (one in `pi.json` is the file's to edit; the device policy's can't
   be): its plugins stop, their data stays. `update({ source? })`: to what the last check found, or every source with
   an update. `retry({ source })`: the install or link again (it fetches, installs and rolls out code).
@@ -64,7 +67,7 @@ at each call:
   (plugin.json, a starter kind with a view and two tests, README, CHANGELOG, tsconfig and Biome config) and installs it
   as a folder source, as `pi-roam plugin new`. Answers `{ kind: "made", folder, files, install, lines, failed }`, or
   `{ kind: "replaced", folder }` when the control object was replaced before it answered (the folder may have been
-  made: check it, never make it again). Read `docs__read({ doc: "pi:writing-plugins" })` first.
+  made: check it, never make it again). Read `pi__docs__tools__read({ doc: "pi:writing-plugins" })` first.
 
 ```ts
 // after editing a plugin's files
@@ -78,14 +81,16 @@ Never `pi-roam restart` from the agent's own shell: it stops the server and with
 ## For people
 
 - **The Plugins page** (owners only; the title bar's Plugins chip, Settings' "This Pi → Plugins", ⌘K's Plugins): the
-  plugins grouped by where they come from (Earendil, Installed, Yours), each with its switch and state; a plugin's view
+  plugins in two groups, Yours (folders, npm and git) and Earendil, each with its switch and state; a plugin's view
   with its state, version, origin, failures per host, requirements, README, Changelog and topics, and **Check again**.
   Above the list, **Apply** while there is something to apply, and "Restart needed" with the files while base code
-  changed, with **Restart** (confirmed) where a supervisor runs the server. Plugin sources are added there ("Add
-  plugin"). The chip says what changed or failed ("1 plugin failed"). Anyone but an owner is told it isn't available.
+  changed, with **Restart** (confirmed) where a supervisor runs the server; "What changed" lists each plugin an Apply
+  would take and why (`changes()`, read on demand). Plugin sources are added there ("Add plugin", under
+  "Add and update"). The chip says what changed or failed ("1 plugin failed"). Anyone but an owner is told it isn't available.
 - **The transcript** shows the agents' calls as cards: "Applied plugin changes" or "Apply failed", "Restarted the
   server" or "Restart failed", "Turned off pi.ssh", "Installed npm:@acme/polls", "Made a new plugin", and alike; an
-  apply, a restart, a switch, a source change and a new plugin each are a row of their own.
+  apply, a restart, a switch, a source change and a new plugin each are a row of their own. The row's title and
+  **Open Plugins** icon both go to the Plugins page.
 
 ## Rules
 

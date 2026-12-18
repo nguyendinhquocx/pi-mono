@@ -31,6 +31,7 @@ import { type CodingWorld, codingWorld } from "../../../test/coding-world.ts";
 import { TranscriptAnswer } from "../../../test/plugins/transcript-answer/contract.ts";
 import { asAgents } from "../../../test/sessions-server.ts";
 import { beforeLoad, COUNT_RENDERS, frames } from "../../../test/transcript-page.ts";
+import { type SubagentAction, subagentTool } from "../names.ts";
 import { ANSWER, archive, crowd, HOSTS, shown, subagent } from "./page-world.ts";
 
 /** Waits until the signed-in person's stored read mark on Deploy fix is `value` (their row in p3's children). */
@@ -63,6 +64,11 @@ function answer(w: CodingWorld, session: SessionId, at: number, conversation?: C
 			ctx,
 		);
 	}, context);
+}
+
+/** The model's answer running a script that calls subagent tool `action` with `args` (they are called from scripts). */
+function scripted(action: SubagentAction, args: Record<string, string | boolean>) {
+	return callAnswer("codemode", { code: `return await tools.${subagentTool(action)}(${JSON.stringify(args)});` });
 }
 
 describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
@@ -379,7 +385,9 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 				try {
 					const { browser } = w.page;
 					// Each request answers the script's entry at its count of answers so far: the helper (none yet) answers its
-					// task; main (two answers before) spawns it, then says so, then takes its report.
+					// task; main (two answers before) spawns it, then says "Noted.". The helper's report reaches main within that
+					// turn (the script's result and the report in one request) or after it (a turn of its own, "Noted." again):
+					// either way the transcript ends on "Noted." after the report.
 					const provider = await testModelProvider(
 						w.page.server,
 						{
@@ -388,8 +396,8 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 							script: [
 								"The logs are clean.",
 								"ok",
-								callAnswer("subagent", { action: "spawn", name: "helper", task: "Check the logs" }),
-								"Started helper.",
+								scripted("spawn", { name: "helper", task: "Check the logs" }),
+								"Noted.",
 								"Noted.",
 							],
 						},
@@ -420,7 +428,7 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 					await browser.click(`${host.root} [data-composer-send]`);
 					await browser.wait(`document.querySelector("${host.root} [data-subagents-summary]") !== null`);
 					await browser.wait(
-						`document.querySelector("${host.root} [data-transcript]")?.textContent.includes("Noted.")`,
+						`document.querySelector("${host.root} [data-transcript-agent-output]") !== null && [...document.querySelectorAll("${host.root} [data-row-key]")].at(-1)?.textContent.includes("Noted.")`,
 					);
 					await frames(browser, 10);
 					// The bar came without moving the transcript off its end.
@@ -442,13 +450,15 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 
 	// A run of the model making the calls; the stand-ins' run (`page.stand-ins.test.tsx`) seeds them.
 	for (const host of [HOSTS[1]!])
-		it(`a call's result opens the conversation it resolved, though a later subagent took its name: a spawn's, a send's (${host.name})`, async () => {
+		it(`a spawn's card opens the conversation it resolved, though a later subagent took its name (${host.name})`, async () => {
 			const w = await codingWorld(DESKTOP, "light", "owner", [ANSWER]);
 			try {
 				const { browser } = w.page;
 				// Each request answers the script's entry at its count of answers so far: each helper (none yet) answers its
-				// task, the first one a message too; main (two answers before) spawns helper, says so, takes its report, sends
-				// it more, takes that report, then spawns another helper the same way.
+				// task, the first one a message too; main (two answers before) spawns helper and says so, sends it more and
+				// says so, then spawns another helper the same way. Each script waits for the helper's answer (`wait`), so
+				// no report comes as a message: a report would reach main within its turn or after it, as it races, and
+				// shift the answers' count.
 				const provider = await testModelProvider(
 					w.page.server,
 					{
@@ -457,15 +467,12 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 						script: [
 							"The logs are clean.",
 							"Done more.",
-							callAnswer("subagent", { action: "spawn", name: "helper", task: "Check the logs" }),
+							scripted("spawn", { name: "helper", task: "Check the logs", wait: true }),
 							"Started helper.",
-							"Noted.",
-							callAnswer("subagent", { action: "send", to: "helper", message: "Check the config too" }),
+							scripted("send", { to: "helper", message: "Check the config too", wait: true }),
 							"Sent.",
-							"Noted more.",
-							callAnswer("subagent", { action: "spawn", name: "helper", task: "Check the logs again" }),
+							scripted("spawn", { name: "helper", task: "Check the logs again", wait: true }),
 							"Started another.",
-							"Noted again.",
 						],
 					},
 					context,
@@ -494,24 +501,24 @@ describe("subagents on the page", { skip: BROWSER_SKIP }, () => {
 						`document.querySelector("${host.root} [data-transcript]")?.textContent.includes("${said}")`,
 					);
 				};
-				await ask("Spawn a helper", "Noted.");
-				await ask("Send the helper more", "Noted more.");
+				await ask("Spawn a helper", "Started helper.");
+				await ask("Send the helper more", "Sent.");
 				const [first] = await helpers();
 				await archive(w, w.deployFix, first!);
-				await ask("Spawn another helper", "Noted again.");
+				await ask("Spawn another helper", "Started another.");
 				const second = (await helpers()).find((conversation) => conversation !== first)!;
-				// Each call's result is a row right after its call (the card's `inline`): the name of the subagent it
-				// resolved, the first one after the input that began its turn.
+				// Each spawn is a row of its own, its card the subagent it resolved (the send names helper in the run's line
+				// alone): the first card after the input that began its turn.
 				const card = (asked: string) =>
-					`(() => { const input = [...document.querySelectorAll('${host.root} [data-row-key^="e:"]')].find((e) => e.textContent.includes("${asked}")); return input === undefined ? undefined : [...document.querySelectorAll('${host.root} [data-transcript-results] [data-subagent-card-open="helper"]')].find((e) => input.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING); })()`;
-				for (const asked of ["Send the helper more", "Spawn another helper"])
+					`(() => { const input = [...document.querySelectorAll('${host.root} [data-row-key^="e:"]')].find((e) => e.textContent.includes("${asked}")); return input === undefined ? undefined : [...document.querySelectorAll('${host.root} [data-subagent-card-open="helper"]')].find((e) => input.compareDocumentPosition(e) & Node.DOCUMENT_POSITION_FOLLOWING); })()`;
+				for (const asked of ["Spawn a helper", "Spawn another helper"])
 					await browser.wait(`${card(asked)} !== undefined`);
 				await browser.screenshot(`${SHOTS}/subagents-call-results.png`);
 				const opened = async (asked: string, conversation: string) => {
 					await browser.evaluate(`(${card(asked)}.click(), true)`);
 					await browser.wait(`location.pathname.endsWith("~side/pi.subagents.pane/${conversation}")`);
 				};
-				await opened("Send the helper more", first!);
+				await opened("Spawn a helper", first!);
 				await browser.back();
 				await browser.wait(`${card("Spawn another helper")} !== undefined`);
 				await opened("Spawn another helper", second);

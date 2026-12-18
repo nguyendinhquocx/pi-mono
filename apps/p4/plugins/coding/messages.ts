@@ -120,6 +120,8 @@ export const messages = codingPlugin.messages({
 		// An open place whose sessions all show in the Pinned section, in its rows' place.
 		inPinned: (count: number) => (count === 1 ? "1 session in Pinned" : `${count} sessions in Pinned`),
 		restore: "Restore",
+		// An archived row's click, for assistive technology.
+		restoreAndOpen: "Restores and opens it",
 		archivedIn: (place: string) => `in ${place}`,
 		deleteArchived: (name: string) => `Delete ${name}`,
 		// The rail's things (things on): a level's group's name below the root, for assistive technology (the root's
@@ -200,8 +202,8 @@ export const messages = codingPlugin.messages({
 		thingsNotShown: (count: number) => (count === 1 ? "1 thing not shown" : `${count} things not shown`),
 		// Who is in the session, its chip above the composer (`session-here.tsx`): the words, then its label naming the
 		// people here.
-		hereRest: (count: number) => `+${count} more`,
-		accessCount: (count: number) => `${count} with access`,
+		hereRest: (count: number) => `+ ${formatNumber(count)} others`,
+		accessCount: (count: number) => `${formatNumber(count)} with access`,
 		hereNamed: (names: string, count: number) => (count === 1 ? `${names} is here` : `${names} are here`),
 		hereMore: (count: number) => `${count} more`,
 		// A place's own access, in the session's chip label and the rail's mark (`access.ts`).

@@ -19,6 +19,15 @@
 // recorded); a record that fails to write is kept and written later, the push never repeated; nothing counts as removed
 // while a layer can't be read; a delete a restore refused runs at its end; a removal is forgotten once nothing older
 // is left.
+// A lock on a seed not made yet: gated from a fresh Pi's start, bound to none, the seed's making waking the step with
+// no other file event (a value with no lock pushed then too); with the seed never made, the Pi's own lock released at
+// its deadline saying what it waits for, device policy's held closed, in force once the seed is made. Across a reload
+// of the kind's plugin: the old registration's push, stalled before its write, finishes once (never cancelled, never
+// repeated), and the new registration's step runs its own hooks and puts the lock in force for it.
+// A lock's edges: gated, the seed answers server code only; in force, people lose Edit and server code keeps it; a lock
+// with no value freezes every field at the value read; a request runs one step (its own bind
+// and settle wake nothing); an answer a restore refused to record is kept and written first after it, a person's edit
+// then standing.
 // What comes of it is told: `pi.json`'s report (each field at its own pointer, a field the kind doesn't have never named
 // in the text, the lock, a kind no plugin registers waiting at its key; a typo with a slash left out, values on a
 // workspace kind problems, the kind's plugin's own reason in its words by the messages its hook hands over), owners'
@@ -48,6 +57,7 @@ import {
 	str,
 	until,
 	viewer,
+	withTicks,
 } from "@earendil-works/p4/v1";
 import {
 	type Applied,
@@ -60,7 +70,8 @@ import {
 	ServerRuntime,
 	thingServer,
 } from "@earendil-works/p4/v1/server";
-import { within } from "@earendil-works/p4/v1/testing";
+import { type PagePerson, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { editorIn } from "../../src/api/v1/testing/kind-server.ts";
 import { PolicySnapshots, ThingsStore } from "../../src/things/contract.server.ts";
 import { FilePolicy } from "../../src/things/file-policy.ts";
 import type { PolicyNow } from "../../src/things/policy.ts";
@@ -129,10 +140,12 @@ let hold: Promise<void> | undefined;
  * How the kind's hooks behave in a case: `convert` held until `converting` resolves, `mode` answered waiting on a seed
  * never made (`waitMode`); the first `throwReads` reads throw, every read after the first held until `later`
  * resolves; `apply` held after its store write until `applied` resolves; `failOnce` names a field `apply` answers
- * failed (a retry may help) the first time; `leaveOutMode` leaves `mode` out with the plugin's own reason. Counted:
- * conversions and reads.
+ * failed (a retry may help) the first time; `leaveOutMode` leaves `mode` out with the plugin's own reason; the seed's
+ * `making` held until `making` resolves (`madeStarted` told when it begins). Counted: conversions and reads.
  */
 let hooks: {
+	making?: Promise<void>;
+	madeStarted?: () => void;
 	converting?: Promise<void>;
 	waitMode?: boolean;
 	throwReads?: number;
@@ -160,9 +173,12 @@ function asIs<V>(input: FieldInput): Converted<V> {
 		: { kind: "converted", value: input.value as V };
 }
 
-const LIGHTS = {
-	name: "acme-lights",
-	facet: defineFacet((host) => {
+/** The registration each conversion and push ran under, in order (`lightsFacet`'s label). */
+const ranUnder: string[] = [];
+
+/** The lights' plugin's facet, its hooks recording `label` in `ranUnder` (a reload gives a new label). */
+const lightsFacet = (label: string) =>
+	defineFacet((host) => {
 		host.serve(Effects, (_params, self) => ({ open: effectsOpen(self, Switch.name) }));
 		host.serve(Store, (_params, self) => {
 			const values = self.document(Documents);
@@ -181,12 +197,16 @@ const LIGHTS = {
 							changes.push({ field: "mode", from: draft.mode, to: given.mode });
 							draft.mode = given.mode;
 						}
-						tx.check(() => checkLocks(policy, Switch.name, thing, changes));
+						tx.check(() => checkLocks(policy, Switch.name, thing, changes, ctx));
 						return null;
 					}, ctx),
 			};
 		});
 		thingServer(host, Switch, {
+			making: async () => {
+				hooks.madeStarted?.();
+				await hooks.making;
+			},
 			implement: ({ thing, self }) => {
 				const store = self.get(Store, {});
 				const value = store.values.at(thing);
@@ -201,6 +221,7 @@ const LIGHTS = {
 					fields: { on: bool(), mode: oneOf("auto", "manual") },
 					convert: async (_thing, { on, mode }) => {
 						conversions++;
+						ranUnder.push(`${label} convert`);
 						await hooks.converting;
 						return {
 							...(on === undefined ? {} : { on: asIs<boolean>(on) }),
@@ -224,6 +245,7 @@ const LIGHTS = {
 					},
 					apply: async (thing, values, ctx) => {
 						pushes.push({ ...values });
+						ranUnder.push(`${label} apply`);
 						await hold;
 						await (await ctx.get(Store, {})).set({ thing, values }, ctx);
 						await hooks.applied;
@@ -238,8 +260,9 @@ const LIGHTS = {
 				lock: { withholds: ["edit"] },
 			},
 		});
-	}),
-};
+	});
+
+const LIGHTS = { name: "acme-lights", facet: lightsFacet("A") };
 
 let admin: string;
 let w: World;
@@ -319,6 +342,37 @@ async function reported(field: string, state: string): Promise<void> {
 	);
 }
 
+/**
+ * Starts a fresh Pi (a store of its own) in place of the case's, its `pi.json` (the Pi's own, or device policy's)
+ * holding `kinds` from the start and its light's making held: resolves once the making waits, with how to let it go.
+ */
+async function freshPi(t: TestContext, kinds: object, layer: "pi" | "admin" = "pi"): Promise<() => void> {
+	await w.close(context);
+	const configDir = await realpath(await mkdtemp(join(tmpdir(), "p4-config-")));
+	t.after(() => rm(configDir, { recursive: true, force: true }));
+	await writeFile(join(layer === "pi" ? configDir : admin, "pi.json"), JSON.stringify({ kinds }), { mode: 0o600 });
+	const making = Promise.withResolvers<void>();
+	const started = Promise.withResolvers<void>();
+	hooks.making = making.promise;
+	hooks.madeStarted = started.resolve;
+	t.after(() => making.resolve());
+	w = await world(context, [LIGHTS], { admin: { folder: admin }, configDir });
+	store = await w.host.get(Store, {}, context);
+	snapshot = await w.host.registry(PolicySnapshots, context);
+	await started.promise;
+	return making.resolve;
+}
+
+/** The light's seeded thing, once made. */
+async function seededLight(): Promise<SwitchId> {
+	const one = await w.host.get(OneThing, { kind: Switch.name }, context);
+	try {
+		return (await until(one.thing, (id) => id !== "", within("the seeded light", context))) as SwitchId;
+	} finally {
+		one.release();
+	}
+}
+
 /** Restarts the host on the same store and config folder; the first one's folder removed with the case. */
 async function restart(t: TestContext, before?: () => Promise<void>): Promise<void> {
 	const first = w;
@@ -332,6 +386,7 @@ async function restart(t: TestContext, before?: () => Promise<void>): Promise<vo
 
 beforeEach(async () => {
 	pushes.length = 0;
+	ranUnder.length = 0;
 	hold = undefined;
 	hooks = {};
 	conversions = 0;
@@ -340,9 +395,7 @@ beforeEach(async () => {
 	w = await world(context, [LIGHTS], { admin: { folder: admin } });
 	store = await w.host.get(Store, {}, context);
 	snapshot = await w.host.registry(PolicySnapshots, context);
-	const one = await w.host.get(OneThing, { kind: Switch.name }, context);
-	lamp = (await until(one.thing, (id) => id !== "", within("the seeded light", context))) as SwitchId;
-	one.release();
+	lamp = await seededLight();
 });
 
 afterEach(async () => {
@@ -713,6 +766,187 @@ describe("a lock's states", () => {
 			await policyUntil((now) => now.locked.has(Switch.name), "in force on the retry, with no file event");
 		} finally {
 			later.resolve();
+		}
+	});
+});
+
+describe("a lock on a seed not made yet", () => {
+	it("is gated from a fresh Pi's start; the seed's making wakes the step, with no other file event: in force", async (t) => {
+		const made = await freshPi(t, { "acme.lights.switch": { value: { on: true }, lock: true } });
+		const gate = snapshot.value!.gates.get(Switch.name);
+		assert.deepEqual([gate?.kind, gate?.seed], ["applying", ""], "gated before the seed exists, bound to none");
+		const generation = snapshot.value!.compiled.generation;
+		assert.deepEqual({ conversions, pushes }, { conversions: 0, pushes: [] }, "nothing converted with no seed");
+		made();
+		lamp = await seededLight();
+		await policyUntil((now) => now.locked.get(Switch.name)?.seed === lamp, "in force, bound to the seed made");
+		assert.equal(snapshot.value!.compiled.generation, generation, "no other file event");
+		assert.deepEqual(pushes, [{ on: true }]);
+		assert.equal((await stored()).on, true);
+	});
+
+	it("pushes a fresh Pi's value (no lock) once the seed is made: the seeds wake the step", async (t) => {
+		const made = await freshPi(t, { "acme.lights.switch": { value: { on: true } } });
+		assert.deepEqual({ conversions, pushes }, { conversions: 0, pushes: [] }, "nothing converted with no seed");
+		made();
+		lamp = await seededLight();
+		await storedUntil((now) => now.on);
+		assert.deepEqual(pushes, [{ on: true }]);
+	});
+
+	it("releases the Pi's own lock at its deadline, saying what it waits for; device policy's is held closed; the seed made later puts it in force", async (t) => {
+		const armed = deadlines(t);
+		const made = await freshPi(t, { "acme.lights.switch": { value: { on: true }, lock: true } });
+		/** Passes the newest lock deadline armed (a minute from its attempt; other waits arm their own timeouts). */
+		const passDeadline = async (after: number) =>
+			(await eventually(
+				async () => armed.findLast(({ ms }, i) => i >= after && ms > 50_000 && ms <= 60_000),
+				(found) => found !== undefined,
+			))!.pass();
+		await passDeadline(0);
+		await policyUntil((now) => !now.gates.has(Switch.name) && !now.locked.has(Switch.name), "released");
+		const things = await w.host.get(ThingsStore, {}, context);
+		const released = await until(
+			things.policyValues,
+			(values) => values?.entries.find(({ key }) => key === Switch.name)?.lock?.kind === "released",
+			within("the lock reported released", context),
+		);
+		const lock = released!.entries.find(({ key }) => key === Switch.name)!.lock!;
+		assert.deepEqual(lock.kind === "released" && [lock.why.key, lock.why.params], ["policyLockWaiting", ["Lights"]]);
+		const before = armed.length;
+		await writeFile(
+			join(admin, "pi.json"),
+			JSON.stringify({ kinds: { "acme.lights.switch": { value: { on: true }, lock: true } } }),
+			{
+				mode: 0o600,
+			},
+		);
+		await policyUntil((now) => now.gates.get(Switch.name)?.by === "admin", "device policy's lock gated");
+		await passDeadline(before);
+		await policyUntil((now) => now.gates.get(Switch.name)?.kind === "heldClosed", "held closed");
+		assert.deepEqual(pushes, [], "nothing pushed with no seed");
+		made();
+		lamp = await seededLight();
+		await policyUntil((now) => now.locked.get(Switch.name)?.seed === lamp, "gated again, read, then in force");
+		assert.equal((await stored()).on, true);
+		assert.deepEqual(pushes, [{ on: true }]);
+	});
+});
+
+describe("a lock across a reload of its kind's plugin", () => {
+	it("lets the old registration's push finish after the reload, and the new registration's step settle the lock", async () => {
+		const { promise, resolve } = Promise.withResolvers<void>();
+		hold = promise;
+		let old: unknown;
+		try {
+			await file({ "acme.lights.switch": { value: { on: true }, lock: true } });
+			await eventually(
+				async () => pushes.length,
+				(n) => n === 1,
+			);
+			old = snapshot.value!.gates.get(Switch.name)!.registration;
+			// Reloaded while the old registration's push is stalled before its store write.
+			await w.reload(LIGHTS.name, context, lightsFacet("B"));
+			await policyUntil((now) => now.gates.get(Switch.name)?.registration !== old, "the new registration gated");
+		} finally {
+			resolve();
+		}
+		await policyUntil((now) => now.locked.has(Switch.name), "in force");
+		assert.notEqual(snapshot.value!.locked.get(Switch.name)!.registration, old, "in force for the new registration");
+		assert.ok(ranUnder.includes("B convert"), "the new registration's step ran its own hooks");
+		assert.equal(ranUnder.filter((step) => step === "A apply").length, 1, "the old push ran once, never again");
+		assert.equal((await stored()).on, true);
+		await reported("on", "pushed");
+		assert.deepEqual(w.errors, []);
+	});
+});
+
+describe("a lock's edges", () => {
+	it("freezes every field at the value read for a lock with no value: nothing pushed, only unchanged writes pass", async () => {
+		assert.equal(await write({ mode: "manual" }), undefined);
+		await file({ "acme.lights.switch": { lock: true } });
+		await policyUntil((now) => now.locked.has(Switch.name), "in force");
+		assert.deepEqual(
+			[...snapshot.value!.locked.get(Switch.name)!.fields],
+			[
+				["on", { kind: "value", value: false }],
+				["mode", { kind: "value", value: "manual" }],
+			],
+			"each field held at the value read",
+		);
+		assert.deepEqual(pushes, []);
+		assert.equal(await write({ mode: "manual" }), undefined, "an unchanged write passes");
+		assert.equal(await write({ on: true }), "forbidden", "a change refused");
+	});
+
+	it("closes the seed to all but server code while gated; in force, people lose Edit, server code keeps it", async () => {
+		const things = await thingsStore(w.host, context);
+		const ed = await editorIn(things, "Ed", things.pi, context);
+		/** The ticks `principal` holds on the light (`refused`: no answer). */
+		const ticksOf = (principal?: PagePerson) =>
+			w.host
+				.root(
+					async (ctx) => {
+						const ref = await ctx.get(Switch.contract, { workspace: things.pi, thing: lamp });
+						try {
+							return (["read", "edit"] as const).filter((tick) => withTicks(ref, tick) !== undefined);
+						} finally {
+							ref.release();
+						}
+					},
+					context,
+					principal === undefined ? {} : { principal },
+				)
+				.catch((error: unknown) => (isChordError(error, "forbidden") ? "refused" : Promise.reject(error)));
+		assert.deepEqual(await ticksOf(ed), ["read", "edit"], "an Editor before the lock");
+		const converting = Promise.withResolvers<void>();
+		hooks.converting = converting.promise;
+		try {
+			await file({ "acme.lights.switch": { value: { on: true }, lock: true } });
+			await eventually(
+				async () => conversions,
+				(n) => n > 0,
+			);
+			assert.equal(await ticksOf(ed), "refused", "gated: no answer to people");
+			assert.deepEqual(await ticksOf(), ["read", "edit"], "server code keeps every tick");
+		} finally {
+			converting.resolve();
+		}
+		await policyUntil((now) => now.locked.has(Switch.name), "in force");
+		assert.deepEqual(await ticksOf(ed), ["read"], "in force: Edit withheld");
+		assert.deepEqual(await ticksOf(), ["read", "edit"], "server code keeps every tick");
+	});
+
+	it("runs one step for a lock request: binding and settling it wake nothing", async () => {
+		await file({ "acme.lights.switch": { value: { on: true }, lock: true } });
+		await policyUntil((now) => now.locked.has(Switch.name), "in force");
+		await reported("on", "pushed");
+		assert.equal(conversions, 1, "one conversion: its own bind and settle are no inputs");
+	});
+
+	it("keeps an answer a restore refused to record and writes it first after: a person's edit then stands", async () => {
+		const applied = Promise.withResolvers<void>();
+		hooks.applied = applied.promise;
+		const things = await w.host.get(ThingsStore, {}, context);
+		try {
+			await file({ "acme.lights.switch": { value: { on: true } } });
+			await eventually(
+				async () => pushes.length,
+				(n) => n === 1,
+			);
+			const { restore } = await things.beginRestore({ kind: Switch.name }, context);
+			applied.resolve();
+			// The step answered: its record refused by the restore's gate (nothing on disk), kept; the restore ends unfinished.
+			await reported("on", "pushed");
+			assert.deepEqual(storedRows(w.path, "policy-pushed"), [], "not written while the restore runs");
+			await things.endRestore({ restore }, context);
+			assert.equal(await write({ on: false }), undefined);
+			await file({ "acme.lights.switch": { value: { on: true } }, "acme.other": { value: { x: 1 } } });
+			await reported("on", "pushed");
+			assert.deepEqual(pushes, [{ on: true }], "the kept answer recorded, never pushed again");
+			assert.equal((await stored()).on, false, "the person's edit stands");
+		} finally {
+			applied.resolve();
 		}
 	});
 });

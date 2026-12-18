@@ -5,19 +5,18 @@
 // coding app's start screen shows it), nothing written until the person picks.
 
 import { Button } from "@earendil-works/elanor-react";
-import { idOf, type ThingId, type WorkspaceId } from "@earendil-works/p4/v1";
+import { idOf, type WorkspaceId } from "@earendil-works/p4/v1";
 import type { ModelChoice } from "@earendil-works/p4/v1/harness";
-import type { ProviderRows } from "@earendil-works/p4/v1/providers";
 import { SessionDefaultsKind } from "@earendil-works/p4/v1/sessions";
 import { ErrorLine, RowList, useAction, useMessages, useThing } from "@earendil-works/p4/v1/web";
 import { firstOffered, ModelPicker, useSessionModels } from "@earendil-works/p4/v1/web/providers";
-import { type ReactNode, useEffect, useRef } from "react";
+import type { ReactNode } from "react";
 import styles from "./defaults-act.module.css";
 import type { GlobalThing } from "./global-things.ts";
 import { messages } from "./messages.ts";
 
-/** The first run's two apps. */
-export type FirstApp = "coding" | "craft";
+/** The first run's two apps: Coding and the tile beside it (another plugin's, `HomeTile`). */
+export type FirstApp = "coding" | "tile";
 
 /** What the act takes (see `DefaultsAct`). */
 export type DefaultsActProps = {
@@ -26,32 +25,35 @@ export type DefaultsActProps = {
 	readonly defaults: GlobalThing | undefined;
 	/** The app that asked: Continue opens it. */
 	readonly origin: FirstApp;
+	/** The tile beside Coding's title (none: no tile, so Coding has no way out beside Continue). */
+	readonly tileTitle: string | undefined;
 	readonly onContinue: (app: FirstApp) => void;
 	/** A pick saved (the square flashes). */
 	readonly onSaved: () => void;
 	/** Radius's rows under the actions, signed in to Radius; none: no rows. */
 	readonly radius?: ReactNode;
-	/** A provider connected after another: the model is set to its first offered one, once (none: nothing written). */
-	readonly prefer?: ThingId;
 };
 
 /** What the act reads of the Session defaults thing. */
 const DEFAULTS = ["defaults"] as const;
 
 /** The act (see the file's head). */
-export function DefaultsAct({ pi, defaults, origin, onContinue, onSaved, radius, prefer }: DefaultsActProps) {
+export function DefaultsAct({ pi, defaults, origin, tileTitle, onContinue, onSaved, radius }: DefaultsActProps) {
 	const { t } = useMessages(messages);
-	const other: FirstApp = origin === "craft" ? "coding" : "craft";
+	const other: FirstApp = origin === "tile" ? "coding" : "tile";
+	const way = other === "coding" ? t("codingInstead") : tileTitle;
 	return (
 		<>
-			<DefaultsRows defaults={defaults} onSaved={onSaved} pi={pi} prefer={prefer} />
+			<DefaultsRows defaults={defaults} onSaved={onSaved} pi={pi} />
 			<div className={styles.actions}>
 				<Button className={styles.continue} hierarchy="primary" onClick={() => onContinue(origin)}>
 					{t("continue")}
 				</Button>
-				<Button className={styles.quiet} hierarchy="tertiary" onClick={() => onContinue(other)}>
-					{other === "craft" ? t("craftInstead") : t("codingInstead")}
-				</Button>
+				{way === undefined ? null : (
+					<Button className={styles.quiet} hierarchy="tertiary" onClick={() => onContinue(other)}>
+						{way}
+					</Button>
+				)}
 			</div>
 			{radius}
 		</>
@@ -63,12 +65,10 @@ export function DefaultsRows({
 	pi,
 	defaults,
 	onSaved,
-	prefer,
 }: {
 	readonly pi: WorkspaceId;
 	readonly defaults: GlobalThing | undefined;
 	readonly onSaved: () => void;
-	readonly prefer?: ThingId;
 }) {
 	const hold = useThing(SessionDefaultsKind, pi, defaults && idOf(SessionDefaultsKind, defaults), DEFAULTS);
 	const held = hold.kind === "ready" ? hold.held : undefined;
@@ -77,15 +77,6 @@ export function DefaultsRows({
 	const models = offered.kind === "ready" ? offered.rows : undefined;
 	const edit = held?.can.edit;
 	const value = held === undefined ? null : (held.data.defaults.model ?? firstOffered(models));
-	usePreferred(prefer, models, (model) => {
-		if (edit === undefined) return false;
-		void action
-			.overlap((ctx) => edit.setFields({ model }, ctx))
-			.then((done) => {
-				if (done.kind === "done") onSaved();
-			});
-		return true;
-	});
 	return (
 		<>
 			<RowList data={{ "data-home-defaults": "" }}>
@@ -115,23 +106,4 @@ export function DefaultsRows({
 export function useChosenModel(pi: WorkspaceId, defaults: GlobalThing | undefined): ModelChoice | null | undefined {
 	const hold = useThing(SessionDefaultsKind, pi, defaults && idOf(SessionDefaultsKind, defaults), DEFAULTS);
 	return hold.kind === "ready" ? hold.held.data.defaults.model : undefined;
-}
-
-/**
- * Once per `prefer`: its first offered model is set (`set`, answering whether it could write) as soon as its models
- * are listed (a provider just connected lists them a moment later).
- */
-function usePreferred(
-	prefer: ThingId | undefined,
-	models: readonly ProviderRows[] | undefined,
-	set: (model: ModelChoice) => boolean,
-): void {
-	const applied = useRef<ThingId | undefined>(undefined);
-	const setRef = useRef(set);
-	setRef.current = set;
-	useEffect(() => {
-		if (prefer === undefined || applied.current === prefer) return;
-		const model = firstOffered(models?.filter((row) => row.provider === prefer));
-		if (model !== null && setRef.current(model)) applied.current = prefer;
-	}, [prefer, models]);
 }

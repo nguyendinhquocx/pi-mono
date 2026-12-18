@@ -188,7 +188,7 @@ export type RefusalReason = Static<typeof RefusalReason>;
 /**
  * What redeeming an invite link did (`InviteWrites.redeem`): refused, with its reason (nothing written); a newcomer
  * asked for their name first (`asks`: the link checked as a redemption would be, nothing written; `note` the
- * inviter's, `""` for none); a person signed in already given the link's role (`joined`); a new person made with the
+ * inviter's for a one-use link, else `""`); a person signed in already given the link's role (`joined`); a new person made with the
  * name they gave and given its role, or the one a one-use link made before whose sign-in is not issued yet (`made`;
  * `several`: the link is for more than one use, so there is nothing to spend). Both say where it opens: the link's
  * workspace (`thing` `""`), or its thing at the workspace it lives in, with the ids from Pi down to it (`path`).
@@ -436,16 +436,17 @@ const PUSH_MEMBERS = {
 	/** Each seeded kind's seeded thing, once made (what a pusher and a conversion wait on). */
 	seeds: map(ThingId),
 	/**
-	 * A step of kind `kind`'s pusher at `generation` begins: the answers kept from earlier steps written first, then the
-	 * kind's records by field (the file value last pushed to each, a removed field's older record absent) and the step's
-	 * number (`endPushStep`); `null` when `generation` isn't the installed one (a newer step follows).
+	 * A step of kind `kind`'s pusher at `generation` begins, under claim `claim` (its caller's own name for it), once the
+	 * kind's step running now ended: the answers kept from earlier steps written first, then the kind's records by field
+	 * (the file value last pushed to each, a removed field's older record absent); `null` when `generation` isn't the
+	 * installed one (a newer step follows). The caller ends the claim (`endPushStep`) whatever came of this call.
 	 */
 	pushStep: method(
-		obj({ kind: KindName, generation: int() }),
-		union([nul(), obj({ step: int(), records: map(unknown()) })]),
+		obj({ kind: KindName, generation: int(), claim: str() }),
+		union([nul(), obj({ records: map(unknown()) })]),
 	),
-	/** Step `step` of kind `kind`'s pusher ended. */
-	endPushStep: method(obj({ kind: KindName, step: int() })),
+	/** Claim `claim` on kind `kind` ended: the kind's next step may begin (one never taken, or ended already: nothing). */
+	endPushStep: method(obj({ kind: KindName, claim: str() })),
 	/** Clears kind `kind`'s records of `fields` (before their push). */
 	clearPushed: method(obj({ kind: KindName, fields: arr(str()) })),
 	/**
@@ -502,7 +503,7 @@ export const ThingsStore = thingsPlugin.local("store", {
 	// (the sign-in plugin's `PeopleSignIns.endSignIns`). 9: `checkRecordThing` (named for what it checks). 10:
 	// `renameGroup` and `removeGroup`. 11: `removeMember` takes the caller, checked at the write's turn. 12: a person's
 	// group row's `home`. 13: `make`'s `key`. 14: `setOwner`. 15: `make`'s `fixed`. 16: `beginRestore`, `endRestore`,
-	// `markRestoreStuck` and `stuckRestore`. 17: no `invitePreview` (the World's `InvitePreview` list answers it).
+	// `markRestoreStuck` and `stuckRestore`. 17: no `invitePreview` (the World's `InvitePreview` list answered it; removed since).
 	// 18: `syncPluginPeople` and `syncPluginGroups`. 19: kept things: `make`'s and `remove`'s `kept`, `kept`, `keptOf`,
 	// `restoring`, a thing row's `kept`. 20: `markRuns`, `settleRuns`, `judgedRow`, `policyReport`.
 	// 21: revoke a synced person's direct grants. 22: the Inbox's page, count and change queries. 23: the seeded
@@ -511,8 +512,9 @@ export const ThingsStore = thingsPlugin.local("store", {
 	// 29: the internal Make request raise and the Make target in request heads. 30: a push step's begin and end, a
 	// settle by what was read, a lock's expiry. 31: one typed worker raise replaces the Question-only worker raise
 	// and the two internal Role and Make raises (no stored changes).
-	// 32: `setPushed` takes every field a step answered at once. 33: `readRequest` can select an exact card.
-	version: 33,
+	// 32: `setPushed` takes every field a step answered at once. 33: `readRequest` can select an exact card. 34: a push
+	// step's claim is its caller's (`pushStep`, `endPushStep` by `claim`). 35: `inviteLink`. 36: its `caller`.
+	version: 36,
 	params: {},
 	members: {
 		...RUNS_MEMBERS,
@@ -584,9 +586,10 @@ export const ThingsStore = thingsPlugin.local("store", {
 		/**
 		 * Moves thing `thing` from workspace `from`, where it lives, into `workspace` in one commit (target §8): its place
 		 * and nothing else changes (its rows and switches stay with it). With `caller` (`Workspace.moveThing`'s, not the
-		 * server), checked in the same operation as the write: Move at both ends, the caller let in on the thing at
-		 * `from`, and, when `from` is above `workspace`, the thing not hidden on its way down; not fixed and not kept,
-		 * whoever moves it; one of an `override` kind per workspace (`mayNotMove`, `fixedStays`, `keptStays`, `oneHere`).
+		 * server), checked in the same operation as the write: Move at both ends, Share's check on the thing at `from`
+		 * (a move changes who gets it), and, when `from` is above `workspace`, the thing not hidden on its way down; not
+		 * fixed and not kept, whoever moves it; one of an `override` kind per workspace (`mayNotMove`, `fixedStays`,
+		 * `keptStays`, `oneHere`).
 		 */
 		move: method(obj({ workspace: WorkspaceId, from: WorkspaceId, thing: ThingId, caller: opt(Caller) })),
 		/**
@@ -782,6 +785,13 @@ export const ThingsStore = thingsPlugin.local("store", {
 			}),
 			obj({ link: str(), invite: str() }),
 		),
+		/**
+		 * Open invite link `invite` made at `workspace`, as `<invite>.<secret>` to copy again; `null` for one gone, made
+		 * elsewhere, expired, used up, waiting on its newcomer or made before secrets were kept. With `caller`
+		 * (`Workspace.inviteLink`), refused unless they could make it now: Share there, Admin on its thing, the group's
+		 * manager check.
+		 */
+		inviteLink: method(obj({ workspace: WorkspaceId, invite: str(), caller: opt(Caller) }), union([str(), nul()])),
 		/**
 		 * Ends invite link `invite`, made at `workspace`, at once (a newcomer mid-sign-in included: their sign-in is
 		 * refused); `removePeople` also removes the role rows it wrote. With `caller` (`Workspace.revokeInvite`), Share

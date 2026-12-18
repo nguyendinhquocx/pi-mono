@@ -138,7 +138,9 @@ changed) declares `keepMounted: true` among its `views`. A pane grid unmounts a 
 group (on a phone, another view) shows, and mounts it anew when it is back; a kept view is drawn hidden instead, as long
 as its pane is open, and comes back as it was (a hidden frame keeps its document). It costs what the view costs while
 hidden: its holds, its effects, its frame's document and scripts, per open pane. Leave it out for every other view:
-state worth keeping across a switch is a page slot or the view's piece of the address. A known limit: moving the pane to
+state worth keeping across a switch is a page slot or the view's piece of the address. A session's side entry declares
+it the same way (`sidePart`'s `keepMounted`) where drawing it again costs a round of reads (the Changes pane: the
+repository and its patches). A known limit: moving the pane to
 another group (a drag, a split's collapse) moves its element, and a browser reloads an iframe that moves, so a kept
 frame starts over then.
 
@@ -269,8 +271,9 @@ const action = useAction(held);
 <ErrorLine text={action.error} />
 ```
 
-- A reference no component uses lingers 30 s, still following: Back within that time sends nothing. At most 32
-  linger after each synchronous burst: one queued microtask releases the oldest still unused first, so a burst that
+- A reference no component uses lingers 30 s, still following: Back within that time sends nothing. At most 256
+  linger after each synchronous burst (a session's screen alone gives back a few dozen: room for several sessions
+  left within the linger): one queued microtask releases the oldest still unused first, so a burst that
   gives references back and takes them again (StrictMode's replayed mount) finds them (`HELD_LINGER_MS`,
   `HELD_LINGER_CAP` in `src/api/v1/web/held-store.ts`). A call out on a reference (`useAction`'s) counts as a user
   until it settles (`HeldStore.keep`), so neither releases it.
@@ -291,6 +294,21 @@ const action = useAction(held);
   is given back at the turn's end unless taken again in it (StrictMode's replayed mount keeps it); a return asks anew.
 - A hold the host refuses (params its schema refuses, a contract it doesn't know) is reported once, never thrown: the
   hook answers `failed`, the list hooks `failed`.
+- **Holding ahead:** `usePreHold()` answers a function that takes `Type(params)` following what `read` names and gives
+  it back at once, so it lingers until a screen's `useHeld` of the same params and read set takes it, its answers in.
+  For what a press opens, before its click, while the page still decides the address: the coding rail's press holds
+  the row's `Locate` (`preHoldLocate(preHold, target)`, the page's own params and read set) and what its kind's
+  `CodingRailRows` entry names (`prehold`). Only what one press opens, never a list's every row: what lingers is capped
+  (above), and a flood of unopened rows would push out the screens just left.
+
+```tsx
+const preHold = usePreHold();
+const press = () => {
+	preHoldLocate(preHold, { kind: "workspace", workspace: session });
+	preHold(AgentConversation, { session, conversation: main }, NO_READ); // as the screen will hold it
+};
+<a href={href} onPointerDown={press}>…</a>
+```
 
 ## The first wave
 
@@ -660,7 +678,12 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
 
 - **The window's top row is the chrome's title bar** (`plugins/chrome/title-bar.tsx`), one per window. In the macOS and
   Windows apps it sits beside the window's controls; in a browser it is an ordinary top row. It holds the chrome's end
-  items, the same for every app: the owner's Plugins chip, the connection while not connected, the account. No π, no app
+  items, the same for every app: the owner's Plugins link, the connection while not connected, the account (a menu in
+  the shared phone bar). The Plugins link shows the current status with its icon and label on desktop, just the icon
+  on phones with a count for updates and changes (9+ above nine). The full status always names the link. The page's
+  connection is informational: an amber syncing cloud while connecting, a red crossed-out cloud while offline, and
+  nothing while connected. The desktop also shows the localized label. Both layouts keep one polite live region
+  mounted, empty while connected, so the first disconnect and subsequent changes can be announced. No π, no app
   switcher, no app's or screen's name: the bar names nothing itself (an app's own rail says where the page is; apps are
   switched from the main area, ⌘K's Switch app and the host's Back and Forward). Never draw a bar of your own. A control
   that must stay in reach while the main area changes (the coding app's ☰ on a phone, where its rail has no room) goes
@@ -702,13 +725,21 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   have a `fill-selected` top hairline.
 - **The window's zones**, in an app's window (the host bridge's `--titlebar-area-*` and `--safe-area-inset-*`):
   backgrounds reach the window's edges; the title bar lies in the titlebar area; content stays in the safe area. A
-  panel of your own that reaches the window's top (a drawer, a sheet) pads its content below
+  panel of your own that reaches the window's top (a drawer, a sheet) keeps its content below
   `max(var(--safe-area-inset-top, 0px), calc(var(--titlebar-area-y, 0px) + var(--titlebar-area-height, 0px)))`, so
   the window's buttons never cover it (`plugins/things/sheet-frame.module.css`, the coding app's `.drawer`). The
-  host's own controls (the Radius shell's switcher) don't reach the page yet: nothing keeps clear of them. A view whose
-  foot keeps its own room to the window's bottom edge marks that element `data-main-foot`, and the chrome's main area
-  leaves out its bottom padding while it holds one, so the two never add up (`plugins/chrome/frame.module.css`; the
-  transcript's `TranscriptDock`).
+  Radius shell reports the usable span and height of its bar (`titlebarArea`), normally 44px on desktop and 48px
+  on phones. On desktop the page follows the host's Radius mark, machine switcher and Home. On phones the bridge
+  gives the chrome space before the switcher (`HostPhoneRail`). The bar omits its title and offers Home and
+  Profile in a menu on the right, before the Radius mark. When `useSharedPhoneBar()` is true, Coding uses
+  `usePhoneNavigation` (`/v1/web/chrome`) to give the bar its rail button and the menu its Inbox row.
+  On a page without a rail button, ⋯ uses that left slot when items fold, keeping the menu clear.
+  The menu and sidebar buttons match the host's 32px controls.
+  If the items (or ⋯) and the status icons can't fit beside the menu, they use a second row below the host controls.
+  Both drawers and their backdrops start below the host's top inset. A view whose foot keeps its own room to the
+  window's bottom edge marks that element `data-main-foot`, and the chrome's main area leaves out its bottom
+  padding while it holds one, so the two never add up (`plugins/chrome/frame.module.css`; the transcript's
+  `TranscriptDock`).
 - **The viewport picks the form**: `useNarrowViewport()`, below 48rem, a media query known before the first render.
   Never measure a container for it: a narrow desktop pane shows the desktop form, and a look that follows the pane
   uses `@container` (each pane's body is a query container).
@@ -754,9 +785,13 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   pixels from the content's top, as `scrollTop` counts), again as its layout changes, and drops it once
   `data-scroll-wanted` goes. The chrome scrolls there, so the list draws the row, and then places the row at its offset.
   Without an answer the chrome scrolls to the pixel position on the way, and a row not loaded leaves the list there.
-- Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, drawer below); every dismissal
-  calls `onClose`, which is your `sheet.close()`, and its close button is `[data-sheet-close]`
-  (`plugins/things/sheet-frame.tsx`). **A question before an act**: a row's act asks in place, `ConfirmPopover {
+- Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, full-screen drawer below); every
+  dismissal calls `onClose`, which is your `sheet.close()`, and its close button is `[data-sheet-close]`
+  (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's `Drawer` with
+  `Drawer.Backdrop`, never a fixed panel of its own. Use `useSheet` for Back and let the drawer handle outside presses,
+  swipes, Escape and focus (`plugins/coding/strip-picker.tsx`). For form fields wrap the portal in
+  `Drawer.VirtualKeyboardProvider` and keep the drawer above the keyboard (`plugins/home/act.tsx`).
+- **A question before an act**: a row's act asks in place, `ConfirmPopover {
   trigger, title, text, act, onConfirm, data? }`, a popover beside the row's act button (`trigger`) at its start, at
   every width, so it covers its own row's words and never another row's act (`plugins/things/confirm-popover.tsx`; a
   sign-in's Sign out, `plugins/chrome/me-sign-ins.tsx`). Closing the question returns focus without running the

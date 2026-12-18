@@ -31,6 +31,7 @@ import {
 	type Static,
 	sessionOf,
 	str,
+	thingsMessages,
 	until,
 	type ViewId,
 	Workspace,
@@ -71,7 +72,7 @@ type Followed = RegistryValue<WorkerSettings | undefined | null>;
 export function sessionToolsOf(settings: Followed): KindToolsDeclaration {
 	return {
 		description:
-			"Sessions: places with an agent of their own; make one in a workspace, read and change your own settings (config, configure), archive it.",
+			"Sessions: places with an agent of their own; make one in a workspace, read and change your own settings or another session's (config, configure), archive your own.",
 		tools: ({ here, agent }) => [
 			makeSession(here),
 			readSession(here, agent, settings),
@@ -147,7 +148,7 @@ function readSession(here: SessionObjects["here"], agent: SessionObjects["agent"
 		name: "config",
 		description:
 			"Reads your session's settings: `name`, `model`, `location`, `shared` (false: Private) and `opensWith` (the " +
-			`view it opens in, \`null\`: the place's), the fields Session defaults have; ${MODEL_AND_LOCATION}. ` +
+			`view it opens in, \`null\`: the place's); ${MODEL_AND_LOCATION}. ` +
 			`\`session\` (the \`workspace\` of ${SESSION_FROM}) reads that session's instead, its \`model\` and ` +
 			"`location` its main conversation's, else its default (needs Read there: Viewer).",
 		parameters: obj({ session: opt(WorkspaceId) }),
@@ -202,12 +203,15 @@ function editSession(here: SessionObjects["here"], agent: SessionObjects["agent"
 	return defineTool({
 		name: "configure",
 		description:
-			"Changes your session's settings: the fields you give change, the others stay (the fields of `config`, as " +
-			"Session defaults have them). As the main agent, `model` and `location` change the session (new " +
+			"Changes your session's settings: the fields you give change, the others stay (the fields of `config`). As " +
+			"the main agent, `model` and `location` change the session (new " +
 			"conversations start with them) and your conversation; as a subagent, only your own, and the session's other " +
 			"settings are not yours to change. `location`: `folder`, a full path, and `machine`, a machine's id or a name " +
-			"exactly one machine here has (left out: the one you work on; needs Work there). `model` takes a model's " +
-			`\`provider\` and \`model\` (a mentioned model's, \`<mention type="pi.providers.model" …/>\`, or a row of ` +
+			"exactly one machine here has (left out: the one you work on; needs Work there). `location: null`: as a " +
+			"subagent you work where the agent that spawned you works again; as the main agent the session and your " +
+			"conversation then work nowhere (no folder: file tools and commands cannot run), and so do new conversations " +
+			"and subagents without a location of their own. `model` takes a model's " +
+			`\`provider\` and \`model\` (a mentioned model's, \`<mention type="pi__providers__model" …>\`, or a row of ` +
 			`${agentTool(ModelProviderV2.name, "models")}) with a \`thinking\` level; \`thinking\` alone changes only ` +
 			"the level of the model you run on now (a mentioned level's `level`); a model that thinks less uses its " +
 			"nearest level. To change model and level, give both in one call. `name` renames the session; " +
@@ -286,16 +290,14 @@ async function editOther(
 	ctx: Ctx<P4Principal>,
 ): Promise<Edited> {
 	const { place, agent, main } = await otherSession(here, session, ctx);
-	// A level alone keeps the model the session's main conversation runs on now.
-	const now =
-		edit.model === undefined && thinking !== undefined
-			? ((await settingsOf(place, agent, main, main, ctx)).model ?? noModel(session))
-			: edit.model;
+	// A level alone keeps the model the session's main conversation runs on now: read once, with the rest it answers.
 	const written = await applyEdit(
 		place,
 		agent,
 		{ conversation: main, main },
-		{ ...edit, model: withThinking(now, thinking) },
+		edit.model === undefined && thinking !== undefined
+			? { ...edit, level: thinking }
+			: { ...edit, model: withThinking(edit.model, thinking) },
 		`session ${session}`,
 		ctx,
 	);
@@ -330,10 +332,15 @@ function withThinking(
 	return thinking === undefined || chosen === undefined || chosen === null ? chosen : { ...chosen, thinking };
 }
 
-/** An edit as `applyEdit` writes it: the fields given, `model` the whole choice (a level alone made whole). */
+/**
+ * An edit as `applyEdit` writes it: the fields given, `model` the whole choice (a level alone made whole), or `level`
+ * alone: the model the settings it reads first name, at that level (another session's, whose running model the caller
+ * doesn't know).
+ */
 type Edit = {
 	readonly name?: string | undefined;
 	readonly model?: ModelChoice | null | undefined;
+	readonly level?: ModelChoice["thinking"] | undefined;
 	readonly location?: { readonly folder: string; readonly machine?: string | undefined } | null | undefined;
 	readonly shared?: boolean | undefined;
 	readonly opensWith?: ViewId | null | undefined;
@@ -358,10 +365,10 @@ async function applyEdit(
 	which: string,
 	ctx: Ctx<P4Principal>,
 ): Promise<Written> {
-	const { name, model, location, shared, opensWith } = edit;
+	const { name, location, shared, opensWith } = edit;
 	// Every tick first, from the references now: nothing is written when one is missing.
 	const configure =
-		model === undefined && location === undefined
+		edit.model === undefined && edit.level === undefined && location === undefined
 			? undefined
 			: (withTicks(agent, "configure") ?? refuse(`choose ${which}'s model or location`, "Configure"));
 	const rename =
@@ -373,6 +380,7 @@ async function applyEdit(
 			? undefined
 			: (withTicks(here, "share") ?? refuse(`make ${which} shared or Private`, "Share (Admin)"));
 	const before = await settingsOf(here, agent, conversation, main, ctx);
+	const model = edit.level === undefined ? edit.model : withThinking(before.model ?? noModel(which), edit.level);
 	const to =
 		location === undefined
 			? undefined
@@ -428,10 +436,12 @@ function refuse(what: string, tick: string): never {
 
 /** The refusal of `session` as another session to edit: one for no session and one whose agents they can't reach. */
 function noSession(session: WorkspaceId): never {
-	throw invalid("args", `sessions: ${session} is no session whose settings you can reach (${SESSION_FROM})`);
+	throw forbidden(`sessions: ${session} is no session whose settings you can reach (${SESSION_FROM})`, {
+		message: thingsMessages.message("notReachable"),
+	});
 }
 
-/** The refusal of a level alone for session `session`, which has no model yet. */
-function noModel(session: WorkspaceId): never {
-	throw invalid("args", `sessions: session ${session} has no model yet: give \`model\``);
+/** The refusal of a level alone for `which` session, which has no model yet. */
+function noModel(which: string): never {
+	throw invalid("args", `sessions: ${which} has no model yet: give \`model\``);
 }

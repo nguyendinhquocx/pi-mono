@@ -247,6 +247,12 @@ export const catalog = {
 		pictureActions: "Aktionen",
 		pictureDownload: "Herunterladen",
 		pictureOpen: "In Tab öffnen",
+		pathChoose: "Welche Datei?",
+		pathNotFound: (path: string, folder: string) => `Nichts namens ${path} in ${folder} oder darunter.`,
+		pathNotThere: (path: string) => `${path} gibt es dort nicht.`,
+		pathPartial: "Der Ordner ist groß: Die Suche hat womöglich nicht alles gefunden.",
+		itemOpen: (name: string) => `${name} öffnen`,
+		itemNotAvailable: "Nicht verfügbar",
 		pictureClose: "Schließen",
 		picturePrevious: "Vorheriges Bild",
 		pictureNext: "Nächstes Bild",
@@ -279,10 +285,10 @@ export const catalog = {
 		cacheMissed: "Nicht im Cache",
 		cacheConversation: "Diese Unterhaltung",
 		share: (share: number) => formatNumber(share, PERCENT),
-		costFigure: (amount: number) =>
-			amount > 0 && amount < 1
-				? `<${formatNumber(1, DOLLARS)}`
-				: formatNumber(amount, amount < 1000 ? DOLLARS : KILODOLLARS),
+		costLessThan: (amount: number) => `<${formatNumber(amount, CENTS)}`,
+		costCents: (amount: number) => formatNumber(amount, CENTS),
+		costDollars: (amount: number) => formatNumber(amount, DOLLARS),
+		costCompact: (amount: number) => formatNumber(amount, KILODOLLARS),
 		costFigureName: (amount: number) => `Kosten dieser Unterhaltung: ${exactDollars(amount)}`,
 		costName: "Kosten",
 		costTitle: "Kosten, diese Unterhaltung",

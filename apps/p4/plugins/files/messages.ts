@@ -25,6 +25,7 @@ export const messages = filesPlugin.messages({
 		/** The question before an upload replaces a file of its name. */
 		replaceShort: "Already there",
 		replaceYes: "Replace",
+		replaceFile: (name: string) => `Replace ${name}`,
 		/** An upload under way: how much of it went, in bytes. */
 		sentOf: (sent: number, size: number) => `${formatBytes(sent)} of ${formatBytes(size)}`,
 		/** A size in bytes, in the language read (`formatBytes`: "21 bytes", "1.5 kB"). */
@@ -35,6 +36,7 @@ export const messages = filesPlugin.messages({
 		retryUpload: (name: string) => `Try the upload of ${name} again`,
 		uploadHere: "Upload here…",
 		folderMenu: (name: string) => `More for ${name}`,
+		parentFolders: "Parent folders",
 		downloadFile: (name: string) => `Download ${name}`,
 		/** The File pane's "…" menu at its foot, and its items. */
 		fileMenu: (name: string) => `More for ${name}`,
@@ -101,6 +103,11 @@ export const messages = filesPlugin.messages({
 		fileMention: "file",
 		/** A file mention's chip, read aloud after its place and name: its path as the label says it. */
 		chipPath: (path: string) => `, ${path}`,
+		/** A pressed link to a path naming no file (`file-links.tsx`): several files end in it, or none. */
+		linkChoose: "Which file?",
+		linkNotFound: (path: string, folder: string) => `No file named ${path} in ${folder} or below.`,
+		linkNotThere: (path: string) => `${path} isn't there.`,
+		linkPartial: "The folder is large: the search may have missed some.",
 		/** A file mention's chip: the place of a file uploaded from the browser. */
 		uploadPlace: "Upload",
 		/** A file mention's chip, composing: the agent can't read the file. */

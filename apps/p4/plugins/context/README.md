@@ -8,8 +8,8 @@ below it get, and how many hits a search answers when it asks for no number.
 ## What it adds
 
 - **Context tools** (kind `pi.context.tools`, one of the agent tools: a place's Settings shows it under "Agent tools"):
-  a configuration thing holding which of `search`, `read` and `handoff` are switched off (`disabled`; a tool not listed
-  is on) and `searchLimit` (1 to 20, 10 by default). Pi has one at Global, "Context tools", every tool on. A place
+  a configuration thing holding which of `search`, `read`, `handoff` and `manage` (on: the agents get the kind's own tools:
+  make, config, switch, configure) are switched off (`disabled`; a switch not listed is on) and `searchLimit` (1 to 20, 10 by default). Pi has one at Global, "Context tools", every tool on. A place
   overrides it with one of its own (Override here): people at Editor make one, agents only at Admin, since it changes
   what agents may do. One per place.
 - **The tools**: `search` and `read` behind code mode (`pi__context__tools__search`, `pi__context__tools__read`),
@@ -25,7 +25,7 @@ calling conversation only, never another conversation or session:
 - `search({ query, before?, limit? })`: this conversation's own user and assistant messages (not tool results,
   thinking or summaries), best matches first, each with its `entry` id, `role`, `author` and a snippet. All terms are
   required; `"quoted phrases"` and `word*` prefixes work, and punctuation (`next/diff.ts`) makes a term a phrase. By
-  default it searches below the current context (the last compaction or handoff), or the whole conversation when
+  default it searches the entries before the current context (its last compaction or handoff), or the whole conversation when
   there was none; `before` (an entry id) sets the bound. `limit` 1 to 20, the context tools' `searchLimit` by default.
   Answers `more` when more matched and `incomplete` when the index hasn't reached every entry yet.
 - `read({ mode, ... })`: quoted entries, oldest first, with tool names but not their arguments or results; at most
@@ -48,23 +48,25 @@ search says `incomplete`, read by entry id or a tail instead of guessing.
 run goes on in the same conversation with `text` (up to 100,000 characters: the goal, current state, decisions, open
 items, relevant files) as its first message and the earlier messages out of context; the transcript keeps them.
 
-The switches and values, in the same namespace:
+The switches and values, in the same namespace, while `manage` is on in the context tools in effect (with it off the
+agents don't get them, and a call is refused):
 
 - `make({ workspace?, disabled?, searchLimit? })`: context tools in your session, or in a place (`workspace` from
   `pi__things__workspace__workspaces`), starting from the ones in effect there; agents need Admin where it goes, and
-  are Admin of what they make. Answers `{ contextTools, applies }` (`in-effect`, `overridden`, `not-yet` or
+  are Admin of what they make. Answers `{ thing, applies }` (`in-effect`, `overridden`, `not-yet` or
   `elsewhere`).
-- `config({ contextTools })`: which tools these context tools switch off, and `searchLimit` (Read, Viewer).
-- `switch({ contextTools, tool, on })`: one tool on or off, the others kept (Edit: Admin for agents). Answers
-  `{ disabled }`.
-- `configure({ contextTools, searchLimit? })`: the values given, the others kept (Edit). Answers the values.
+- `config({ thing })`: which switches these context tools have off, and `searchLimit` (Read, Viewer).
+- `switch({ thing, tool, on })`: one switch (`search`, `read`, `handoff` or `manage`) on or off, the others
+  kept (Edit: Admin for agents). Answers `{ disabled }`.
+- `configure({ thing, searchLimit? })`: the values given, the others kept (Edit). Answers the values.
 
-A context tools thing's id comes from `pi__things__workspace__things` (`contextTools`) or a make's answer.
+A context tools thing's id comes from `pi__things__workspace__things` (`thing`) or a make's answer.
 
 ## For people
 
 Context tools show in a place's Settings under "Agent tools": a short note, one switch per tool ("Search earlier
-messages", "Read earlier messages", "Hand off to a fresh context") and "Search hits". Each change saves at once and
+messages", "Read earlier messages", "Hand off to a fresh context"), "Search hits" and last "Agents pick their own
+tools". Each change saves at once and
 changes only its own field. Override here makes a place's own, starting from the one in effect; Disable here on the
 one from above leaves the agents there and below with no context tools.
 

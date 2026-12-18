@@ -711,8 +711,9 @@ thingServer(host, CodingToolsKind, {
 ```
 
 - **Every store write of a value field checks the lock in its commit**, with the field's value before and after:
-  `tx.check(() => checkLocks(policy, Kind.name, thing, [{ field, from, to }]))`, `policy = policySnapshot(self)`
-  declared in the store's factory. A document write moves to `self.tx` + `tx.draft` to read `from`.
+  `tx.check(() => checkLocks(policy, Kind.name, thing, [{ field, from, to }], ctx))`, `policy = policySnapshot(self)`
+  declared in the store's factory, `ctx` the write's call context (a call cancelled by the commit is refused there). A
+  document write moves to `self.tx` + `tx.draft` to read `from`.
 - **`apply` never waits on an effect the same lock gates** (a pass, an upload): it writes the switch and answers.
 - **Reasons of your own** (a `leftOut` or `failed` with your plugin's message): hand over your `messages` in
   `policy.value` (`messages,`), so `pi-roam config` and agents read them in words, not as keys.
@@ -1595,9 +1596,10 @@ describe("people", () => {
 - Who wins: a party's own nearest row decides over group rows farther up; a nearer group row only raises; its own
   None takes them out here and below; an Admin row from above passes None and Private (target §11).
 - A row for a session's agents outside their session makes that session Private in the same commit.
-- Links expire (7 days by default, at most 90); `uses` is a count or `"unlimited"`; `revokeInvite({ invite,
-  removePeople })` ends one (its people's rows too with `removePeople`). `note` is only for the inviter ("for Bo"); the
-  newcomer types their own name on the link's page, which offers it.
+- Links expire (7 days by default, at most 90); `uses` is a count or `"unlimited"`; `inviteLink({ invite })` answers an
+  open link's address again (`null` for one made before links were kept); `revokeInvite({ invite, removePeople })`
+  ends one (its people's rows too with `removePeople`). `note` names the link for its Admins ("for Bo"); the newcomer
+  types their own name on the link's page, which offers the note for a one-use link.
 
 See: target [§10](target-api.md#10-people-persons-groups-invites), [§11](target-api.md#11-roles-who-may).
 
@@ -1613,9 +1615,9 @@ no second link; a refusal on its `ErrorLine`). Test: `rc-team/test/team-page.tes
 
 - An invite gives a rung (Viewer, Participant, Editor or Admin; an Admin link of more than one use makes everyone who
   opens it an Admin here: share it with care); a guest is a person with a role, nothing more.
-- `Invite { workspace, thing?, onClose }` is the built-in sheet (rung, target, uses, expiry, group, note, a preview
-  per thing of what the newcomer would see); `useInviteLinks(workspace)` lists the open links (for Admins there), as
-  the built-in `Share` does with Revoke.
+- `Invite { workspace, thing?, note?, onClose }` is the built-in sheet (a link to the place or to `thing`: name, rung,
+  and under Options uses, expiry, group); `useInviteLinks(workspace)` lists the open links (for Admins there), as the
+  built-in `Share` does with Show link and Revoke.
 
 See: target [§10](target-api.md#10-people-persons-groups-invites).
 
@@ -1675,8 +1677,8 @@ a time (`action.pending`), a refusal on its `ErrorLine`.
   party would have without its own row (`PartyInherited`) and who Private would stop (`usePrivatePreview`) are objects
   of their own, held only where a sheet shows them.
 - Offer a role on a thing only where its row says `shares` (the reader's per-thing Share, as the write checks).
-- `<Share workspace thing? />` is the built-in one with role menus, Why?, Add access for one recipient, Invite link,
-  the open links, and Private.
+- `<Share workspace thing? />` is the built-in one with role menus, Why?, Add access for one recipient, Share by link
+  (Create link, the open links), and Private.
 
 Test: `rc-team/test/team-page.test.tsx`, "the may write switch".
 
@@ -1802,7 +1804,8 @@ import { callerKey } from "@earendil-works/p4/v1/server";
   });
 ```
 
-- A move needs Move here and at `from`, the caller let in on the thing at `from`, the thing not hidden on the way and
+- A move needs Move here and at `from`, Share's check on the thing at `from` (Share there and Admin on it: a move
+  changes who gets it), the thing not hidden on the way and
   not fixed, and one thing of an `override` kind a place; a fixed thing is never removed or moved (`fixedStays`).
 - What comes from above is hidden here, not removed (`hideThing`, Hide); a thing of an `override` kind is never
   hidden (make one here instead), but in a quiet place (`showsThings: false`) one may be shown again.
@@ -1813,7 +1816,7 @@ See: target [§8](target-api.md#8-workspaces-and-their-workspace-kinds).
 ### I want people to move a workspace
 
 A workspace moves with everything below it in one commit: `moveWorkspace({ workspace, to })` on its parent's
-`Workspace`, with Move there and at `to`; `MovePreview { parent, workspace, to }` (held, live, nothing written) says
+`Workspace`, with Move there and at `to` and Share in the workspace (a move changes who gets it); `MovePreview { parent, workspace, to }` (held, live, nothing written) says
 first what stops coming down. Ids, places, role rows and transcripts stay. On the page, `MoveDialog` picks a destination, shows the report and
 moves; a row's Move to opens it, on a desktop and a phone alike.
 
@@ -2510,8 +2513,8 @@ function textOf(entry: EntryRecord | undefined): string | undefined {
 ```
 
 - Wait on `view`, which follows each commit; `entries` pages back from it.
-- The main conversation is the agent thing's `main` (`useMainConversation(session)` on a page); subagents' keys are in
-  the agent thing's `conversations`.
+- The main conversation is the agent thing's `main`, published in the session's summary (`useMainConversation(session)`
+  on a page reads it there); subagents' keys are in the agent thing's `conversations`.
 - On the page, `<Transcript>` and `SessionComposer` (`/v1/web/transcript`) draw and write it; don't build a transcript
   of your own.
 - The feed sends Durable's shapes as `unknown()`: type them with `ConversationView` and `EntryRecord` from
@@ -3277,8 +3280,15 @@ import { messages } from "./messages.ts";
   the tool's text answer, which the model reads. The transcript draws `result` and `detail` only when the call's
   activity row is open; keep them cheap.
 - An object names what the reader knows: never an id from the arguments.
-- A call people should see without opening anything: `standalone: true`. A script's call of the tool is then also a
-  row of its own right after the script's, drawn by `callDetail`; a top-level call is a card row outside the activity.
+- A call people should see without opening anything: `standalone: true`. Its calls are then rows of their own, all
+  one look: the call's line as the steps view shows it (its words, how it failed, › to its step), and below it the
+  card's `item`, an item card (Elanor's `FileCard`): what the call made or acted on (the thing shown, the terminal, the
+  forward, the plugin, the server) and its Open. A script's call is that row right after the script's; a top-level call
+  outside the activity. Its output stays its step's. A thing's item is the transcript's `ThingItem { session, thing,
+  said, unseen }` (`/v1/web/transcript`): its kind's icon, its name as the reader sees it, `said` ("Made") and Open, or
+  `unseen` ("Made something") and "Not available" for a reader not let in on it; a script's call finds the thing in its
+  `subject` (the tool's `subject(args, outcome)`: a make's from its answer), as the board tools' `make` does
+  (`apps/p4/plugins/canvas/tool-cards.tsx`).
 - To react when a call ends while someone watches (not on a reload): `arrived(call, { side })`, once per call
   that ends without error, in each transcript of the call's conversation that watched it; no built-in card uses it now.
   (What must reach every page

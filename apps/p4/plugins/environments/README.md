@@ -14,7 +14,10 @@ machines), This device itself, and the machine rule that says who may use a mach
   - Use (`use`, people, Participant): start sessions and work there; includes See.
   - Work here (`work`, agents, Viewer): the session's agents run commands there.
 - **This device** (kind `pi.environments.this-device`): the machine Pi's server runs on, one per Pi, at Global, named
-  "This device". The plugin makes it (again, if it is deleted); nobody else makes one. It has no ticks of its own.
+  "This device". The plugin makes it (again, if it is deleted); nobody else makes one. It has no ticks of its own. It
+  may also be one of the owner's machines at Radius, through the computer's own Radius agent (`pi.radius`: "Add this
+  device to Radius" on its Settings): other Pis then reach it as a Radius machine, while this Pi keeps it as This
+  device.
 - **The machine rule**: the one check every plugin asks before a machine is used (a session's location, a scratch
   folder, Files, terminals, port forwards): a person needs Use on the machine at the place, a session's agents Work,
   Pi's server always may. Its refusals read "This machine is not available here.", "You may not use this machine
@@ -40,8 +43,8 @@ available here: commands cannot run."
   every machine kind; a row's `thing` is what a `machine` parameter takes, its `may` holds `work` where you may work.
 - Moving: `pi__sessions__session__configure({ location: { folder, machine } })` (`pi.sessions`) moves your conversation to
   a folder on another machine; it needs Work there and a folder the machine has.
-- Some powers need Work on This device itself: applying and restarting plugins (`pi.control`), the docs' file paths
-  (`pi.docs`).
+- Some powers need Work on This device itself: every plugin tool (`pi.control`: apply, restart, config, list, switch,
+  the plugin sources, a new plugin), the docs' file paths (`pi.docs`).
 
 ```ts
 const machines = await tools.pi__things__workspace__things({ kind: "pi__environments__machine" });

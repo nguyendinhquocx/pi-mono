@@ -1,6 +1,6 @@
 // German catalog for pi.chrome.
 
-import { formatTime, type MessagesOf, type Translation } from "@earendil-works/p4/v1";
+import { formatNumber, formatTime, type MessagesOf, type Translation } from "@earendil-works/p4/v1";
 import type { messages } from "@earendil-works/p4/v1/web/chrome";
 
 const USED: Intl.DateTimeFormatOptions = { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" };
@@ -16,13 +16,15 @@ export const catalog = {
 		searchApps: "Apps suchen",
 		more: "Mehr",
 		settings: "Einstellungen",
-		pluginsChanged: (count: number) => (count === 1 ? "1 Plugin geändert" : `${count} Plugins geändert`),
+		pluginCount: (count: number) => (count > 9 ? `${formatNumber(9)}+` : formatNumber(count)),
+		pluginsChanged: (count: number) =>
+			count === 1 ? "1 Plugin geändert" : `${formatNumber(count)} Plugins geändert`,
 		restartNeeded: "Neustart erforderlich",
 		restartShort: "Neustart",
 		policyProblem: "Geräterichtlinie hat ein Problem",
 		policyShort: "Richtlinie",
 		updatesAvailable: (count: number) =>
-			count === 1 ? "1 Plugin-Aktualisierung" : `${count} Plugin-Aktualisierungen`,
+			count === 1 ? "1 Plugin-Aktualisierung" : `${formatNumber(count)} Plugin-Aktualisierungen`,
 		updatesShort: (count: number) => (count === 1 ? "1 Aktualisierung" : `${count} Aktualisierungen`),
 		plugins: "Plugins",
 		policyTitle: "Richtlinie",
@@ -46,7 +48,8 @@ export const catalog = {
 		policyReleased: (why: string) => `Nicht in Kraft: ${why}`,
 		policyRestriction: (make: string, allow: number, deny: number) =>
 			`make: ${make}, ${allow} erlaubt, ${deny} verweigert`,
-		pluginsFailed: (count: number) => (count === 1 ? "1 Plugin fehlgeschlagen" : `${count} Plugins fehlgeschlagen`),
+		pluginsFailed: (count: number) =>
+			count === 1 ? "1 Plugin fehlgeschlagen" : `${formatNumber(count)} Plugins fehlgeschlagen`,
 		restartWhy: (why: string) => `Neustart erforderlich: ${why} geändert`,
 		changesToApply: (count: number) => (count === 1 ? "1 ausstehende Änderung" : `${count} ausstehende Änderungen`),
 		noChanges: "Keine Änderungen ausstehend",
@@ -58,6 +61,13 @@ export const catalog = {
 		restartAsk: "Server neu starten?",
 		restartWhat:
 			"Er hält an und startet sofort mit den geänderten Dateien neu. Laufende Sitzungen pausieren und werden fortgesetzt; offene Seiten werden neu geladen.",
+		whatChanged: "Was sich geändert hat",
+		toApplyHeading: "Anzuwenden",
+		whyFiles: "Dateien geändert",
+		whyInstall: "Abhängigkeiten zu installieren",
+		whyOn: "wird eingeschaltet",
+		whyOff: "wird ausgeschaltet",
+		whySource: "neue Version installiert",
 		restartFileCount: (count: number) => (count === 1 ? "1 Datei" : `${count} Dateien`),
 		restartPolicyWhy: "Neustart erforderlich: Geräterichtlinie geändert",
 		restartPolicy: "Geräterichtlinie",
@@ -68,6 +78,9 @@ export const catalog = {
 			`Deine Plugin-Ordner (pi-roam paths: plugins) werden nicht geladen: durch die Geräterichtlinie festgelegt (${origin})`,
 		problems: "Nicht geladene Plugins",
 		lastApply: (seq: number) => `Letztes Anwenden Nr. ${seq}`,
+		lastApplyLabel: "Zuletzt angewendet",
+		lastApplyValue: (seq: number, at: number) => `Nr. ${seq} · ${formatTime(at, USED)}`,
+		addAndUpdate: "Hinzufügen und aktualisieren",
 		stoppedAt: (step: string) => `Angehalten bei ${step}`,
 		notCompared: "Nicht alle Basen wurden verglichen",
 		stateFailed: "fehlgeschlagen",
@@ -82,9 +95,7 @@ export const catalog = {
 		stateOffPending: "aus · noch nicht überall entfernt",
 		stateOnPending: "an · läuft noch nicht überall",
 		groupEarendil: "Earendil",
-		groupInstalled: "Installiert",
 		groupYours: "Deine",
-		aboutPlugin: (title: string) => `Über ${title}`,
 		pluginEnabled: "Aktiviert",
 		lineFailed: "Fehlgeschlagen",
 		lineChanged: "Geändert",
@@ -197,7 +208,7 @@ export const catalog = {
 		sourceFailed: (why: string) => `Konnte nicht installiert werden: ${why}`,
 		sourceMissing: "Sein Ordner fehlt",
 		sourceRefused: (why: string) => `Von der Geräterichtlinie nicht erlaubt: ${why}`,
-		sourceNeedsPiRoam: (range: string) => `Braucht Pi Roam ${range}`,
+		sourceNeedsPiRoam: (range: string, runs: string) => `Braucht Pi Roam ${range}, läuft unter ${runs}`,
 		sourceDepsChanged: (folder: string) =>
 			`Abhängigkeiten geändert: npm install in ${folder} ausführen, dann dieses Pi neu starten`,
 		upToDate: "Aktuell",

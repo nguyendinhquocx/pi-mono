@@ -29,7 +29,7 @@ import {
 	str,
 	union,
 } from "@earendil-works/p4/v1";
-import { InstallAnswer, SOURCE_TEXT, SourceRow, SourcesChanged, SwitchedAnswer } from "./contract.ts";
+import { InstallAnswer, SOURCE_TEXT, SourceRow, SourceRowV1, SourcesChanged, SwitchedAnswer } from "./contract.ts";
 import { controlPlugin } from "./plugin.ts";
 
 /** An apply's fields as the agents get them (`AgentApplied`; the apply tool's answer adds its kind). */
@@ -45,8 +45,14 @@ export const AgentApplied = obj(APPLIED);
 /** An apply as the agents get it (see `AgentApplied`). */
 export type AgentApplied = Static<typeof AgentApplied>;
 
-/** A start that died before it served (`ServerRuntime.failedStarts`): when, and how it ended ("exit 1"). */
+/** A start that died before it served (`ServerRuntime.failedStarts`): when it ended, and how ("exit 1"). */
 export const FailedStart = obj({ at: EpochMs, exit: str() });
+
+/** A start that died before it served (see `FailedStart`). */
+export type FailedStart = Static<typeof FailedStart>;
+
+/** How this server process started: the starts that died before it served, and the server's log that says why. */
+export const ServerStart = obj({ failedStarts: arr(FailedStart), log: str() });
 
 /**
  * The config files as the agents read them (the config tool's answer): each file's layers, shown parts, problems and
@@ -123,12 +129,12 @@ const AgentPluginsV4 = evolve(AgentPluginsV3, (e) =>
  */
 const AgentPluginsV5 = evolve(AgentPluginsV4, (e) =>
 	e
-		.addMethod("sources", obj({}), arr(SourceRow))
+		.addMethod("sources", obj({}), arr(SourceRowV1))
 		.addMethod("install", obj({ source: SOURCE_TEXT, turnOn: opt(arr(PluginName)) }), InstallAnswer)
 		.addMethod("removeSource", obj({ source: PluginSourceKey }), SourcesChanged)
 		.addMethod("update", obj({ source: opt(PluginSourceKey) }), SourcesChanged)
 		.addMethod("retrySource", obj({ source: PluginSourceKey }), SourcesChanged)
-		.addMethod("checkUpdates", obj({}), arr(SourceRow)),
+		.addMethod("checkUpdates", obj({}), arr(SourceRowV1)),
 );
 
 /** Version 6: `switch` answers each switched plugin's state after the change too (`SwitchedAnswer`). */
@@ -156,4 +162,18 @@ export type NewPluginAnswer = Static<typeof NewPluginAnswer>;
  * Version 7 adds `new`: a plugin repository written into a new folder on the server's machine
  * (`ServerRuntime.newPlugin`) and added as a folder source (`NewPluginAnswer`), only with Work on This device.
  */
-export const AgentPlugins = evolve(AgentPluginsV6, (e) => e.addMethod("new", NewPluginArgs, NewPluginAnswer));
+const AgentPluginsV7 = evolve(AgentPluginsV6, (e) => e.addMethod("new", NewPluginArgs, NewPluginAnswer));
+
+/** Version 8: the sources' rows say the Pi Roam version that runs beside a `needs_p4` source's range (`SourceRow`). */
+const AgentPluginsV8 = evolve(AgentPluginsV7, (e) =>
+	e.result("sources", arr(SourceRow)).result("checkUpdates", arr(SourceRow)),
+);
+
+/**
+ * Version 9: the worker asks how the server started only after a restart. Binding the object must not read the
+ * restart check's members: agents can still apply on a running base without them. Like restart, only with Work on
+ * This device.
+ */
+export const AgentPlugins = evolve(AgentPluginsV8, (e) =>
+	e.removeState("failedStarts").removeState("log").addMethod("howStarted", obj({}), ServerStart),
+);

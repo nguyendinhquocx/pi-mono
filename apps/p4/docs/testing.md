@@ -11,8 +11,9 @@ machine `npm run build:daemon` in `packages/env` (cargo); elsewhere prebuilt onl
 set to a directory laid out as pi-env's `bin/` (the published pi-env's `bin/` at the version Pi Roam pins); set, it is
 the only place looked at. A test that needs one and finds none fails, saying so; no test builds one. A change to This
 device or Files runs the environments and Files suites a second time with `PI_ROAM_LOCAL_PI_ENV=1`: This device then
-goes wholly through the daemon, the path remote machines take. A test that pins a mode sets the variable around its
-server's start itself.
+goes wholly through the daemon, the path remote machines take. On Windows every test of This device needs the daemon:
+its commands go through it there, and a start without one is refused. A test that pins a mode sets the variable around
+its server's start itself.
 
 | Command (in `apps/p4`) | What |
 | --- | --- |
@@ -77,13 +78,44 @@ file except for slow cases and grouped stand-ins. What it does:
   facets.
 - **A temporary folder of the run's own:** every process the runner starts gets `TMPDIR` (and `TEMP`, `TMP`) set to a
   new folder under the user's cache folder (`~/.cache/p4-tests/`, `~/Library/Caches/p4-tests/`,
-  `%LOCALAPPDATA%\p4-tests\`), removed when the runner exits; leftovers of a run killed hard go after a day. A system
+  `%LOCALAPPDATA%\p4-tests\`), removed when the runner exits; a run killed hard leaves it for the next run's start
+  (below). A system
   temporary folder holds whatever every program left in it (35,000 entries on one machine), and esbuild lists every
   ancestor folder of a file it bundles in full, once per build: a test server building a copy of the plugins under it
   took a second or more per plugin, against 30 to 100 ms elsewhere (the vanilla files: 18 minutes and 20,500 CPU-s
   before, 4.4 minutes and 3,900 CPU-s after). So run test files through the runner (`npm test -- <files>`), not
   `node --test <file>`. The mutation runner (`test/mutate.ts`, rule 12) uses the same helper (`scripts/test-temp.ts`):
   its copy of Pi Roam and the tests it launches use one temporary folder per run, removed at exit.
+- **No process outlives its run:** a launched copy's supervisor (`src/supervisor.ts`) detaches into a session of its
+  own, out of reach of the job's process group, and would outlive a job that timed out or a run that was stopped,
+  with its server and workers. So before a run's folder goes, every process the run launched ends
+  (`scripts/test-temp.ts` `endRun`), chosen by evidence of the launch only:
+  - on Linux, its environment: `TMPDIR`, `TEMP` or `TMP` (everything a run starts inherits them) equal to or under
+    the run's folder, or `P4_TEST_JOB` naming one of the run's jobs (`<folder>/job-<n>`); no other variable
+    (`OLDPWD`, `PWD`);
+  - a launched copy's supervisor, by its whole command line as `src/bin.ts` `startedOn` launches it: Node, its flags,
+    `src/supervisor.ts` (`dist/supervisor.js`), a data and a state folder under the run's folder, then the same
+    install's `src/bin.ts` (or `dist/pi-roam.js`) with `server` and maybe `--port <n>`; the only evidence on macOS
+    (`ps`, no environments);
+  - the descendants of those (a supervisor's server and workers), reached only through processes that still have
+    the start the scan saw.
+
+  Never a process that only names the folder (its working directory or arguments: a person's shell, editor, `diff`
+  or `tail -f`), never one with a controlling terminal (a run's are all detached). Each gets SIGTERM once (a job's
+  process group once too, whether its limit or the runner's stop came first), SIGKILL 5 s after its SIGTERM (also
+  one sent before the run's end), and each signal only while the pid still has the start the scan saw, checked
+  right before it: that narrows a reuse of the pid, it can't rule one out. A scan whose starts can't be read
+  signals no one new; `ps` counts only when it says nothing on stderr. The run's end sweeps until two scans in a row
+  find nothing; a folder whose processes did not all end, or that it couldn't list or check, stays, named on stderr.
+  On Linux a timed-out job's leftovers (its `P4_TEST_JOB`) get their SIGTERM at the job's end and their SIGKILL 5 s
+  later, also those its group's SIGTERM already reached; one found only then gets its SIGTERM and a grace of its own. A run killed hard (SIGKILL) leaves its folder with an
+  `owner` file naming its runner (pid and start as the system says it): the next run's start ends the run's
+  processes and removes the folder once that pid no longer runs or has another start (on Windows, which says no
+  start, once the pid no longer runs); an owner file it can't read or parse, or an owner it can't check, keeps the
+  folder; a folder without the file (an older runner's) goes a day after its last change; a link named like a run
+  is never followed. Not reaped: on macOS a launched copy's server whose supervisor is gone, and anything else that
+  left its job's group; on Windows nothing. The mutation runner (`test/mutate.ts`) gets the same through
+  `setTestTemp`, SIGINT and SIGTERM included.
 - **Node's compile cache** for the test processes (`NODE_COMPILE_CACHE`, else `node_modules/.cache/node-compile`
   at the repository's root): a test process loads about 5,000 source files and starts in about half the time warm.
   A session worker uses its Pi's own `cacheDir/node`. `warmWorkers` ("Fast tests") links just `node` to a compile
@@ -144,7 +176,7 @@ in [base.md](https://github.com/earendil-works/pi/blob/main/apps/p4/docs/base.md
 | the things layer | `world(ctx, facets)` (`test/things/world.ts`) | the things store and the World, with the test kinds (`test/things/kinds.ts`) | built-in |
 | a harness part in a conversation | `testHarness(server, { plugins }, ctx)` on a `testServer` | the session's worker in the test's process, linked to the server: the plugins' worker facets as the server ships them, the sessions plugin's holding (`held`), Durable with code mode; a fixture's settings and a faux model the test drives (`respond`) and reads (`results`, `sections`: what the model received); `reload`, `restart`, `close` | `/v1/testing` |
 | the harness runtime | `harnessWorld(ctx)` (`test/harness-world.ts`; the harness plugin's own tests: `plugins/harness/test/world.ts`, on its module) | a worker host with stand-in `HeldThing`s and settings the test sets, on a sessions server (`test/sessions-server.ts`) | built-in plugins' tests (harness, sessions, environments, tools, prompt) |
-| end to end | `testServer({ plugins, admin?, sharedRoot? }, ctx)` (`admin: { folder }`: a device policy folder of the test's own, trusted as the test's user's; none by default, the machine's `/etc/pi` never read; `sharedRoot`: a shared plugin root of the test's own, in one stack after the Pi's own `userRoot` as `pi-roam server` lays out the two owner roots, so a name both hold loads from the Pi's own: `plugins/docs/test/server.test.ts`); for a kind, `kindE2E(edited, ctx, plugins?, options?)` (`test/things/kind-e2e.ts`) | the real server in-process, real workers, `apply`, `restart`, `client`, `token`; This device's home (`home`) in the server's own temporary root; the server puts uploads and sessions' scratch folders under that home, ignoring the Windows profile's `LOCALAPPDATA` | `/v1/testing`; `kindE2E` built-in |
+| end to end | `testServer({ plugins, admin?, sharedRoot?, recording? }, ctx)` (`recording: "recorded"`: the server's telemetry in memory, a metric's sum read with `count(name)`, as `plugins/backup/test/e2e.test.ts` counts the catch-up's walks; none by default; `admin: { folder }`: a device policy folder of the test's own, trusted as the test's user's; none by default, the machine's `/etc/pi` never read; `sharedRoot`: a shared plugin root of the test's own, in one stack after the Pi's own `userRoot` as `pi-roam server` lays out the two owner roots, so a name both hold loads from the Pi's own: `plugins/docs/test/server.test.ts`); for a kind, `kindE2E(edited, ctx, plugins?, options?)` (`test/things/kind-e2e.ts`) | the real server in-process, real workers, `apply`, `restart`, `client`, `token`; This device's home (`home`) in the server's own temporary root; the server puts uploads and sessions' scratch folders under that home, ignoring the Windows profile's `LOCALAPPDATA` | `/v1/testing`; `kindE2E` built-in |
 | a kind implementing an interface | its contract's case set from `/v1/testing`, called with a setup: `machineConnectorCases(name, setup)` (a machine kind's connector, `MachineV1`), `modelProviderCases` (`ModelProviderV5`; `request` for a provider whose auth is per model), `vaultBackendCases` (a vault's key custody, `VaultV1`) | the cases every implementation must pass, as `describe`/`it` | `/v1/testing`; models `plugins/environments/test/machine-kit.test.ts`, `plugins/providers/test/model-provider-kit.test.ts`, `plugins/secrets/test/vault-kit.test.ts` |
 | the page, stand-ins | `pageStandIns({ tree, people, groups, selections, serve, kinds, workspaceKinds, filePolicy, publicOrigin, builtIns, facets, components, address, viewport, sizes }, ctx)` (`*.test.tsx`) | the plugin's own components and every `/v1/web` hook in jsdom, on a real page host linked in memory to a stand-in server the test seeds and changes live: milliseconds a case ("The page, stand-ins" below) | `/v1/testing/page` |
 | the page | `openPage({ plugins, as, viewport, colorScheme }, ctx)` | a `testServer` plus headless Chromium, signed in through the real sign-in | `/v1/testing` |
@@ -223,7 +255,8 @@ the store itself.
 **Switching plugins in a test**: a test turns a plugin off or on as the owner's surfaces do, through the server's one
 change queue: `(await t.host.registry(ServerRuntime, ctx)).value.plugins.change({ kind: "switch", request: { plugins:
 ["acme.x"], on: false } }, ctx)` answers `refused`, `delivered` or `owed` (`test/plugin-changes.test.ts`, "switches on
-p4's server"); the owner's `ControlPlugins.switch` adds each plugin's state after (`plugins/control/test/switches.test.ts`).
+Pi Roam's server"); the owner's `ControlPlugins.switch` adds each plugin's state after
+(`plugins/control/test/switches.test.ts`).
 A plugin off from the start goes into the Pi's `pi.json` before the server starts (`{ "plugins": { "off": ["acme.x"] }
 }` in `t.dataDir`), or `leaveOut` drops a built-in's folder altogether. `test/optional-off.test.ts` keeps every optional
 built-in removable: each left out, and each switched off with `others: "leave"`, the owner's page still draws the shell,
@@ -509,7 +542,7 @@ function opened(viewport: Viewport, ticks: StandInPlace["ticks"] = undefined): P
   that doesn't clean up show in the case, and a case that fails under it has its bug in the component, fixed there;
   under the page's host, its Markdown engines and the code colors' Shiki, one Shiki as the page's, and its page holds: a
   page test drawing a tool step's code or a transcript loads Shiki and its grammars in jsdom; `rendered` counts commits,
-  so a render counts once), `screen` (Testing Library's queries over the page), `user` (`user-event`), `behavior` (the setters:
+  so a render counts once), `screen` (Testing Library's queries over the page), `user` (`user-event`; each action waits for a check phase first, so React's effects of a commit its scheduler deferred under load have run: a just-drawn element has its listeners), `behavior` (the setters:
   `setFacts`, `setMark`, `setTicks` (a place's: a tick list, `"inert"` or `"none"`, denied; a thing's `[]`: not let in,
   out of the things list, bare in the management listing), `setMakes` (what the person may make at a place; it and a seed's `makes` sorted as the server sorts them), `rename`,
   `addChild`, `removeChild`, `setThings` (marks given
@@ -749,13 +782,15 @@ plugin:
 - it copies `plugins`, finds their facets as Chord's discovery does (every layout it accepts) and ends each facet file
   with a generation token (an object kept in the script's scope, held weakly by its host), and opens a real server, a
   session's worker and one page document; a run that marks nothing, or names a removal no copied folder is, is refused;
-- the first load must run every generation 0. Each apply edits the marked facets; each host's outcome is its own (the
+- the first load must run every generation 0. Before starting the worker and the page, the probe turns on any
+  marked plugin that ships off in its test Pi. Each apply edits the marked facets; each host's outcome is its own (the
   server's and the worker's reload reports, the page's publication, the plugins the page's client reports it kept on
   their old code). Every failure they report is listed in `applyFailures`, by host and plugin, edited or not (a
   removal can break a plugin importing the removed one's files). A plugin a host kept is expected on its old generation
-  there, its rejected generation retired like any replaced one; every other edited facet on its new one. The server and
-  the worker run what they will once the apply resolved, the page once it took the scripts or its client reported. Then
-  the page is idle (two frames drawn, then an idle callback), every host's garbage is collected, and it checks at once:
+  there, its rejected generation retired like any replaced one; every other edited facet on its new one. After the apply
+  the probe waits for the page to take the scripts or its client to report. If the server reloaded the runner, it waits
+  for the held worker's new pid before reading its tokens: the old runner stops every worker. Then the page is idle
+  (two frames drawn, then an idle callback), every host's garbage is collected, and it checks at once:
   every expected generation alive (else the check proves nothing: the run ends; the first load's generations are
   checked so too), and every generation retired before this apply gone. One still alive within 5 s of the apply that
   retired it is collected and read again until it goes or that time passed, then once more after the page settled;
@@ -764,12 +799,14 @@ plugin:
   that every run checks something, `applies` is at least 2 (3 by default) and a removal is followed by one more apply
   of what is left (removing every marked plugin is refused). A stopped rollout, a host outcome it can't place, an expected generation a host doesn't run, or
   fewer than 2 `applies` ends the run: the probe rejects with an Error carrying the report's text;
-- `lane`: `together` (every marked plugin per apply, the page toured between), `idle` (no tour: readers that never
-  render again), `alone` (one plugin at a time, the others untouched); `remove` takes plugins out at the end;
+- every lane tours once before the first apply. `lane`: `together` (every marked plugin per apply, the page toured
+  between), `idle` (no further tour: readers that never render again), `alone` (one plugin at a time, the others
+  untouched); `remove` takes plugins out at the end;
 - the tour is what a person reaches, in the same document (never a page load, which would start every generation
   over; the probe throws if one happens): the session in the coding app with an agent turn and every side entry its
-  "+" menu adds, the start screen, home and every app its tiles list, every view and Settings face Opens with offers
-  on Pi, the project, the session and the owner, and the `targets` you add;
+  "+" menu adds, the start screen, Home and every other listed app, every view and Settings face Opens with offers
+  on Pi, the project, the session and the owner, and the `targets` you add. The probe's map app draws the chrome's
+  `AppTiles` at home to pick each listed app: Home's own buttons are only Coding and Craft an app;
 - the page runs production React (the page base is bundled so), whose fibers keep no debug records; a retaining path
   counts a WeakMap entry only once both its key and the map are reached (an ephemeron), and skips the probe's own
   `WeakRef` reads;

@@ -2,8 +2,8 @@
 // check` judges it, by Node's resolution: an exact subpath wins over a pattern, the pattern with the longest prefix
 // before its `*` (then the longest key) over the others, the capture put in at every `*` of the target, conditions
 // taken in their order (a `null` excludes only where it is reached), fallback arrays tried in order. A file counts as
-// exposed when some consumer's conditions (Node's `import` and `require`, a browser build's) reach it. What can't be
-// resolved is said, never guessed.
+// exposed when some consumer's conditions (Node's for `import` and `require`, a browser build's) reach it. What can't
+// be resolved is said, never guessed.
 
 /** What a package exposes: its files by path relative to it, the exact targets naming no file, what can't be resolved. */
 export type Exposed = {
@@ -19,12 +19,17 @@ export type PackageFiles = {
 	below(dir: string): Promise<readonly string[]>;
 };
 
-/** The condition sets a consumer resolves with: Node importing, Node requiring, a browser build. */
-const CONSUMERS: readonly ReadonlySet<string>[] = [
-	new Set(["node", "import"]),
-	new Set(["node", "require"]),
-	new Set(["browser", "import", "module"]),
-];
+/**
+ * The condition sets a consumer resolves with, each importing and requiring: Node at run time (its defaults, with
+ * `module-sync` since Node 22.10, and without), and esbuild's builds of the facets (Chord's: the server's and the
+ * workers' on platform `node`, the page's on `browser`, both with esbuild's default `module`).
+ */
+const CONSUMERS: readonly ReadonlySet<string>[] = ["import", "require"].flatMap((kind) => [
+	new Set(["node", kind, "module-sync"]),
+	new Set(["node", kind]),
+	new Set(["node", kind, "module"]),
+	new Set(["browser", kind, "module"]),
+]);
 
 /** What `exports` (parsed `package.json`'s field, unchecked) exposes, its files read through `files`. */
 export async function exposedFiles(exports: unknown, files: PackageFiles): Promise<Exposed> {
@@ -32,6 +37,7 @@ export async function exposedFiles(exports: unknown, files: PackageFiles): Promi
 	const unresolved: string[] = [];
 	const map = subpathMap(exports, unresolved);
 	const requests = new Set<string>();
+	const exposed = new Set<string>();
 	for (const [key, value] of map) {
 		const stars = key.split("*").length - 1;
 		if (stars > 1) {
@@ -44,10 +50,20 @@ export async function exposedFiles(exports: unknown, files: PackageFiles): Promi
 				if (!target.includes("*") && !(await files.isFile(target.slice(2)))) missing.push(`${key}: ${target}`);
 				continue;
 			}
+			// A pattern key's fixed target (`"./alias/*": "./own.ts"`): every subpath the key takes reaches it, and no
+			// narrower key can take them all (one with a longer prefix or suffix takes only some), so the key's value is
+			// judged as it stands. Resolved with `*` as the capture, so a wildcard target selected before it stays one
+			// (a capture is never empty: none makes a wildcard spell the fixed target) and only the fixed one equals it.
+			if (!target.includes("*")) {
+				for (const conditions of CONSUMERS) {
+					const path = resolvedTarget(value, "*", conditions)?.path;
+					if (path === target.slice(2) && (await files.isFile(path))) exposed.add(path);
+				}
+				continue;
+			}
 			for (const capture of await captures(target, files)) requests.add(key.replace("*", capture));
 		}
 	}
-	const exposed = new Set<string>();
 	for (const request of requests)
 		for (const conditions of CONSUMERS) {
 			const path = resolved(map, request, conditions);

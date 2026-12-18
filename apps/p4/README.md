@@ -193,7 +193,7 @@ first apply; a release records none, its code changes by an upgrade).
   skills on the session's machine listed in the agents' prompt and offered by `@`, by two switches, one seeded in Pi;
   prompt templates: the templates on the session's machine a person picks, by two switches, one seeded in Pi; Settings
   lists the files, the skills and the templates at the place);
-  `docs` (the agents' `identity` section, what Pi and Pi Roam are, and their `docs__list` and `docs__read` tools over
+  `docs` (the agents' `identity` section, what Pi and Pi Roam are, and their `pi__docs__tools__list` and `pi__docs__tools__read` tools over
   Pi Roam's shipped docs, `pi:<topic>`, and every plugin's README and `docs/`);
   `environments` (the machine interface, This device, the machine rule, the keeper of machine connections, HTTP
   requests sent from a machine); `ssh` (the SSH host machine kind: its connections, keys, the owners' ssh aliases);
@@ -212,7 +212,8 @@ first apply; a release records none, its code changes by an upgrade).
   machines at Radius; remote access, this Pi opened through Radius by its owner, once switched on; the forward
   carriers of This device, its forwards kept in the plugin's store and carried on that link, and of the Radius
   machines); `ports` (port forwards: a program on a port of a machine reached at an address of its own, private to the
-  owner or public; the carriers registry by machine kind, which knows no relay); `providers`
+  owner or public; the carriers registry by machine kind, which knows no relay); `public-address` (the host names the
+  Pi answers on besides localhost, one Public address seeded in Pi, followed by the HTTP admission); `providers`
   (the model provider interface and its kinds); `shell-env` (the login shell's environment on the server's machine,
   followed as its startup files change, for owners' `$NAME` key and header values); `secrets` (encrypted and sealed
   values, the default file vault and migration to macOS Keychain or a plugin vault); `backup` (backup targets, uploads,

@@ -141,7 +141,7 @@ acme-tools/                          apps/p4/plugins/      (the root is one repo
 ```
 
 - **Docs** are the plugin's `README.md` and its `docs/<topic>.md`: what its page shows people and what the agents' docs
-  tools read (`docs__list`, `docs__read`, the docs plugin's; [harness.md](harness.md) "Reading docs in Code Mode").
+  tools read (`pi__docs__tools__list`, `pi__docs__tools__read`, the docs plugin's; [harness.md](harness.md) "Reading docs in Code Mode").
   Their ids are names: the README is the plugin's name (`pi.markdown-documents`), a topic `<name>:<topic>` (`pi.markdown-documents:sharing`);
   the plugin's summary in the agents' listing is its manifest's `description`, read fresh at each call (no apply
   needed for a docs edit). Each doc starts with a `# Title` line and
@@ -448,13 +448,14 @@ stored, `apply` writes the fields given through the kind's own store writes and 
 `apply` gives reasons of its plugin's own hands over its `messages`, so `pi-roam config` and agents read them in words.
 The things layer pushes a field when the file's value changes (a person's later change stands), and while a lock is
 requested or in force it refuses a divergent write at its commit: **every store write of a value field calls
-`checkLocks` in `tx.check`**, with the field's value before and after, through `policySnapshot(self)` declared in the
-store's factory:
+`checkLocks` in `tx.check`**, with the field's value before and after and the write's call context, through
+`policySnapshot(self)` declared in the store's factory. The context makes a write whose call was cancelled by its
+commit (a push given up, a page gone) refused there too: Chord drops a cancellation once a write is queued.
 
 ```ts
 // tools/server.ts (shortened): the factory declares the handle; the write reads `from` in its transaction
 const policy = policySnapshot(self);
-tx.check(() => checkLocks(policy, CodingToolsKind.name, codingTools, [{ field: "disabled", from, to: disabled }]));
+tx.check(() => checkLocks(policy, CodingToolsKind.name, codingTools, [{ field: "disabled", from, to: disabled }], ctx));
 ```
 
 An effect acting on the stored values (an upload, a sync, a link) follows `effectsOpen(self, kind)`: it runs only while

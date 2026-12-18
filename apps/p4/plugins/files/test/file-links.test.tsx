@@ -1,9 +1,10 @@
 // The links `FileLinks` gives what it holds (`file-links.tsx`) on page stand-ins, over a machine's tree
 // (`files-stand-in.ts`) in a session whose agent thing names its location, inside a session area of the test's own that
-// records what it opens: a path links once its machine says it names a file there (full, or in the session's folder),
-// never one naming nothing or a folder, each path asked once however many links name it; a link opens the file the
-// machine named in the File pane's pending tab, its line asked (`AskedLines`) for the pane to mark and bring into
-// sight; nothing links where the session shows without an area.
+// records what it opens: a path links from its form alone (full, or in the session's folder), nothing asked while it
+// draws; a press asks its machine once: a file opens in the File pane's pending tab as the machine named it, its line
+// asked (`AskedLines`) for the pane to mark and bring into sight; a path naming no file there is searched for below the
+// session's folder: the one file ending in it opens (a bare `app.ts` its `src/app.ts`), none is said in a popover at
+// the link, which stays a link; nothing links where the session shows without an area.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -51,7 +52,7 @@ function Probe({ path, line }: { readonly path: string; readonly line?: number }
 	return open === undefined ? (
 		<span data-probe-words={path}>{path}</span>
 	) : (
-		<button data-probe-link={path} onClick={() => open(line)} type="button">
+		<button data-probe-link={path} onClick={(event) => open(line, event.currentTarget)} type="button">
 			{path}
 		</button>
 	);
@@ -144,7 +145,7 @@ describe("the links to a session's files", () => {
 	/** The paths that link now. */
 	const links = () => [...document.querySelectorAll("[data-probe-link]")].map((link) => link.textContent);
 
-	it("links a path once its machine names a file there, never nothing or a folder, asking each path once", async () => {
+	it("links paths from their form, asking nothing; a press on one naming no file searches, says none, keeps the link", async () => {
 		await open();
 		page.render(
 			<InArea>
@@ -153,26 +154,32 @@ describe("the links to a session's files", () => {
 				<Probe path={`${DIR}/src/app.ts`} />
 				<Probe path="missing.ts" />
 				<Probe path="src" />
+				<Probe path="app.ts" />
 			</InArea>,
 		);
-		await waitFor(() => assert.deepEqual(links(), ["a.txt", "a.txt", `${DIR}/src/app.ts`]));
-		await waitFor(() =>
-			assert.deepEqual(
-				[...document.querySelectorAll("[data-probe-words]")].map((words) => words.textContent),
-				["missing.ts", "src"],
-				"no link to nothing or a folder",
-			),
-		);
-		const asked = page.log.calls.filter((call) => call.method === "info").map((call) => call.args);
+		const all = ["a.txt", "a.txt", `${DIR}/src/app.ts`, "missing.ts", "src", "app.ts"];
+		await waitFor(() => assert.deepEqual(links(), all));
+		const asked = () =>
+			page.log.calls.filter((call) => call.method === "info" || call.method === "search").map((call) => call.method);
+		assert.deepEqual(asked(), [], "drawing asks nothing");
+		for (const path of ["missing.ts", "src"]) {
+			const link = document.querySelector<HTMLElement>(`[data-probe-link="${path}"]`);
+			assert.ok(link !== null);
+			await page.user.click(link);
+			await waitFor(() =>
+				assert.match(document.querySelector("[data-files-link-none]")?.textContent ?? "", new RegExp(path), path),
+			);
+			await page.user.keyboard("{Escape}");
+		}
+		assert.deepEqual(links(), all, "every path still links");
+		assert.equal(opened.length, 0, "nothing opened");
+		await page.user.click(document.querySelector<HTMLElement>('[data-probe-link="app.ts"]')!);
+		await waitFor(() => assert.equal(opened.length, 1, "the one file ending in it"));
+		assert.deepEqual(opened[0]!.value, { machine, path: `${DIR}/src/app.ts` });
 		assert.deepEqual(
-			asked,
-			[
-				{ path: `${DIR}/a.txt` },
-				{ path: `${DIR}/src/app.ts` },
-				{ path: `${DIR}/missing.ts` },
-				{ path: `${DIR}/src` },
-			],
-			"each path asked once, placed in the session's folder",
+			asked(),
+			["info", "search", "info", "search", "info", "search"],
+			"an info and a search per press",
 		);
 		assert.deepEqual(page.errors, []);
 	});
@@ -191,7 +198,7 @@ describe("the links to a session's files", () => {
 		});
 		await page.user.click(link);
 		const spot = { machine, path: `${DIR}/src/app.ts` };
-		assert.equal(opened.length, 1);
+		await waitFor(() => assert.equal(opened.length, 1));
 		assert.ok(opened[0]!.entry === FilePane, "the File pane");
 		assert.deepEqual({ value: opened[0]!.value, pending: opened[0]!.pending }, { value: spot, pending: true });
 		assert.deepEqual(slotOf(page.host, AskedLines, fileKey(spot)).read(), { line: 12, reveal: true });

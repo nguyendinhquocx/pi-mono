@@ -16,6 +16,7 @@ import {
 	type LinkRow,
 	type PersonId,
 	type PluginName,
+	type RequestId,
 	type SessionId,
 	type ThingId,
 	Workspace,
@@ -61,8 +62,10 @@ import {
 	usePeople,
 	usePerson,
 	usePopup,
+	usePreHold,
 	usePublicHref,
 	useRegistry,
+	useRequest,
 	useRolePlaces,
 	useScreenId,
 	useSelection,
@@ -73,6 +76,7 @@ import {
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
+import { useSharedPhoneBar } from "@earendil-works/p4/v1/web/chrome";
 import { useCommandMenuInput, useCommandMenuQuery, useOpenCommandMenu } from "@earendil-works/p4/v1/web/commands";
 import { useMachines } from "@earendil-works/p4/v1/web/environments";
 import { useFileLink } from "@earendil-works/p4/v1/web/files";
@@ -172,6 +176,7 @@ type Inputs = {
 	readonly w: WorkspaceId;
 	readonly t: ThingId;
 	readonly session: SessionId;
+	readonly request: RequestId | undefined;
 	readonly target: { readonly kind: "workspace"; readonly workspace: WorkspaceId };
 	readonly moved: {
 		readonly moving: "thing";
@@ -307,6 +312,7 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	useMoveRead: ({ moved, w }) => useMoveRead(moved, w),
 	useNames: () => useNames(),
 	useNarrowViewport: () => useNarrowViewport(),
+	useSharedPhoneBar: () => useSharedPhoneBar(),
 	useNearestDefaults: ({ w }) => useNearestDefaults(w),
 	useMarkRead: ({ session }) => useMarkRead(session),
 	useOpenConversation: () => useOpenConversation(),
@@ -342,12 +348,18 @@ const FIXTURES: Readonly<Record<string, Fixture>> = {
 	usePicker: ({ w }) => usePicker(w, { purpose: "people" }),
 	usePlaceAt: () => usePlaceAt(),
 	usePopup: () => usePopup(),
+	usePreHold: () => usePreHold(),
 	usePreference: () => usePreference(Flag),
 	usePrivatePreview: ({ w }) => usePrivatePreview(w),
 	// `undefined` until `PublicOrigin` answered, then the function while the origin stays.
 	usePublicHref: () => usePublicHref(),
 	useRegistry: () => useRegistry(PageConnection),
 	useReportedList: () => useReportedList(ASKED, GROUPS, LIMITS),
+	useRequest: ({ request }) => {
+		const state = useRequest(request);
+		// With a question, wait for that question's read. Compare the whole answer, also with nothing selected.
+		return request === undefined || state.view?.request === request ? state : undefined;
+	},
 	useRolePlaces: ({ w }) => useRolePlaces(w, {}),
 	useRoute: () => useRoute(),
 	useScreenId: () => useScreenId(),
@@ -378,25 +390,31 @@ counts.identity.names = Object.keys(FIXTURES);
  * The inputs the fixtures get, the same objects in every render: the session `s` where given, else `w`, a workspace
  * that is no session (the session hooks then answer their loading state, as on any other page).
  */
-function useInputs(w: WorkspaceId, t: ThingId, s?: string | null): Inputs {
+function useInputs(w: WorkspaceId, t: ThingId, s?: string | null, request?: RequestId): Inputs {
 	return useMemo(
 		() => ({
 			w,
 			t,
 			// An id from the address: a test makes it where it comes in.
 			session: (s ?? w) as SessionId,
+			request,
 			target: { kind: "workspace", workspace: w },
 			moved: { moving: "thing", from: w, thing: t, name: "Bell" },
 			held: [{ workspace: w }],
 		}),
-		[w, t, s],
+		[w, t, s, request],
 	);
 }
 
 /** Every fixture's answer, compared at each commit with the last one's (see the file's head). */
-export function IdentityProbe(props: { readonly w: WorkspaceId; readonly t: ThingId; readonly s: string | null }) {
+export function IdentityProbe(props: {
+	readonly w: WorkspaceId;
+	readonly t: ThingId;
+	readonly s: string | null;
+	readonly request?: RequestId | undefined;
+}) {
 	const [bumps, setBumps] = useState(0);
-	const inputs = useInputs(props.w, props.t, props.s);
+	const inputs = useInputs(props.w, props.t, props.s, props.request);
 	// The fixtures run in a fixed order in every render: each a hook call at the same place.
 	const answers = Object.entries(FIXTURES).map(([name, fixture]) => [name, used(fixture(inputs))] as const);
 	useLayoutEffect(() => {

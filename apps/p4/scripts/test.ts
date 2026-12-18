@@ -33,7 +33,9 @@
 //
 // Every process gets a hard limit (--file-timeout, default 1800 s: a hang outside any case, where Node's
 // --test-timeout does not reach, such as a stuck exit) and runs in a process group of its own (not on Windows), stopped
-// with everything it started at the limit or when this runner gets SIGINT or SIGTERM. Each job's output goes to
+// with everything it started at the limit or when this runner gets SIGINT or SIGTERM; what left the group (a launched
+// copy's detached supervisor) ends with the job at its limit on Linux (`P4_TEST_JOB`), else at the run's end with every
+// process the run launched (`test-temp.ts`). Each job's output goes to
 // <logs>/<job>.log (default a new temporary folder); stdout gets one line per job as it ends, then the failed jobs'
 // logs (indented) and the totals as Node's spec reporter prints them (ℹ tests, pass, fail, cancelled, todo). Exit 1
 // if any job failed. Every job shares the run's facet build cache (`P4_FACET_CACHE`: a new folder removed when the
@@ -73,7 +75,7 @@ import {
 	TEST_FILES,
 	type Timings,
 } from "./test-plan.ts";
-import { setTestTemp } from "./test-temp.ts";
+import { endJobLeftovers, GRACE_MS, setTestTemp, signalGroup } from "./test-temp.ts";
 
 const P4 = fileURLToPath(new URL("..", import.meta.url));
 const TIMINGS = join(P4, "test", "timings.json");
@@ -175,19 +177,18 @@ if (process.env.P4_FACET_CACHE === undefined) {
 	process.on("exit", () => rmSync(facetCache, { recursive: true, force: true }));
 }
 
-const runTemp = setTestTemp();
+const running = new Set<ChildProcess>();
+/** The jobs sent SIGTERM. */
+const terminatedJobs = new WeakSet<ChildProcess>();
+let jobCount = 0;
+// A stop (SIGINT, SIGTERM) stops every job's process group, then exits: the exit ends the rest under the run's folder.
+const runTemp = setTestTemp(() => {
+	for (const child of running) signal(child, "SIGTERM");
+});
 // Session workers start with a Pi's own compile cache. A test may share just that cache across its fresh servers
 // (`warmWorkers` in test/worker-cache.ts). A nested run, too, gets its own, removed with its temporary folder.
 process.env.P4_TEST_WORKER_CACHE = join(runTemp, "worker-cache");
 mkdirSync(process.env.P4_TEST_WORKER_CACHE, { mode: 0o700 });
-
-const running = new Set<ChildProcess>();
-const stopAll = (): void => {
-	for (const child of running) signal(child, "SIGTERM");
-	process.exit(124);
-};
-process.on("SIGINT", stopAll);
-process.on("SIGTERM", stopAll);
 
 const totals = { tests: 0, pass: 0, fail: 0, cancelled: 0, todo: 0 };
 const failed: Job[] = [];
@@ -329,7 +330,10 @@ async function runPool(jobs: readonly Job[], at: number, extra: readonly string[
 function runJob(job: Job, extra: readonly string[]): Promise<void> {
 	return new Promise((resolve) => {
 		const start = performance.now();
-		const env = { ...process.env };
+		// Marks everything the job starts, also what leaves its process group (Linux reads it back after a timeout): a
+		// name under the run's folder, unique among every run's jobs (no folder of that name is made).
+		const marker = join(runTemp, `job-${++jobCount}`);
+		const env: NodeJS.ProcessEnv = { ...process.env, P4_TEST_JOB: marker };
 		if (job.withoutBrowser) delete env.P4_BROWSER_TESTS;
 		if (!job.args.includes("--test")) env.P4_TEST_ENTRY = realpathSync(join(P4, job.files[0]));
 		// Node writes stdout and stderr synchronously to a regular file. A pipe can still have writes queued
@@ -357,8 +361,10 @@ function runJob(job: Job, extra: readonly string[]): Promise<void> {
 			clearTimeout(kill);
 			running.delete(child);
 			const seconds = (performance.now() - start) / 1000;
-			if (timedOut)
+			if (timedOut) {
 				appendFileSync(log, `\n✖ p4 tests: the job ran past ${fileTimeoutMs / 1000} s and was stopped\n`);
+				endLeftovers(marker, log);
+			}
 			const ok = code === 0 && !timedOut;
 			count(stripVTControlCharacters(readFileSync(log, "utf8")), ok ? "pass" : "fail");
 			if (ok) note(job, seconds);
@@ -368,6 +374,26 @@ function runJob(job: Job, extra: readonly string[]): Promise<void> {
 			resolve();
 		});
 	});
+}
+
+/**
+ * Ends what a stopped job left running outside its process group (a launched copy's supervisor, detached), found by
+ * its `P4_TEST_JOB`: SIGTERM, SIGKILL after the grace. Only where processes say their environment (Linux); elsewhere
+ * the run's end ends them with the rest it launched (`test-temp.ts`). The timer doesn't hold the run open: if the run
+ * ends first, its end takes over those still alive.
+ */
+function endLeftovers(marker: string, log: string): void {
+	const leftovers = endJobLeftovers(marker);
+	// Armed also when it sent none: the group's own SIGTERM came first, and a process that outlives it still gets its
+	// SIGKILL (the group's own is cleared once the job's process ends). One found later gets a grace of its own.
+	const escalate = (): void => {
+		const next = leftovers.escalate();
+		if (next !== undefined) setTimeout(escalate, next).unref();
+	};
+	setTimeout(escalate, GRACE_MS).unref();
+	if (leftovers.sent === 0) return;
+	const sent = `${leftovers.sent} process${leftovers.sent === 1 ? "" : "es"}`;
+	appendFileSync(log, `✖ p4 tests: sent SIGTERM to ${sent} the job left running\n`);
 }
 
 /** Adds the spec reporter's totals. Without a report (a file that exits itself), count the file as `node --test` does. */
@@ -413,11 +439,19 @@ function logOf(job: Job): string {
 	return join(logs, `${job.name.replace(/^\.\//, "").replaceAll("/", "__")}.log`);
 }
 
-/** Signals `child`'s process group (the test file's node and everything it started), or `child` alone on Windows. */
+/**
+ * Signals `child`'s process group (the test file's node and everything it started), or `child` alone on Windows. A
+ * job gets one SIGTERM, also when the runner is stopped while a job stopped at its limit still ends: a second ends a
+ * Node process that handles the first with `process.once`.
+ */
 function signal(child: ChildProcess, name: NodeJS.Signals): void {
+	if (name === "SIGTERM") {
+		if (terminatedJobs.has(child)) return;
+		terminatedJobs.add(child);
+	}
 	try {
 		if (process.platform === "win32" || child.pid === undefined) child.kill(name);
-		else process.kill(-child.pid, name);
+		else signalGroup(child.pid, name);
 	} catch {
 		// It ended already.
 	}

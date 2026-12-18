@@ -1,16 +1,18 @@
-// A doc's text rules (`doc-text.ts`): a head's title and summary; headings outside fenced code with their keys `h<n>`;
+// A doc's text rules (`doc-text.ts`): a head's title and summary; headings as Marked reads them (none in code, lists or
+// quotes; in lists, fences at their items' content, as Marked reads them; setext too; every shipped doc's at its line),
+// with their keys `h<n>`;
 // a section by key or by its one heading's text, to the next heading of its level; a section-only doc's title answering
 // only its introduction, and every section within one method answer (against the real `target-api.md`, `things.md`,
 // `sessions.md`); lossless parts (the real `recipes.md`, a section of it, one 100,000-character line with surrogate
 // pairs); outlines whose sizes add up to the doc, paged within their limit, long headings cut; one short refusal for an
-// unknown section.
+// unknown section; a read keeps no parsed document once it answered.
 
 import assert from "node:assert/strict";
 import { readFile } from "node:fs/promises";
 import { describe, it } from "node:test";
 import { isChordError } from "@earendil-works/p4/v1";
-import { SHIPPED_DOCS } from "@earendil-works/p4/v1/server";
-import { Marked } from "marked";
+import { Marked, SHIPPED_DOCS } from "@earendil-works/p4/v1/server";
+import { collected } from "../../../test/until.ts";
 import {
 	HEADING_CHARS,
 	headOf,
@@ -116,6 +118,36 @@ describe("headings", () => {
 		["a fence opens on the list item's marker line", "- ```sh\n  # comment\n  ```"],
 		["a list item's fence ends where the item does", "- Run:\n\n  ```sh\n  echo OK"],
 		[
+			"a number on a wrapped paragraph's next line starts no list: the top-level fence closes at column 0",
+			"Use version\n2. Then run:\n\n   ```sh\n   make install\n```",
+		],
+		["an ordered item starting a list at 2 opens a fence on its marker line", "2. ```sh\n   # comment\n   ```"],
+		[
+			"an ordered item after a sibling opens a fence on its marker line",
+			"1. Prepare\n2. ```sh\n   # comment\n   ```",
+		],
+		[
+			"an ordered item after a sibling wrapped lazily (unindented) opens a fence on its marker line",
+			"1. Prepare the\nworking directory.\n2. ```sh\n   # comment\n   ```",
+		],
+		[
+			"an ordered item after a sibling's indented continuation opens a fence on its marker line",
+			"1. Prepare the\n   working directory.\n2. ```sh\n   # comment\n   ```",
+		],
+		[
+			"a number after a wrapped top-level paragraph is its text",
+			"Prepare the\nworking directory for version\n2. Then run:\n\n   ```sh\n   make install\n```",
+		],
+		[
+			"a nested sibling four columns in opens a fence on its marker line",
+			"- Setup:\n    1. Prepare\n    2. ```sh\n       # comment\n       ```",
+		],
+		[
+			"a nested sibling two columns in opens a fence on its marker line",
+			"- Setup:\n  1. Prepare\n  2. ```sh\n     # comment\n     ```",
+		],
+		["a bullet item interrupting a paragraph opens a fence on its marker line", "Run:\n- ```sh\n  # comment\n  ```"],
+		[
 			"a fence in a nested list item is read at the nested item's content",
 			"1. One\n   - Two:\n\n     ```sh\n     # x\n       ```",
 		],
@@ -148,6 +180,17 @@ describe("headings", () => {
 		);
 	});
 
+	it("a setext heading is a heading too, at its text's line; one inside a quote or a list item none", () => {
+		const text = "Guide\r\n=====\r\n\r\n> # Quoted\r\n\r\n- # Listed\r\n\r\nInstall\r\n-------\r\nSteps.\r\n";
+		assert.deepEqual(
+			treeOf(text).headings.map(({ level, title, at }) => [level, title, at]),
+			[
+				[1, "Guide", 0],
+				[2, "Install", text.indexOf("Install")],
+			],
+		);
+	});
+
 	it("lines end at CRLF, LF or a lone CR, the offsets the text's own", () => {
 		const text = "# Guide\r\r## Install\r\nSteps.\n## Run\r";
 		const tree = treeOf(text);
@@ -163,20 +206,32 @@ describe("headings", () => {
 	});
 
 	for (const { topic } of SHIPPED_DOCS)
-		it(`in pi:${topic}, are the top-level ATX headings Marked reads`, async () => {
+		it(`in pi:${topic}, are the top-level headings Marked reads, each at its line`, async () => {
 			const text = await doc(topic);
 			const ours = treeOf(text).headings.map(({ at }) => text.slice(at).split(/\r\n|\n|\r/, 1)[0]);
 			const marked = new Marked()
 				.lexer(text)
-				.flatMap((token) =>
-					token.type === "heading" && /^ {0,3}#/.test(token.raw) ? [token.raw.split(/\r\n|\n|\r/, 1)[0]] : [],
-				);
+				.flatMap((token) => (token.type === "heading" ? [token.raw.split(/\r\n|\n|\r/, 1)[0]] : []));
 			assert.deepEqual(ours, marked);
 		});
 
 	it("ignore developing.md's shell comments in fences", async () => {
 		const tree = treeOf(await doc("developing"));
 		assert.ok(!tree.headings.some(({ title }) => title.startsWith("set the broken edit aside")));
+	});
+});
+
+describe("a read's memory", () => {
+	it("keeps no parsed document once a section is read", async (test) => {
+		const text = await doc("target-api");
+		const lexer = test.mock.method(Marked.prototype, "lexer");
+		sectionOf(treeOf(text), "h1", false);
+		const parsed = new WeakRef(lexer.mock.calls.at(-1)!.result!);
+		// The mock's record holds the call's result and its instance: dropped, so only the read could keep them.
+		lexer.mock.resetCalls();
+		lexer.mock.restore();
+		assert.ok(parsed.deref()!.length > 0);
+		assert.ok(await collected([parsed]), "the document's tokens are collected without another read");
 	});
 });
 

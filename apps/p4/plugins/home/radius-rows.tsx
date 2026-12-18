@@ -21,7 +21,7 @@ import {
 	useThing,
 	useThings,
 } from "@earendil-works/p4/v1/web";
-import type { ComponentType, ReactNode } from "react";
+import { type ComponentType, type ReactNode, useId } from "react";
 import { messages } from "./messages.ts";
 import { Mark } from "./provider-mark.tsx";
 import styles from "./radius-rows.module.css";
@@ -40,6 +40,7 @@ const BACKUP = ["enabled", "target"] as const;
 export function RadiusRows({ pi, place }: { readonly pi: WorkspaceId; readonly place: RadiusRowsPlace }) {
 	const { t } = useMessages(messages);
 	const links = useLinks();
+	const machinesId = useId();
 	const listed = useThings(pi, { from: "here" });
 	const listedRows = listed.kind === "ready" ? listed.rows : undefined;
 	const radiusId = listedRows?.map((row) => idOf(RadiusAccount, row)).find(Boolean);
@@ -53,7 +54,10 @@ export function RadiusRows({ pi, place }: { readonly pi: WorkspaceId; readonly p
 	const backupOn =
 		backupHeld !== undefined && [backupHeld.data.enabled, backupHeld.data.target?.type === "radius"].every(Boolean);
 	const remoteOn = radiusHeld?.data.remote === true;
-	const fromRadius = radiusHeld?.data.machines.rows.filter((machine) => machine.inPi !== "made").length ?? 0;
+	// Machines at Radius not in Pi yet: This device's own agent is in Pi as This device.
+	const fromRadius =
+		radiusHeld?.data.machines.rows.filter((machine) => machine.inPi === "none" || machine.inPi === "deleted")
+			.length ?? 0;
 	if (radiusHeld === undefined || radiusId === undefined) return null;
 	const account = radiusHeld.data.account;
 	if (account.status !== "signedIn") return null;
@@ -67,22 +71,21 @@ export function RadiusRows({ pi, place }: { readonly pi: WorkspaceId; readonly p
 				<h3 className={styles.label} id="home-radius-label">
 					{place === "back" ? t("radius") : t("alsoWithRadius")}
 				</h3>
-				{place === "back" ? (
-					<span className={styles.account}>
-						{account.user === null
-							? account.organization
-							: t("radiusAccount", account.user, account.organization)}
-					</span>
-				) : null}
 			</div>
-			{place === "connected" ? <p className={styles.why}>{t("radiusWhy")}</p> : null}
+			<p className={styles.why}>
+				{place === "connected"
+					? t("radiusWhy")
+					: account.user === null
+						? account.organization
+						: t("radiusAccount", account.user, account.organization)}
+			</p>
 			<div className={rows.rows}>
 				<Row
 					Icon={PublicIcon}
 					end={
-						remoteOn ? (
-							<span className={rows.value}>{t("on")}</span>
-						) : setRemote === undefined ? null : (
+						remoteOn || setRemote === undefined ? (
+							<span className={rows.value}>{remoteOn ? t("on") : t("off")}</span>
+						) : (
 							<TurnOn
 								onPress={() => void remoteAction.run((ctx) => setRemote({ on: true }, ctx))}
 								pending={remoteAction.pending}
@@ -97,13 +100,21 @@ export function RadiusRows({ pi, place }: { readonly pi: WorkspaceId; readonly p
 					title={t("backupsOfPi")}
 				/>
 				<button
+					aria-describedby={machinesId}
+					aria-label={t("machines")}
 					className={rows.row}
 					onClick={() => links.open({ kind: "thing", workspace: pi, thing: radiusId }, SETTINGS)}
 					type="button"
 				>
-					<ComputerIcon />
-					<span className={rows.key}>{t("machines")}</span>
-					<span className={rows.value}>{t("fromRadius", fromRadius)}</span>
+					<span aria-hidden="true" className={rows.mark}>
+						<ComputerIcon />
+					</span>
+					<span className={rows.key}>
+						{t("machines")}
+						<span className={rows.detail} id={machinesId}>
+							{t("fromRadius", fromRadius)}
+						</span>
+					</span>
 					<ChevronRightIcon />
 				</button>
 			</div>
@@ -118,7 +129,9 @@ const SETTINGS = { kind: "settings" } as const;
 function Row({ Icon, title, end }: { readonly Icon: ComponentType; readonly title: string; readonly end: ReactNode }) {
 	return (
 		<div className={rows.row}>
-			<Icon />
+			<span aria-hidden="true" className={rows.mark}>
+				<Icon />
+			</span>
 			<span className={rows.key}>{title}</span>
 			{end}
 		</div>

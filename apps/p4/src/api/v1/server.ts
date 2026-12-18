@@ -115,6 +115,7 @@ export {
 	type ConnectionFetch,
 	closeTerminal,
 	connectionFetch,
+	DaemonCommandsExecutionEnv,
 	envPathsOn,
 	forgetHostKey,
 	type KeptTerminal,
@@ -175,6 +176,9 @@ export {
 	startMcpSignIn,
 	waitForLoopbackSignIn,
 } from "@earendil-works/pi-mcp/oauth";
+// Marked, the Markdown reader the page's Markdown is built on, for server code reading Markdown's blocks as the page
+// does (the docs plugin's headings): a parser of its own (`new Marked()`) and its token shapes.
+export { Marked, type Tokens } from "marked";
 // `ws`'s WebSocket client, for server code whose refused upgrade must say why (Node's own WebSocket hides the
 // response's status): a Radius machine's channel.
 export { WebSocket } from "ws";
@@ -212,8 +216,10 @@ export {
 	listPluginTopics,
 	type PluginFile,
 	type PluginLocation,
+	type PluginTextAt,
 	pluginTopicNames,
 	readPluginFile,
+	readPluginFileAt,
 	statPluginFile,
 	type TopicEntry,
 } from "../../plugin-files.ts";
@@ -225,7 +231,13 @@ export type { PluginSources, RequestRead, Submitted } from "../../plugin-sources
 export type { SourceChange } from "../../plugin-sources/publication.ts";
 export type { Staged, StagedPlugin, StageResult } from "../../plugin-sources/staging.ts";
 // The base's docs agents read (`pi:<topic>`), for the docs plugin.
-export { readShippedDoc, SHIPPED_DOCS, type ShippedDoc, statShippedDoc } from "../../shipped-docs.ts";
+export {
+	readShippedDoc,
+	readShippedDocAt,
+	SHIPPED_DOCS,
+	type ShippedDoc,
+	statShippedDoc,
+} from "../../shipped-docs.ts";
 export type { StartCheck } from "../../start-check.ts";
 export type { Block } from "../../things/block.ts";
 export { callerOf, callerOfPrincipal } from "../../things/callers.ts";
@@ -301,6 +313,7 @@ export {
 	bindsServer,
 	blockMessage,
 	checkLocks,
+	isKeptRefusal,
 	isLockRefusal,
 	type JudgedRow,
 	type LockedKeep,
@@ -477,11 +490,11 @@ export type ServerRuntime = {
 	restart(): void;
 	/**
 	 * Whether a restart would start (base.md, "Apply and restart"): in a checkout, its packages installed as its
-	 * lockfile says, the built files its bases load not older than their sources, and the server's and the workers'
-	 * code loading in a child process; else not, each problem saying what to run (`npm ci --ignore-scripts`, `npm run
-	 * build`). Not either while the device policy over plugins has a problem the start would refuse (`policy`, each
-	 * problem with its file and place), also one that came while the checkout was checked. A release's checkout is always
-	 * ready. Takes seconds (two scans and two loads).
+	 * lockfile says, the built files its bases load not older than their sources, the server's and the workers' code
+	 * loading in a child process, and no input written or removed during the check. Each problem says what to run
+	 * (`npm ci --ignore-scripts`, `npm run build`, or try again). A release skips the checkout check. Both refuse a
+	 * device policy over plugins that would block the start (`policy`, each problem with its file and place), even one
+	 * that changed during the check. Takes seconds (two scans and two loads); rejects once `context` ends.
 	 */
 	startCheck(context: Context): Promise<StartCheck>;
 	/**
@@ -492,10 +505,10 @@ export type ServerRuntime = {
 	/** The background server's log file: its output and its supervisor's lines (`pi-roam paths`' `log`). */
 	readonly log: string;
 	/**
-	 * Writes a plugin repository on the server's machine against this p4 (`pi-roam plugin new`'s scaffold, the control
-	 * plugin's `plugin-new` and the agents' `new`): its folder new, outside every plugin root of every Pi of this machine
-	 * (`~/…` read in `home`), its name no plugin's of this Pi. Refused (`invalid`) as the scaffold refuses, all or
-	 * nothing; answers the folder's real path and the files written.
+	 * Writes a plugin repository on the server's machine against the Pi Roam that runs (`pi-roam plugin new`'s
+	 * scaffold, the control plugin's `plugin-new` and the agents' `new`): its folder new, outside every plugin root of
+	 * every Pi of this machine (`~/…` read in `home`), its name no plugin's of this Pi. Refused (`invalid`) as the
+	 * scaffold refuses, all or nothing; answers the folder's real path and the files written.
 	 */
 	newPlugin(request: NewPluginArgs, context: Context): Promise<MadePlugin>;
 	/**
@@ -629,8 +642,9 @@ export type WorkerPluginsReport =
 // judged `plugins.discovery`; version 9: `plugins.sources`; version 10: `configDir` removed (a plugin reads its own
 // config file through `configFile`); version 11: `plugins.policy`; version 12: `excluded`; version 13:
 // `plugins.projection`; version 14: `plugins.recheck`; version 15: `newPlugin`; version 16: `startCheck` may answer
-// `policy` (a reader of the older union would take it for ready and restart into a refused start).
-export const ServerRuntime = defineRegistry<never, ServerRuntime>("pi.server-runtime", { version: 16 });
+// `policy` (a reader of the older union would take it for ready and restart into a refused start); version 17: a listed
+// source's `needs_p4` state says the Pi Roam version that runs (`runs`).
+export const ServerRuntime = defineRegistry<never, ServerRuntime>("pi.server-runtime", { version: 17 });
 
 /**
  * A started session worker as the route gets it: the link to its host, and what to do when the route does not take that

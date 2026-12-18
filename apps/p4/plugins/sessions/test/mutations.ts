@@ -1145,6 +1145,21 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: [`${S}/test/archive-own.test.ts`],
 		fails: "neither the stopped run nor the next one archives",
 	},
+	{
+		rule: "session defaults: a write whose call was cancelled by its commit doesn't commit",
+		file: `${S}/defaults.ts`,
+		find: "tx.check(() => ctx.abortSignal?.throwIfAborted());",
+		replace: "",
+		tests: [`${S}/test/defaults-policy.test.ts`],
+		fails: "a cancelled write never lands",
+	},
+	{
+		rule: "the security review: Move to project… only with Share in the session",
+		file: `${S}/place-acts.ts`,
+		find: "const moveTo = move && held?.can.share !== undefined;",
+		replace: "const moveTo = move;",
+		tests: [`${S}/test/session-commands.test.tsx`],
+	},
 ];
 
 await mutate(MUTATIONS);

@@ -10,7 +10,7 @@
 //
 // Signed out (or to sign in again), its listing says how the person signs in: the default Pi signs in in the browser
 // (`RadiusSignIn`, RadiusCommands.swift). Radius not offering Pi to the account is a listing of its own, and so is a
-// default Pi without the Radius commands (an older p4: `unknown`); the menus leave both out. While the default Pi does
+// default Pi without the Radius commands (an older Pi: `unknown`); the menus leave both out. While the default Pi does
 // not run, starts or does not answer, the listing keeps what it had: loading before its first answer (the app's own
 // start ends with a refresh), else failed with its Pis before; any other failure fails it the same way. Each is logged.
 
@@ -47,23 +47,23 @@ final class RadiusSource: PiSource {
 			case .signedOut:
 				organization = nil
 				listing = .signedOut(signIn: RadiusSignIn(channel: channel))
-				Logger.pis.info("Radius: signed out")
+				Logger.radius.info("Radius: signed out")
 			case .notEnabled:
 				organization = nil
 				listing = .notEnabled
-				Logger.pis.info("Radius: Pi not offered to the account")
+				Logger.radius.info("Radius: Pi not offered to the account")
 			case .pis(let account, let listed):
 				organization = account.organizationName.isEmpty ? nil : account.organizationName
 				listing = .loaded(listed.map { Self.pi($0, of: account, via: channel.dataDirectory) })
-				Logger.pis.info("Radius: \(listed.count, privacy: .public) Pis listed")
+				Logger.radius.info("Radius: \(listed.count, privacy: .public) Pis listed")
 			}
 		} catch CommandChannelError.unknownCommand(let name) {
 			organization = nil
 			listing = .unavailable
-			Logger.pis.info("Radius: the default Pi has no \(name, privacy: .public): an older version of Pi Roam")
+			Logger.radius.info("Radius: the default Pi has no \(name, privacy: .public): an older version of Pi Roam")
 		} catch {
 			let why = String(describing: error)
-			Logger.pis.error("Radius: radius-pis failed: \(why, privacy: .public)")
+			Logger.radius.error("Radius: radius-pis failed: \(why, privacy: .public)")
 			if case .loading = listing, Self.isNotRunning(error) { return }
 			listing = .failed(why: why, listing.pis)
 		}

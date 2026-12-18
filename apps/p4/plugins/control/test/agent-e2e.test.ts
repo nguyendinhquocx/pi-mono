@@ -21,6 +21,7 @@ import { askServer } from "../../../test/local-socket.ts";
 import { type SupervisedPi, supervisedPi } from "../../../test/supervised.ts";
 import { manifestOf, written } from "../../../test/support.ts";
 import { eventually } from "../../../test/until.ts";
+import { olderBase } from "./older-base.ts";
 
 /**
  * The guard of the case, CPU-bound: a copied p4 launched under its supervisor, its page built, a worker started, then
@@ -36,6 +37,9 @@ const AGENT_RESTART = fileURLToPath(new URL("../../../test/plugins/agent-restart
 
 /** What the model says once the run goes on after the restart. */
 const AFTER = "Back after the restart.";
+
+/** What the model says after a refused restart. */
+const REFUSED = "Not restarted.";
 
 /** What the model says after the apply. */
 const AFTER_APPLY = "Applied it.";
@@ -63,30 +67,31 @@ after(async () => {
 type Ran = { readonly pi: SupervisedPi; readonly before: number; readonly browser: Browser };
 
 /**
- * Starts the copy as `pi-roam start` (`supervisedPi`: its ordered teardown) on a data directory of the case's own with
- * the test model provider answering `script`; once it runs, writes `edits` into its user root (plugins the turn
- * applies); signs the owner in and starts a session on the coding app's start screen at Pi.
+ * Starts the copy (`from`, the file's own unless given) as `pi-roam start` (`supervisedPi`: its ordered teardown) on a data
+ * directory of the case's own with the test model provider answering `script`; once it runs, writes `edits` into its
+ * user root (plugins the turn applies); signs the owner in and starts a session on the coding app's start screen at Pi.
  */
 async function startedTurn(
 	t: { after(fn: () => Promise<void>): void },
 	name: string,
 	script: readonly string[],
 	edits: Readonly<Record<string, string>>,
+	from: CopiedApp = copy,
 ): Promise<Ran> {
 	const dataDir = join(tmpdir(), `p4-agent-${name}-${process.pid}`);
 	await mkdir(join(dataDir, "plugins"), { recursive: true, mode: 0o700 });
 	// The copy's own test model provider, one of its shipped plugins (it is named `pi.test-model-provider`, a name only
 	// Pi's own plugins take), and the test's plugin making one in Pi.
 	await cp(
-		join(copy.app, "src/api/v1/testing/faux-model-provider"),
-		join(copy.app, "plugins", "faux-model-provider"),
+		join(from.app, "src/api/v1/testing/faux-model-provider"),
+		join(from.app, "plugins", "faux-model-provider"),
 		{
 			recursive: true,
 		},
 	);
 	await cp(AGENT_RESTART, join(dataDir, "plugins", "agent-restart"), { recursive: true });
 	await writeFile(join(dataDir, "agent-restart-script.json"), JSON.stringify(script));
-	const pi = await supervisedPi(t, copy.command, dataDir, ASK_MS);
+	const pi = await supervisedPi(t, from.command, dataDir, ASK_MS);
 	const setup = await askServer(dataDir, { kind: "command", name: "agent-restart.setup" }, ASK_MS);
 	assert.ok(setup.kind === "answered" && setup.answer.kind === "answer", JSON.stringify(setup));
 	// The test plugin's answer: Pi's id.
@@ -128,29 +133,39 @@ async function restartedAgain(pi: SupervisedPi, before: number, settled: AbortSi
 }
 
 /**
- * Waits for the tool's own row to settle (the call is `standalone`): its card's words for a success (`card`) or for a
- * failure (`failed`), failing at once on the failure, with the row's lines; then for the model's `last` answer after
- * it. Answers the script's calls as its card counts them in the steps view.
+ * Checks the tool's item card once the call ends, then waits for the model's `last` answer. Checks the script too:
+ * its own assertion can fail after a successful call. Answers the script's call count in the steps view.
  */
 async function ranThrough(
 	browser: Browser,
-	{ last, card, failed }: { readonly last: string; readonly card: string; readonly failed: string },
+	{
+		last,
+		tool,
+		title,
+		state,
+	}: { readonly last: string; readonly tool: string; readonly title: string; readonly state: string },
 	shot: string,
 ): Promise<string> {
-	const shown = (said: string) =>
-		`document.querySelector("[data-coding-session]")?.innerText.includes(${JSON.stringify(said)}) === true`;
-	await browser.wait(`${shown(card)} || ${shown(failed)}`);
-	const row = await browser.evaluate<string>(
-		`document.querySelector("[data-control-call]")?.textContent ?? document.querySelector("[data-coding-session]").innerText`,
+	const card = `[data-coding-session] [data-control-item="${tool}"]`;
+	await browser.wait(
+		present(
+			`${card}:is([data-status="done"], [data-status="error"], [data-status="interrupted"], [data-status="cancelled"])`,
+		),
 	);
-	assert.equal(await browser.evaluate(shown(failed)), false, `the tool's call failed: ${row}`);
-	await browser.wait(shown(last));
+	const words = await browser.text(card);
+	assert.equal(await browser.evaluate(present(`${card}[data-status="done"]`)), true, words);
+	assert.ok(words.includes(title) && words.includes(state), `expected ${title} and ${state}, got ${words}`);
+	await browser.wait(
+		`document.querySelector("[data-coding-session]")?.innerText.includes(${JSON.stringify(last)}) === true`,
+	);
 	await browser.screenshot(join(SHOTS, shot));
 	// The run's line opens its steps beside the conversation; the script's step opens to its calls.
 	await browser.click("[data-transcript-activity]");
-	await browser.click('[data-transcript-steps] [data-transcript-step="codemode"] button');
-	await browser.wait(present("[data-transcript-script-calls]"));
-	return browser.evaluate<string>(`document.querySelector("[data-transcript-script-calls]").textContent`);
+	const step = '[data-transcript-steps] [data-transcript-step="codemode"]';
+	await browser.click(`${step} button`);
+	await browser.wait(present(`${step} [data-transcript-script]`));
+	assert.equal(await browser.evaluate(present(`${step}[data-status="done"]`)), true, await browser.text(step));
+	return browser.text(`${step} [data-transcript-script-calls]`);
 }
 
 describe("the agents' apply and restart in a real session", { skip: BROWSER_SKIP }, () => {
@@ -168,7 +183,7 @@ describe("the agents' apply and restart in a real session", { skip: BROWSER_SKIP
 			assert.equal(
 				await ranThrough(
 					browser,
-					{ last: AFTER_APPLY, card: "Applied plugin changes", failed: "Apply failed" },
+					{ last: AFTER_APPLY, tool: "pi__control__plugins__apply", title: "Plugin changes", state: "Applied" },
 					"agent-apply.png",
 				),
 				"1 call",
@@ -189,11 +204,48 @@ describe("the agents' apply and restart in a real session", { skip: BROWSER_SKIP
 		const calls = await Promise.race([
 			ranThrough(
 				browser,
-				{ last: AFTER, card: "Restarted the server", failed: "Restart failed" },
+				{ last: AFTER, tool: "pi__control__plugins__restart", title: "The server", state: "Restarted" },
 				"agent-restart.png",
 			),
 			restartedAgain(pi, before, settled.signal),
 		]).finally(() => settled.abort());
 		assert.equal(calls, "1 call");
 	});
+
+	it(
+		"applies on the base before the restart check, and refuses a restart there, saying to restart with pi-roam restart",
+		BUILDS,
+		async (t) => {
+			const older = await copyApp();
+			await olderBase(older);
+			const code = `
+			await tools.pi__control__plugins__apply({});
+			await tools.pi__control__plugins__restart({});
+		`;
+			const { pi, before, browser } = await startedTurn(
+				t,
+				"older-base",
+				[callAnswer("codemode", { code }), REFUSED],
+				{},
+				older,
+			).finally(() => t.after(() => older.remove()));
+			const shown = (said: string) =>
+				`document.querySelector("[data-coding-session]")?.innerText.includes(${JSON.stringify(said)}) === true`;
+			await browser.wait(`${shown("Restart failed")} && ${shown(REFUSED)}`);
+			await browser.screenshot(join(SHOTS, "agent-restart-older-base.png"));
+			// Only the step keeps the failed call's error after the script ends.
+			assert.ok(
+				await browser.evaluate(present('[data-control-item="pi__control__plugins__apply"][data-status="done"]')),
+				"the apply ran",
+			);
+			await browser.click("[data-transcript-activity]");
+			await browser.click('[data-transcript-steps] [data-transcript-step="codemode"] button');
+			const restart = '[data-transcript-nested="pi__control__plugins__restart"]';
+			await browser.click(`${restart} button`);
+			const rows = await browser.evaluate<string>(`document.querySelector('${restart}').textContent`);
+			assert.match(rows, /older base than its control plugin/, "the restart refused, saying why");
+			assert.match(rows, /pi-roam restart/, "and what to run");
+			assert.equal(await pi.serverPid(), before, "the server still runs");
+		},
+	);
 });

@@ -34,7 +34,7 @@ after 1, 2, 4, 8 and 16 s, then it gives up), the
 | `api/v1/shared/ids.ts`, `api/v1/testing/test-ids.ts` | the typed ids (`WorkspaceId`, `SessionId`, `ThingId`, keys, `KindName`, `EpochMs` with `epochNow`, `epochPlus`, `epochOf` and `NO_TIME`, `FolderPath`, `WorkspacePath`, `ViewId`, `PI_WORKSPACE`; target §2) and the tests' `ids` (`/v1/testing`) |
 | `api/v1/shared/full-paths.ts` | full paths on a machine by its system's rules (POSIX's, Windows'), picked by a path's own spelling: the wire's patterns (`FULL_PATH_PATTERN`, a `TypedPath`'s; `PLACED_PATH_PATTERN`, a `FolderPath`'s: joined as its system joins one), taking a path apart and joining it, its folder, its names below a folder, its words from home, its segments in an address; the page, the server and the worker take paths apart alike |
 | `placed-folder.ts` (`placedFolder`, `/v1/server`), `api/v1/shared/ids.ts` (`mintedFolder`) | the one minting point of a placed folder: a typed path as its machine spells it, through its environment (`canonicalPath`, a folder there), joined; `FolderPath`'s only cast is `mintedFolder`'s (also the base's home, and `/v1/testing`'s `ids.folder`, a test's stand-in that asks no machine: a test realpaths its folder first); `scripts/check-machine-paths.ts` holds the code to it |
-| `shipped-docs.ts` (`SHIPPED_DOCS`, `statShippedDoc`, `readShippedDoc`, `/v1/server`) | the base's docs agents read, `pi:<topic>` (the docs plugin's tools): the overview `docs/pi-roam.md`, the plugin guides, the guides they link and the references (`target-api`, `things`, `sessions` read by section only); each file in `package.json`'s `files`, read through the plugin-file reader at Pi Roam's own folder (a doc answered whole within a plugin text's bound, `PLUGIN_TEXT_MAX`; a section-only one read as large as it is, `readOwnFile`, its sections each within that bound); a topic not in the list reads nothing. A shipped doc stands alone: its relative links name shipped files only, the rest are repository addresses (`test/shipped-docs.test.ts`) |
+| `shipped-docs.ts` (`SHIPPED_DOCS`, `statShippedDoc`, `readShippedDoc`, `/v1/server`) | the base's docs agents read, `pi:<topic>` (the docs plugin's tools): the overview `docs/pi-roam.md`, the plugin guides, the guides they link and the references (`target-api`, `things`, `sessions` read by section only); each file in `package.json`'s `files`, read through the plugin-file reader at Pi Roam's own folder (a doc answered whole within a plugin text's bound, `PLUGIN_TEXT_MAX`; a section-only one read as large as it is, `readOwnFile`, its sections each within that bound; `readShippedDocAt` and the reader's `readPluginFileAt` give the text with the path it was read at, from one open); a topic not in the list reads nothing. A shipped doc stands alone: its relative links name shipped files only, the rest are repository addresses (`test/shipped-docs.test.ts`) |
 | `applying.ts`, `apply-records.ts`, `base-code.ts`, `observed-plugins.ts`, `plugin-failures.ts` | the apply path, its record, base-change detection, the plugins view |
 | `page-plugins.ts`, `page-plugins-server.ts`, `web/page-plugins.ts` | the owner's pages' reports of web facets that failed to load there, into the plugins view's failures |
 | `links.ts`, `route-recovery.ts`, `closing-link.ts`, `current-workers.ts` | open links per sign-in; restarts held against an unsettled start; each session's current worker |
@@ -69,7 +69,13 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
   Pi's own row, or by its broken folder's path; a broken own copy keeps the name, its problem shown).
   Under the device policy's `ownFolder: false` neither owner root is made or discovered. `rootSet.sourceOf` and
   `problemSource` say where a plugin or a discovery problem comes from (shipped, the admin's, an owner's source, an
-  owner's folder, a test's), by its listing root and link, never by its path.
+  owner's folder, a test's), by its listing root and link, never by its path. Since a plugin's root is a real path, a
+  root that is the same folder as an earlier root of another sort (an owner's root linked to the device policy's
+  folder) refuses the start, or the apply, naming both (`UntrustedFolder`); the owner's two roots at one folder are one
+  stack's. A root moved between a listing and its judgement (`RootMoved`) refuses that discovery, what runs staying:
+  its plugins would be judged under no root, with no layer or stack; the next apply lists it as it is. The roots a
+  judgement resolved replace the installed discovery's only once that discovery is installed (`rootSet.adopt`): after a
+  refused one, a projection over what runs (a preview's candidate check) still finds its plugins' roots.
   The layout is shared by every Pi tool and stated once in pi-env's `docs/paths.md`; its fixture
   `docs/platform-paths.json` pins `piDirsOn` (`test/files.test.ts`). On macOS no variable is read: the Mac app,
   started from Finder, would not see them. The supervisor's server opens the real paths the command resolved
@@ -189,14 +195,17 @@ contribute(host, controlPlugin.id("stop"), (self) => {
   `WorkerRunnerWraps` composed over it in plugin order. The route, the status's pids (`pi-roam stop`), the apply's
   workers step and `testServer.workers` all ask it (`ServerRuntime.runner`).
 - **`LocalRunner`** forks one process per session (`<data directory>/workers/<id>`), one operation at a time per
-  session, and kills a start not ready in 60 s (`START_MS`, `plugins/runner/local-runner.ts`). A crash fails the session
-  until `retry` or an apply; a stop suspends it until `retry`.
+  session, and kills a start not ready in 60 s (`START_MS`, `plugins/runner/local-runner.ts`). A crash fails the session,
+  as does a second lost link within a minute (below); a failed session recovers by itself after a backoff (1 s,
+  doubling with each failure within the hour, up to 10 minutes: `RETRY_MS`, `RETRY_MAX_MS`, `FAILURES_MS`), or at once
+  on `retry` or an apply, so a person's input that crashes the worker never keeps the session from everyone; a stop
+  suspends it until `retry`.
 - **A lost link** of a running worker (the server's heartbeat closed it: the worker stalled; or the worker's own:
   the server stalled, and the worker closed and exited 0) is no crash: the worker gets 5 s to exit (`GRACE_MS`), and
   its session's next start forks a new one (the route resolves a held session again once its link dropped; Durable
   runs on what the old worker's close or crash left). A second lost link within a minute of that recovery
   (`RECOVERY_MS`, measured on the monotonic clock: on a stalled server a timer runs late) fails the session, "lost its
-  link (closed by the server) again within 60 s of the last", so a worker that loses every link does not restart in a
+  link (closed by the server) again within 60 s of the last", which recovers after the backoff above, so a worker that loses every link does not restart in a tight
   loop (Chord's workers follow the same rule). A reload the loss interrupts is listed `failed` with that reason: the
   next worker runs the new code, but the apply did not reach this one. A link lost before `ready` is a failed start; a
   non-zero exit after the worker's own close is a crash. A server's close stops every worker, starting or running: it
@@ -234,32 +243,45 @@ things layer among it) and Chord; no plugin's file, a built-in's contract includ
 `test/bases.test.ts` checks it. Files the server reads at its start (the fonts, the tokens, `src/web/public/`) are not
 among them: an edit of one applies with a restart that no apply names.
 
-**A restart never starts a checkout that would not start** (`src/start-check.ts`; target §21 "Plugins"). Before it
-restarts, the control plugin (and `pi-roam restart`) asks `ServerRuntime.startCheck`, which answers in a few seconds:
+**A restart never starts a checkout that would not start** (`src/start-check.ts`; target §21 "Plugins"). A checkout
+moved to a newer commit without `npm ci` and `npm run build` imports built files that are missing or old; restarted,
+its server dies before it serves. So before it restarts, the control plugin asks `ServerRuntime.startCheck`, and
+`pi-roam restart`, before it stops anything, `commandStartCheck` (the same, and the supervisor's load too: it starts a new
+supervisor). They answer in a few seconds:
 
 - **installed:** `package-lock.json`'s packages are what npm installed (`node_modules/.package-lock.json`, written by
   every `npm ci` and `npm install`): same version, source, integrity and link, none more or fewer, but a package
   optional on another system; else "run `npm ci --ignore-scripts`";
-- **built:** no built file of a workspace package (`<package>/dist/`) that the server's or the workers' base loads
-  (Chord's scan, as the base records use) is older than its source in `<package>/src/`; each package's build rewrites
-  all its outputs (`tsc -p`, pi-ai's data copied), so an older output is a source written since the build; else "run
-  `npm run build`";
-- **loads:** `node <the command's flags> bin.ts --version` and `node <the workers' flags> worker.ts` exit 0: every
-  module of their static graphs resolves, links and evaluates as at a start (the 2026-12-15 incident: a checkout of a
-  newer main without a build, whose base imported a pi-ai `dist/` file only a build makes).
+- **built:** no built file of a workspace package (`<package>/dist/`) that a started process's base loads (Chord's
+  scan, as the base records use) is older than its source in `<package>/src/`; each package's build rewrites all its
+  outputs (`tsc -p`, pi-ai's data copied), so an older output is a source written since the build; else "run `npm run
+  build`";
+- **loads:** `node <the command's flags> bin.ts --version`, `node <the workers' flags> worker.ts` (and for `pi-roam restart`
+  `supervisor.ts` without arguments) exit 0: every module of their static graphs resolves, links and evaluates as at
+  a start. The entries run concurrently, each scanned before its dry load: a file removed after Node read it must
+  already be in the scan for the final check to see its removal;
+- **unchanged meanwhile:** no file of those graphs and no lockfile was written (`editedSince`) or removed
+  while the check ran; else "try again". An edit after the check is not covered: nothing freezes a checkout between
+  the check and the start.
 
-Refused, the error lists each problem with what to run, and the server keeps running. A release is always ready.
+A refusal lists each problem with what to run, and the server keeps running. Cancellation or the deadline (3 minutes)
+ends the wait even on a pending read and kills the children (`SIGKILL`). A release skips the checkout check. After a
+pull the control plugin uses the running base's check until the restart loads the new one. On a base without that
+check it refuses a restart: a person runs `pi-roam restart` once in a terminal, which checks first.
+
 A restart is refused the same way while the device policy over plugins has a problem the start would refuse
 (`startCheck`'s `policy`: the server's live view of the file, read again once the checkout's check answered, so a file
 gone bad meanwhile still refuses it). `pi-roam restart` reads and compiles the config itself as a start does, so it also
 refuses a config the start would refuse for another reason (an unreadable device policy `pi.json`, an untrusted
 config folder): the running server can't see those through its reader, which keeps the last good file.
-What no check sees (a start step failing: a store, a migration, a port) the supervisor meets: once a start of it
-served, a start that dies before it serves is started again, the same command line (a checkout's files are what is on
-disk; no older copy exists), after 1, 2, 4, 8 and 16 s, logged "the server died before it served (exit 1); starting it
-again in 1000 ms (1 of 5)", then "... giving up". The start that serves gets the failed ones (`FAILED_STARTS`,
-`ServerRuntime.failedStarts`): `pi-roam status`' "failed starts" row and the agents' restart answer say them, with the
-log. A plugin that isn't required and fails at the start (on the server, or in the page's first build) is left out and
+
+An edit after the check or a failure opening the store, migrating or binding the port can still kill the new server.
+Once one start served, the supervisor retries a start that dies before listening (including exit 75) after 1, 2, 4, 8
+and 16 s. It runs the same command: no older copy of the checkout exists. It logs "the server died before it served
+(exit 1); starting it again in 1000 ms (1 of 5)", then "... giving up". The start that serves gets the failed ones
+(`FAILED_STARTS`, `ServerRuntime.failedStarts`): `pi-roam status`' "failed starts" row and the agents' restart answer say
+them, with the log; a server that doesn't report them (an older checkout's) shows no such row.
+A plugin that isn't required and fails at the start (on the server, or in the page's first build) is left out and
 told once to the log (`plugin_failed`: `pi-roam: plugin_failed: pi.ssh on the server: <lines>`, by its manifest's name);
 the status's `failing` names the plugins failing now on the server and in the page, and `pi-roam start`, `pi-roam
 restart` and `pi-roam status` print it with the log's path (`failing: pi.ssh (the Plugins page, or …/server.log)`) while
@@ -681,7 +703,7 @@ Under `apps/p4/`:
 | a command | `src/bin.ts` (usage, `status`), `src/local-socket.ts` (`ServerStatus`), `plugins/control/server.ts` |
 | how workers run | `plugins/runner/{local-runner,worker-process,server,worker}.ts`; `src/server.ts` (`usedRunner`, `startWorker`) |
 | apply, restart needed | `src/applying.ts`, `src/base-code.ts`, `test/apply.test.ts`, `test/bases.test.ts` |
-| a restart refused, the supervisor's tries | `src/start-check.ts`, `src/supervisor.ts`, `test/start-check.test.ts`, `test/command.test.ts` ("the supervisor") |
+| a restart refused, the supervisor's tries | `src/start-check.ts`, `src/supervisor.ts`, `plugins/control/restart.ts`, `test/start-check.test.ts`, `test/command.test.ts` ("the supervisor"), `plugins/control/test/older-base.test.ts` |
 | links and sign-ins at the route | `src/links.ts`, `src/route-recovery.ts`, `plugins/sign-in/sign-ins.ts` |
 | an API name | `target-api.md` §2, `test/entry-points.test.ts`, `test/api.test.ts` |
 | release, worker flags | `src/install.ts`, `test/release/release.test.ts` |

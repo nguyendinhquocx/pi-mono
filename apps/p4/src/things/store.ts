@@ -110,7 +110,15 @@ import {
 	WORKSPACE_KIND,
 } from "./contract.ts";
 import { SYSTEM_CLOCK } from "./expiries.ts";
-import { InviteWrites, inviteRefusal, makeCheck, redeemerOf, refusedRedemption, revokeRefusal } from "./invites.ts";
+import {
+	InviteWrites,
+	inviteRefusal,
+	linkCheck,
+	makeCheck,
+	redeemerOf,
+	refusedRedemption,
+	revokeRefusal,
+} from "./invites.ts";
 import { incarnationOf, untilRegistrationChange } from "./jobs.ts";
 import { keptChanged, keptFromColumns, keptOtherwise, staleConfig } from "./kept.ts";
 import { ANSWER_LIVE, KeyedMakes, type LiveStep } from "./keyed-make.ts";
@@ -945,11 +953,13 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			const ownersChanged = owners !== ownerTable();
 			installed = snapshot;
 			installedOwners = owners;
+			// The policy over the new kinds installed before the World answers with them (an interface's owner changed:
+			// compiled again, whether policy may restrict its kinds being its owner's): a new registration of a locked
+			// kind is gated in its first answer, never offered or answered ungated in between.
+			const change = ownersChanged ? policy.interfacesChanged() : policy.resolveAgain();
 			lookup = undefined;
 			world?.kindsChanged();
-			// An interface's owner changed: compiled again (whether policy may restrict its kinds is its owner's), in the
-			// same install.
-			applyPolicy(ownersChanged ? policy.interfacesChanged() : policy.resolveAgain());
+			applyPolicy(change);
 			requestAccess.set(uuidv7());
 			return true;
 		};
@@ -1254,19 +1264,26 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 			restoring: self.derive([restoring], ([now]) => now),
 			lockRequests: self.derive([lockRequests], ([now]) => now),
 			seeds: self.derive([seeds], ([now]) => now),
-			pushStep: async ({ kind, generation }, ctx) => {
+			pushStep: async ({ kind, generation, claim }, ctx) => {
 				if (generation !== policy.now?.compiled.generation) return null;
-				const step = pushRecords.beginStep(kind, generation);
+				await pushRecords.beginStep(kind, generation, claim, ctx);
 				try {
+					// A newer generation installed while an older step ran: this one is stale.
+					if (generation !== policy.now?.compiled.generation) {
+						pushRecords.endStep(kind, claim);
+						return null;
+					}
 					await pushRecords.flush(kind, ctx);
+					// A caller gone meanwhile gets no answer: its claim goes now (it ends it too, by its name).
+					ctx.abortSignal?.throwIfAborted();
 				} catch (error) {
-					pushRecords.endStep(kind, step);
+					pushRecords.endStep(kind, claim);
 					throw error;
 				}
-				return { step, records: Object.fromEntries(pushRecords.of(kind)) };
+				return { records: Object.fromEntries(pushRecords.of(kind)) };
 			},
-			endPushStep: async ({ kind, step }) => {
-				pushRecords.endStep(kind, step);
+			endPushStep: async ({ kind, claim }) => {
+				pushRecords.endStep(kind, claim);
 				return null;
 			},
 			clearPushed: async ({ kind, fields }, ctx) => {
@@ -1492,6 +1509,16 @@ export function serveStore(host: FacetHost<P4Principal>): void {
 						(asks) => addToGroupRefusal(asks.reads, args),
 					),
 				),
+			inviteLink: ({ workspace, invite, caller }, ctx) =>
+				self.tx(async (tx) => {
+					const shown = await invites.link(tx, workspace, invite);
+					if (shown === undefined) return null;
+					if (caller !== undefined) {
+						const permission = linkCheck(workspace, shown, caller);
+						if (!permission.allowed(world!.rules)) throw permission.refusal();
+					}
+					return shown.link;
+				}, ctx),
 			createInvite: ({ caller, ...args }, ctx) =>
 				write(
 					(tx) => invites.create(tx, args),

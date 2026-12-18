@@ -11,14 +11,20 @@ shows them.
   - **The stack:** the uncommitted changes first while there are any (staged, unstaged and untracked together, one
     entry), then the branch's commits newest first, back to where it left the default branch.
   - **The default branch:** `origin/HEAD`'s, else the first of `origin/main`, `origin/master`, `main`, `master` that
-    exists. With none, the stack reaches back to the root commit (at most 200 revisions).
+    exists. With none, the stack reaches back to the root commit. Either way it shows at most 200 commits.
   - **A range's diff:** from the commit before its oldest end (the empty tree before a root commit, `HEAD` before the
     uncommitted changes) to its newest end (the files on disk for the uncommitted changes).
+  - **A new folder:** a folder the range made (the tree before it has no such folder) holding 100 files or more is
+    one entry with its count in place of its files, the topmost such folder only (or the folder inside it holding all its
+    files: `eval/prompt-cull/` rather than an `eval/` holding nothing else); asked for the folder, its files and
+    its own new folders are listed the same way. Untracked files' lines are counted for the first 200 listed, eight
+    files read at a time.
 
 ## For agents
 
-No tools of its own: agents read and comment on its diffs with `pi.vcs`'s `review` tools. A review's git never takes
-a lock, so the agents' own git commands never wait on it.
+No tools of its own: agents read, write and answer review comments with `pi.vcs`'s review tools (`pi__vcs__tools`:
+`comments`, `comment`, `reply`, `resolve`) and read the changes with git themselves. A review's git never takes a
+lock, so the agents' own git commands never wait on it.
 
 ## For people
 

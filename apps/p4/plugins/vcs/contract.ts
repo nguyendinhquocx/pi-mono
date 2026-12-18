@@ -7,6 +7,7 @@
 // stack. The page parses patches itself (`patch.ts`): a unified diff is what every backend writes.
 
 import {
+	agentKind,
 	arr,
 	type Brand,
 	bool,
@@ -119,8 +120,27 @@ export type ChangedFile = Static<typeof ChangedFile>;
 /** The most files a range lists. */
 export const FILES_MAX = 3000;
 
-/** The files a range changed, in path order; `cut`: more than `FILES_MAX`. */
-export const ChangedFiles = obj({ files: arr(ChangedFile, { max: FILES_MAX }), cut: bool() });
+/** The fewest added files under a folder new in a range that make it one entry (`NewFolder`) instead of its files. */
+export const NEW_FOLDER_FILES = 100;
+
+/**
+ * A folder a range made (none of it before the range) holding at least `NEW_FOLDER_FILES` files: one entry with its
+ * count, in place of its files (generated output, a copied tree), which `files` with `folder` lists on demand.
+ */
+export const NewFolder = obj({ path: RepoPath, files: int({ min: 1 }) });
+
+/** A folder a range made (see `NewFolder`). */
+export type NewFolder = Static<typeof NewFolder>;
+
+/**
+ * The files a range changed and the new folders standing for theirs, each in path order; `cut`: more than `FILES_MAX`
+ * files.
+ */
+export const ChangedFiles = obj({
+	files: arr(ChangedFile, { max: FILES_MAX }),
+	folders: arr(NewFolder, { max: FILES_MAX }),
+	cut: bool(),
+});
 
 /** The files a range changed (see `ChangedFiles`). */
 export type ChangedFiles = Static<typeof ChangedFiles>;
@@ -240,8 +260,8 @@ export const Vcs = vcsPlugin.remote("review", {
 		list: method(obj({}), arr(Comment)),
 		/** The repository holding `at`'s folder, as its backend reads it now; `none` outside any. */
 		stack: method(obj({ at: LocationInput }), StackRead),
-		/** The files `range` of `at`'s repository changed. */
-		files: method(obj({ at: LocationInput, range: VcsRange }), ChangedFiles),
+		/** The files `range` of `at`'s repository changed (`folder`: those under that folder alone). */
+		files: method(obj({ at: LocationInput, range: VcsRange, folder: opt(RepoPath) }), ChangedFiles),
 		/**
 		 * File `path`'s patch for `range` (`previous`: its path before a rename or copy, as `files` answered it; `full`:
 		 * every line of the file as context).
@@ -295,9 +315,6 @@ export type ReviewCommentsData = {
 /** A person's review comments in a session's transcript (see `ReviewCommentsData`). */
 export const ReviewComments = vcsPlugin.entry<ReviewCommentsData>("comments");
 
-/** The review tools' namespace; their installed names are `<namespace>__<verb>` (names.md). */
-export const REVIEW_TOOLS = "review";
-
 /** The review tools' switches, in the order Settings shows them: each the last part of its tool's name. */
 export const REVIEW_SWITCHES = ["comments", "comment", "reply", "resolve"] as const;
 
@@ -306,3 +323,6 @@ export const REVIEW_SWITCHES = ["comments", "comment", "reply", "resolve"] as co
  * switched on (`toolSwitches`).
  */
 export const ReviewToolsKind = vcsPlugin.thing("tools", toolSwitches(REVIEW_SWITCHES, "Review tools"));
+
+/** The review tools' namespace: the review tools kind's; their installed names are `<namespace>__<verb>`. */
+export const REVIEW_TOOLS = agentKind(ReviewToolsKind.name);

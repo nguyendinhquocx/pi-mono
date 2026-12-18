@@ -7,6 +7,8 @@
 // it back on; four switches of one script at once all hold (each flips one, in the store's commit); a make at a place
 // off the session's path is `elsewhere`, and starts from what is in effect there (a list left out keeps the inherited
 // one, a list given replaces it); at an ancestor below the session's own, `overridden`; in a quiet session, `not-yet`;
+// an Admin switching `manage` off in its own loses the kind's own tools (a call of one refused), the coding tools
+// themselves kept, and gets them back once a person switches it on;
 // the ones from above hidden in the session (P's over Pi's), no coding tools and every row hidden, none in effect, Pi's
 // shown by its own switch applying alone, P's shown again in effect;
 // a reload of the tools plugin started with a make leaves it whole, made once. On stubbed session objects, the faults
@@ -33,6 +35,7 @@ import {
 	ThingsList,
 	type WorkspaceId,
 	withAbortSignal,
+	withTicks,
 } from "@earendil-works/p4/v1";
 import { CodemodeKind } from "@earendil-works/p4/v1/harness";
 import { makeThing, makeWorkspace, Things } from "@earendil-works/p4/v1/server";
@@ -52,7 +55,7 @@ import { fauxAssistantMessage, fauxText, fauxToolCall, withChordHost } from "@ea
 import type { GivenAnswer, SessionObjects } from "@earendil-works/p4/v1/worker/harness";
 import { eventually } from "../../../test/until.ts";
 import { AGENT_TOOLS } from "../agent-tools.ts";
-import { CodingToolsKind, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../contract.ts";
+import { type CodingToolsId, CodingToolsKind, DEFAULT_MAX_BYTES, DEFAULT_MAX_LINES } from "../contract.ts";
 
 /** The tools plugin's folder: its worker facet is the session's. */
 const TOOLS = fileURLToPath(new URL("../", import.meta.url));
@@ -110,6 +113,16 @@ async function offered(): Promise<string[]> {
 		.sort();
 }
 
+/** The coding tools kind's own tools the agent is offered now, sorted. */
+async function managing(): Promise<string[]> {
+	const harness = await h.harness(context);
+	const agent = await (await harness.durable.root(context)).agent(context);
+	return agent.callable
+		.map(({ name }) => name)
+		.filter((name) => name.startsWith("pi__tools__coding__"))
+		.sort();
+}
+
 describe("the coding tools' tools", () => {
 	it("let a session's own agents read the coding tools in effect, never switch or make them", async () => {
 		await fresh("editor");
@@ -117,7 +130,7 @@ describe("the coding tools' tools", () => {
 			'return (await tools.pi__things__workspace__things({ kind: "pi__tools__coding" })).filter((r) => r.inEffect);',
 		)) as { thing: string }[];
 		assert.ok(pis !== undefined);
-		assert.deepEqual(await script(`return await tools.pi__tools__coding__config({ codingTools: "${pis.thing}" });`), {
+		assert.deepEqual(await script(`return await tools.pi__tools__coding__config({ thing: "${pis.thing}" });`), {
 			disabled: [],
 			...LIMITS,
 		});
@@ -125,7 +138,7 @@ describe("the coding tools' tools", () => {
 			[
 				await script(
 					`return await tools.pi__tools__coding__switch({
-						codingTools: "${pis.thing}",
+						thing: "${pis.thing}",
 						tool: "bash",
 						on: false,
 					});`,
@@ -147,7 +160,7 @@ describe("the coding tools' tools", () => {
 	it("make their own as Admins: in effect at once, switched back on; elsewhere off the path", async () => {
 		await fresh("admin");
 		const made = (await script('return await tools.pi__tools__coding__make({ disabled: ["bash"] });')) as {
-			codingTools: string;
+			thing: string;
 			applies: string;
 		};
 		assert.equal(made.applies, "in-effect");
@@ -155,7 +168,7 @@ describe("the coding tools' tools", () => {
 		assert.deepEqual(
 			await script(
 				`return await tools.pi__tools__coding__switch({
-					codingTools: "${made.codingTools}",
+					thing: "${made.thing}",
 					tool: "bash",
 					on: true,
 				});`,
@@ -172,18 +185,52 @@ describe("the coding tools' tools", () => {
 		assert.equal(elsewhere.applies, "elsewhere");
 	});
 
+	it("lack the kind's own tools while `manage` is off, and refuse a call of them; back once a person switches it on", async () => {
+		await fresh("admin");
+		const all = [
+			"pi__tools__coding__config",
+			"pi__tools__coding__configure",
+			"pi__tools__coding__make",
+			"pi__tools__coding__switch",
+		];
+		assert.deepEqual(await managing(), all);
+		const { thing: codingTools } = (await script("return await tools.pi__tools__coding__make({});")) as {
+			thing: CodingToolsId;
+		};
+		assert.deepEqual(
+			await script(
+				`return await tools.pi__tools__coding__switch({ thing: "${codingTools}", tool: "manage", on: false });`,
+			),
+			{ disabled: ["manage"] },
+		);
+		assert.deepEqual(await eventually(managing, (tools) => tools.length === 0), []);
+		assert.deepEqual(await offered(), ["bash", "edit", "read", "write"], "the coding tools themselves kept");
+		const refused = await script(`return await tools.pi__tools__coding__config({ thing: "${codingTools}" });`);
+		assert.ok(typeof refused === "object" && refused !== null && "error" in refused, JSON.stringify(refused));
+		const owner = await t.client(await machineOwner(t, context), context);
+		await owner.root(async (ctx) => {
+			const edit = withTicks(
+				await ctx.get(CodingToolsKind.contract, { workspace: h.workspace, thing: codingTools }),
+				"edit",
+			);
+			assert.ok(edit !== undefined, "the owner switches them");
+			await edit.switchTool({ tool: "manage", on: true }, ctx);
+		}, context);
+		assert.deepEqual(await eventually(managing, (tools) => tools.length === 4), all);
+	});
+
 	it("keep all four switches of one script at once: each flips only its own", async () => {
 		await fresh("editor");
 		const off = await placeBelow(pi, "Four switches");
 		await store.setRole({ workspace: off, party: agents(), role: "admin", source: by, by }, context);
 		const read = await script(`
-			const { codingTools } = await tools.pi__tools__coding__make({ workspace: "${off}" });
+			const { thing } = await tools.pi__tools__coding__make({ workspace: "${off}" });
 			await Promise.all(
 				["read", "write", "edit", "bash"].map((tool) =>
-					tools.pi__tools__coding__switch({ codingTools, tool, on: false }),
+					tools.pi__tools__coding__switch({ thing, tool, on: false }),
 				),
 			);
-			return await tools.pi__tools__coding__config({ codingTools });
+			return await tools.pi__tools__coding__config({ thing });
 		`);
 		assert.deepEqual(read, { disabled: ["read", "write", "edit", "bash"], ...LIMITS });
 	});
@@ -209,8 +256,8 @@ describe("the coding tools' tools", () => {
 			const a = await tools.pi__tools__coding__make({ workspace: "${kept}" });
 			const b = await tools.pi__tools__coding__make({ workspace: "${given}", disabled: ["read"] });
 			return {
-				kept: await tools.pi__tools__coding__config({ codingTools: a.codingTools }),
-				given: await tools.pi__tools__coding__config({ codingTools: b.codingTools }),
+				kept: await tools.pi__tools__coding__config({ thing: a.thing }),
+				given: await tools.pi__tools__coding__config({ thing: b.thing }),
 			};
 		`);
 		assert.deepEqual(read, {
@@ -227,7 +274,7 @@ describe("the coding tools' tools", () => {
 		)) as { thing: string }[];
 		let read: unknown;
 		const { max, after } = await holdsOf(CodingToolsKind.contract, pis!.thing, async () => {
-			read = await script(`return await tools.pi__tools__coding__config({ codingTools: "${pis!.thing}" });`);
+			read = await script(`return await tools.pi__tools__coding__config({ thing: "${pis!.thing}" });`);
 		});
 		// The read answered; the holding's one hold (Pi's coding tools come down to the session), shared by its
 		// reference.
@@ -481,7 +528,7 @@ describe("the coding tools make's faults mid-call", () => {
 		for (const [answer, applies] of Object.entries(answers)) {
 			const { made, run } = stubbed(["pi", "s1"], async () => answer as GivenAnswer);
 			const { structuredOutput } = (await run(context)) as { structuredOutput: unknown };
-			assert.deepEqual([structuredOutput, made], [{ codingTools: "c1", applies }, ["c1"]], answer);
+			assert.deepEqual([structuredOutput, made], [{ thing: "c1", applies }, ["c1"]], answer);
 		}
 	});
 
@@ -517,7 +564,7 @@ describe("the coding tools make's faults mid-call", () => {
 		assert.deepEqual(entered, [{ thing: "c1", made: ["c1"], signal: stop.signal }]);
 		assert.deepEqual(
 			[stop.signal.aborted, ended, stub.made, structuredOutput],
-			[true, true, ["c1"], { codingTools: "c1", applies: "not-yet" }],
+			[true, true, ["c1"], { thing: "c1", applies: "not-yet" }],
 		);
 	});
 });

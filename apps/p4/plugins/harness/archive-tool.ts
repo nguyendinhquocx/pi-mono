@@ -22,7 +22,7 @@ import { chord } from "@earendil-works/p4/v1/worker";
 import { ARCHIVE_TOOL, type ArchivedDetails, RESTORE_TOOL } from "./archive-card.ts";
 import { unlessNotGiven } from "./get-thing.ts";
 import { answered, defineTool } from "./harness-part.ts";
-import { moveAt, parentMove } from "./parent-move.ts";
+import { moveAt, offOwnPath, parentWithMove } from "./parent-move.ts";
 
 /** The tool archiving the agents' own session once their run ends, as the descriptions name it (the sessions plugin's). */
 const SESSION_ARCHIVE = "pi__sessions__session__archive";
@@ -49,7 +49,9 @@ export function archiveTool(session: WorkspaceId) {
 export function restoreTool() {
 	return defineTool({
 		name: RESTORE_TOOL,
-		description: "Restores an archived workspace by its id. Needs Move in its parent. Answers `{ restored: true }`.",
+		description:
+			"Restores an archived workspace by its id (from the `archive` call that archived it, or from a person). Needs " +
+			"Move in its parent. Answers `{ restored: true }`.",
 		parameters: obj({ workspace: WorkspaceId }),
 		structuredOutputSchema: obj({ restored: lit(true) }),
 		execute: async ({ workspace }, api, context) => {
@@ -60,11 +62,12 @@ export function restoreTool() {
 	});
 }
 
-/** Archives workspace `workspace` through its parent, as the agents (`parentMove`); its name. */
+/** Archives workspace `workspace` through its parent, as the agents, never their own session's path; its name. */
 async function archive(workspace: WorkspaceId, session: WorkspaceId, ctx: Ctx<P4Principal>): Promise<ArchivedDetails> {
 	if (workspace === session)
 		throw forbidden(`you can't archive your own session here: ${SESSION_ARCHIVE} archives it once your run ends`);
-	const { move, name } = await parentMove(workspace, session, "archive", ctx);
+	await offOwnPath(workspace, session, "archive", ctx);
+	const { move, name } = await parentWithMove(workspace, "archive", ctx);
 	await move.archiveWorkspace({ workspace, archived: true }, ctx);
 	return { name };
 }

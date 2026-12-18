@@ -1,7 +1,14 @@
 // German catalog for pi.vcs.
 
-import type { MessagesOf, Translation } from "@earendil-works/p4/v1";
+import { formatNumber, type MessagesOf, type Translation } from "@earendil-works/p4/v1";
 import type { messages } from "@earendil-works/p4/v1/vcs";
+
+const SHORT: Intl.NumberFormatOptions = {
+	maximumFractionDigits: 1,
+	maximumSignificantDigits: 3,
+	roundingPriority: "lessPrecision",
+	useGrouping: false,
+};
 
 export const catalog = {
 	namespace: "pi.vcs",
@@ -13,7 +20,7 @@ export const catalog = {
 		nowhere: "Diese Unterhaltung arbeitet in keinem Ordner, also hat sie keine Änderungen zu zeigen.",
 		noRepository: (folder: string) => `${folder} liegt in keinem Repository, das dieses Pi lesen kann.`,
 		noBackend: "Kein Plugin für Versionsverwaltung ist eingeschaltet: Schalte Git unter Plugins ein.",
-		branchOnBase: (branch: string, base: string) => `${branch} → ${base}`,
+		branchBase: (base: string) => `→ ${base}`,
 		detached: "Losgelöst",
 		noBase: "Kein Basis-Branch gefunden",
 		allChanges: "Alle Änderungen",
@@ -23,11 +30,23 @@ export const catalog = {
 		pickHint: "Klicke eine Revision, um sie allein zu sehen, Umschalt-Klick auf eine zweite für einen Bereich.",
 		filesChanged: (count: number) => (count === 1 ? "1 Datei geändert" : `${count} Dateien geändert`),
 		filesCut: "Es wurden mehr Dateien geändert als aufgelistet.",
+		files: "Dateien",
+		treeNumber: (value: number) => formatNumber(value, SHORT),
+		addedLines: (n: number) => `Hinzugefügt: ${formatNumber(n)}`,
+		removedLines: (n: number) => `Entfernt: ${formatNumber(n)}`,
+		fileCount: (count: number) => (count === 1 ? "1 Datei" : `${count} Dateien`),
+		manyFiles: "Viele Dateien geändert: Wähle eine in der Dateiliste, um ihren Diff zu sehen.",
+		foldersInList:
+			"Neue Ordner mit vielen Dateien stehen in der Dateiliste: Wähle dort eine Datei, um ihren Diff zu sehen.",
+		allFiles: "Alle Dateien",
+		largeDiff: (size: number) => `Dieser Diff ist groß (${size} KB).`,
+		showDiff: "Diff zeigen",
 		noChanges: "In diesem Bereich hat sich nichts geändert.",
 		unified: "Vereint",
 		split: "Geteilt",
 		layout: "Ansicht",
-		wholeFile: "Ganze Datei",
+		allLines: "Alle Zeilen",
+		allLinesFor: (path: string) => `Alle Zeilen in ${path}`,
 		collapse: "Zuklappen",
 		expand: "Aufklappen",
 		viewed: "Gesehen",
@@ -73,5 +92,13 @@ export const catalog = {
 		notPresent: "Du bist nicht in dieser Sitzung.",
 		unreachable: "Der Rechner ist gerade nicht erreichbar.",
 		toolsTitle: "Review-Werkzeuge",
+		toolsNote:
+			"Agenten lesen die Kommentare, die Personen im Bereich Änderungen hinterlassen, kommentieren selbst Zeilen, antworten und schließen Diskussionen ab.",
+		toolsHidden: "Hier deaktiviert: Agenten hier und darunter erhalten keine Review-Werkzeuge.",
+		toolComments: "Kommentare lesen",
+		toolComment: "Zeilen kommentieren",
+		toolReply: "Auf Kommentare antworten",
+		toolResolve: "Diskussionen abschließen",
+		toolResolveLine: "Öffnet sie auch wieder.",
 	} satisfies Partial<MessagesOf<typeof messages>>,
 } satisfies Translation;

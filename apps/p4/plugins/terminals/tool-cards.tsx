@@ -2,9 +2,9 @@
 // the `open` tool's shown thing (its Open in the session's side pane). The card needs the terminal's id: a call's
 // `details` carry it, a settled script's call its subject.
 
-import { Button, CodeSnippet, FileCard, Text } from "@earendil-works/elanor-react";
+import { CodeSnippet, FileCard, IconButton, Text, Tooltip } from "@earendil-works/elanor-react";
 import type { FacetSelf, JsonObject, JsonValue } from "@earendil-works/p4/v1";
-import { TerminalIcon, useMessages } from "@earendil-works/p4/v1/web";
+import { OpenInFullIcon, TerminalIcon, useMessages } from "@earendil-works/p4/v1/web";
 import {
 	type CardCall,
 	type Label,
@@ -21,17 +21,18 @@ import { messages } from "./messages.ts";
 import styles from "./tool-cards.module.css";
 import { CAPTURE_TOOL, CLOSE_TOOL, LIST_TOOL, OPEN_TOOL, READ_TOOL, SEND_TOOL } from "./tool-names.ts";
 
-/** Gives the six terminal tools their cards in every transcript. */
+/** Gives the six terminal tools their cards in every transcript: a terminal opened a row and a card of its own. */
 export function terminalToolCards(self: FacetSelf): void {
-	for (const tool of [OPEN_TOOL, SEND_TOOL, READ_TOOL, CAPTURE_TOOL] as const)
-		toolCard(self, tool, linkedCard(CALL_LINES[tool]));
-	for (const tool of [LIST_TOOL, CLOSE_TOOL] as const) toolCard(self, tool, plainCard(CALL_LINES[tool]));
+	toolCard(self, OPEN_TOOL, linkedCard(CALL_LINES[OPEN_TOOL]));
+	for (const tool of [SEND_TOOL, READ_TOOL, CAPTURE_TOOL, LIST_TOOL, CLOSE_TOOL] as const)
+		toolCard(self, tool, plainCard(CALL_LINES[tool]));
 }
 
 /**
  * The card of a tool whose call used a terminal still there: its line, its output, the link to the terminal, from the
  * call's details or, a settled script's call, its subject. A row of its own also inside a script (`standalone`): a
- * terminal the agent opened is something people should see without opening anything.
+ * terminal the agent opened is something people should see without opening anything; that row is the call's line and
+ * the terminal's item card (`item`), its output its step's.
  */
 function linkedCard(line: LineOf): ToolCard {
 	return {
@@ -45,6 +46,7 @@ function linkedCard(line: LineOf): ToolCard {
 			</>
 		),
 		standalone: true,
+		item: ({ call }) => <OpenLink used={used(call)} />,
 	};
 }
 
@@ -81,19 +83,36 @@ function OpenLink({ used }: { readonly used: TerminalSubject | undefined }) {
 	const { t } = useMessages(messages);
 	const side = useSessionSide();
 	if (side === undefined || used === undefined) return null;
+	const title = t("cardTerminalTitle", used.window);
+	const label = t("cardOpen", title);
 	const open = () => side.open(TerminalsPane, used.terminal);
 	return (
 		<FileCard.Root className={styles.card} data-terminals-card={used.terminal}>
 			<FileCard.Icon>
 				<TerminalIcon />
 			</FileCard.Icon>
-			<FileCard.Title render={<button onClick={open} type="button" />}>
-				{t("cardTerminalTitle", used.window)}
-			</FileCard.Title>
+			<FileCard.Title render={<button onClick={open} type="button" />}>{title}</FileCard.Title>
+			<FileCard.Description>{t("itemOpened")}</FileCard.Description>
 			<FileCard.Actions>
-				<Button data-terminals-open={used.terminal} density="compact" hierarchy="secondary" onClick={open}>
-					{t("cardOpen")}
-				</Button>
+				<Tooltip.Root>
+					<Tooltip.Trigger
+						render={
+							<IconButton
+								aria-label={label}
+								data-terminals-open={used.terminal}
+								hierarchy="tertiary"
+								onClick={open}
+							>
+								<OpenInFullIcon />
+							</IconButton>
+						}
+					/>
+					<Tooltip.Portal>
+						<Tooltip.Positioner>
+							<Tooltip.Popup>{label}</Tooltip.Popup>
+						</Tooltip.Positioner>
+					</Tooltip.Portal>
+				</Tooltip.Root>
 			</FileCard.Actions>
 		</FileCard.Root>
 	);

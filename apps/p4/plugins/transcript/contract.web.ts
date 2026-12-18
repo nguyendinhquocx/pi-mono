@@ -16,6 +16,7 @@ import type {
 	SessionId,
 	TableItem,
 	ThingId,
+	WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { collect } from "@earendil-works/p4/v1";
 import type { ConversationKey, Location } from "@earendil-works/p4/v1/harness";
@@ -36,6 +37,8 @@ import { type ComponentType, createElement, type ReactNode, type Ref, type RefOb
 import { transcriptPlugin } from "./plugin.ts";
 import { transcriptWeb } from "./web-plugin.ts";
 
+// What the session's composer holds first, held ahead by a screen or a press before it mounts.
+export { preHoldSessionComposer } from "./composer-ahead.ts";
 // A session marked read up to the newest answer a view shows (the reader's `ReadAt`; the mark only rises).
 export { useMarkRead } from "./mark-read.ts";
 // The same optimistic model pick wherever a view can change a conversation's model.
@@ -367,6 +370,26 @@ export type PathChipProps = { readonly path: string; readonly label?: string };
  */
 export const PathChip = transcriptWeb.component<PathChipProps>("path-chip");
 
+/**
+ * What `ThingItem` is placed with: the session the transcript shows (where a thing coming down to it is seen from), the
+ * thing, what a call did to it as its card's description says it once the reader sees it (`said`, "Shown", "Made"),
+ * and its title for a reader who may not see it (`unseen`, "Showed something", "Made something").
+ */
+export type ThingItemProps = {
+	readonly session: WorkspaceId;
+	readonly thing: ThingId;
+	readonly said: string;
+	readonly unseen: string;
+};
+
+/**
+ * A thing a tool call made or acted on as an item card (Elanor's `FileCard`): its kind's icon, its name as the reader
+ * sees it (a press opens it) and Open, in the session area around the transcript where there is one, else links to it;
+ * `unseen` and "Not available" for a reader not let in on it. The thing is located as the reader: where it lives, and
+ * from the session only where that refuses. A card's `item` draws it (the agents' `open`, a kind's `make`).
+ */
+export const ThingItem = transcriptWeb.component<ThingItemProps>("thing-item");
+
 /** What `MessageMention` is placed with: a mention's type, its subject (checked against the type's schema) and label. */
 export type MessageMentionProps = {
 	readonly type: MentionTypeName;
@@ -454,6 +477,16 @@ export type ToolDiagnostic = {
 	readonly severity: "info" | "warn" | "error";
 	readonly message: string;
 	readonly code?: string;
+};
+
+/**
+ * A call as its card's `Item` gets it, a script's or the run's: its card's fields, its output (none for a settled
+ * script's call: it keeps none of its calls' output), its live `details` and its error.
+ */
+export type ItemCall = CardCall & {
+	readonly output?: string;
+	readonly details?: JsonValue;
+	readonly error?: string;
 };
 
 /** A script's nested call, as its card shows it. */
@@ -553,11 +586,19 @@ export type ToolCard = {
 	/** When a script calls it. */
 	callDetail?: ComponentType<{ call: NestedCall }>;
 	/**
-	 * Its calls also show as rows of their own: a script's call right after the script's card (besides its place in the
-	 * script's detail), drawn by `CallDetail` (else its words); a top-level call outside its turn's activity row, as an
-	 * opened activity draws it. For a call people should see without opening anything.
+	 * Its calls also show as rows of their own, for a call people should see without opening anything: a script's call
+	 * right after the script's card (besides its place in the script's detail), a top-level call outside its turn's
+	 * activity row: once done its `Item` alone, else (running, failed, no `Item`) the call's line as the steps view
+	 * shows it. `true` for every call of the tool; a test of a call's arguments for some (a subagent's spawn, not its
+	 * other actions).
 	 */
-	standalone?: true;
+	standalone?: true | ((args: CardArgs) => boolean);
+	/**
+	 * A done `standalone` call's row (Elanor's `FileCard`): what the call made or acted on (the thing shown, the
+	 * terminal, the forward, the plugin, the server), saying what happened, with its Open. Only that row draws it: its
+	 * step in the steps view keeps `detail` and `CallDetail`.
+	 */
+	item?: ComponentType<{ call: ItemCall }>;
 	/**
 	 * Called once for each call of the tool, top-level or a script's, that ends without error while a transcript of its
 	 * conversation is shown that saw it running: never for calls already over when the transcript came, so a reload
@@ -626,8 +667,8 @@ type SideHostProps = {
  * across plugins: a side entry's is its token's, which the address carries. A side entry is made by `sidePart`: its
  * `component` parses the piece with the entry's own shape and hands the entry the route, `pieceOf` formats a value of
  * the token's type into a piece, so a host passes segments and never a value, `placement` says where it opens the first
- * time (but where the person adds it to a group, `opens`), and `tabs` whether it is one tab or a tab per piece, each
- * titled by `tabTitle` where that names it.
+ * time (but where the person adds it to a group, `opens`), `tabs` whether it is one tab or a tab per piece, each
+ * titled by `tabTitle` where that names it, and `keepMounted` whether a pane grid keeps it mounted while hidden.
  */
 export type SessionPart =
 	| { readonly slot: "header"; readonly part: string; readonly component: ComponentType<SessionPartProps> }
@@ -647,6 +688,8 @@ export type SessionPart =
 			readonly tabs: SideTabs;
 			/** The title of the entry's tab at `piece`: its own (an open file's name), `undefined` for the entry's `title`. */
 			readonly tabTitle: (piece: readonly string[]) => string | undefined;
+			/** Whether a pane grid keeps it mounted, hidden, while another view shows (see `SideEntry`'s `keepMounted`). */
+			readonly keepMounted: boolean;
 			/** The tab's name from what the page holds, reported as it changes (see `SideEntry`'s `tabName`). */
 			readonly tabName?: ComponentType<SideTabNameHostProps> | undefined;
 			/** The entry's command menu handlers, which a host with a side area mounts (`SessionCommands`). */
@@ -707,8 +750,8 @@ export type SidePlacement = "beside" | "below" | "grouped";
 
 /**
  * A side entry as a plugin gives it: its token, its name and icon, its component over the token's value, where it
- * opens (left out: `beside`) and how (left out: `menu`), its tabs (left out: `one`) and a tab's own title for a value
- * (left out: always `title`).
+ * opens (left out: `beside`) and how (left out: `menu`), its tabs (left out: `one`), a tab's own title for a value
+ * (left out: always `title`) and whether it stays mounted while hidden (left out: no).
  */
 type SideEntry<V> = {
 	readonly token: SidePartToken<V>;
@@ -719,6 +762,12 @@ type SideEntry<V> = {
 	readonly opens?: SideOpens;
 	readonly tabs?: SideTabs;
 	readonly tabTitle?: (value: V) => string | undefined;
+	/**
+	 * Whether a pane grid keeps it mounted, hidden, while another view of its group shows (left out: unmounted, mounted
+	 * anew when it is back): for an entry costly to draw again (the Changes pane, which reads the repository as it
+	 * mounts), at the cost of what it costs while hidden, per open tab.
+	 */
+	readonly keepMounted?: boolean;
 	/**
 	 * A tab's name where it comes from what the page holds (a subagent's, from the session's agent thing), reported to
 	 * `onName` as it changes (`undefined`: none yet, the `tabTitle` or `title` meanwhile): a component drawing nothing,
@@ -771,6 +820,7 @@ export function sidePart<V>(entry: SideEntry<V> & { readonly route?: RouteShape<
 		placement: entry.placement ?? "beside",
 		opens: entry.opens ?? "menu",
 		tabs: entry.tabs ?? "one",
+		keepMounted: entry.keepMounted ?? false,
 		tabTitle: (piece) => {
 			const title = entry.tabTitle;
 			if (title === undefined || shape === undefined) return undefined;

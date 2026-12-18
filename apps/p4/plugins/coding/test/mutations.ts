@@ -539,7 +539,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b a menu holds the levels its row needs while it is open",
 		file: `${C}/rail-menu.tsx`,
-		find: "const own = menus.source.useFacts(state.held ? levels.own : undefined);",
+		find: "const own = menus.source.useFacts(state.held || checking ? levels.own : undefined);",
 		replace: "const own = menus.source.useFacts(undefined);",
 		tests: [`${C}/test/rail-view.stand-ins.test.tsx`],
 	},
@@ -694,8 +694,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b a thing the reader isn't let in on is never moved",
 		file: `${C}/rail-model.ts`,
-		find: "if (here && move !== undefined && !row.fixed && !row.kept && row.letIn)",
-		replace: "if (here && move !== undefined && !row.fixed && !row.kept)",
+		find: "if (here && move !== undefined && !row.fixed && !row.kept && row.letIn && row.shares)",
+		replace: "if (here && move !== undefined && !row.fixed && !row.kept && row.shares)",
 		tests: MODEL,
 	},
 
@@ -833,10 +833,18 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b an archived session starts with its name, as a live one does",
 		file: `${C}/rail-sections.tsx`,
-		find: "\t\t\t{row.kind === SessionWorkspace.name ? null : (\n\t\t\t\t<span className={styles.lead}>",
-		replace: "\t\t\t{false ? null : (\n\t\t\t\t<span className={styles.lead}>",
+		find: "\t\trow.kind === SessionWorkspace.name ? null : (\n\t\t\t<span className={styles.lead}>",
+		replace: "\t\tfalse ? null : (\n\t\t\t<span className={styles.lead}>",
 		tests: [`${C}/test/rail-view.test.ts`],
 		fails: "archived at",
+	},
+	{
+		rule: "a click on an archived row opens it once restored",
+		file: `${C}/rail-sections.tsx`,
+		find: '\t\tlinks.open({ kind: "workspace", workspace: row.workspace });\n',
+		replace: "",
+		tests: [`${C}/test/rail-view.test.ts`],
+		fails: "a click on an archived row restores it and opens it",
 	},
 	{
 		rule: "4b the Archive's note stands where its rows' names would",
@@ -1114,6 +1122,20 @@ const MUTATIONS: readonly Mutation[] = [
 		replace: `row?.presence.kind === "present" ? document.querySelector('[data-coding-pinned-item="' + session + '"]') !== null : undefined`,
 		tests: [`${C}/test/commands.stand-ins.test.tsx`],
 		fails: "Unpin follows the mark behind a fold",
+	},
+	{
+		rule: "the security review: a place's Move only with its own Share",
+		file: `${C}/rail-model.ts`,
+		find: "need only Move above.\n\tif (own.may.share)",
+		replace: "need only Move above.\n\tif (true)",
+		tests: MODEL,
+	},
+	{
+		rule: "the security review: a thing's Move only where the reader may share it",
+		file: `${C}/rail-model.ts`,
+		find: "&& row.letIn && row.shares)",
+		replace: "&& row.letIn)",
+		tests: MODEL,
 	},
 ];
 

@@ -73,8 +73,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the chip: a plugin changed and needing install counts once",
 		file: `plugins/control/plugin-states.ts`,
-		find: "const changes = new Set<string>([...marks.dirty, ...marks.install]);",
-		replace: 'const changes = new Set<string>([...marks.dirty, ...marks.install.map((path) => "install:" + path)]);',
+		find: 'for (const plugin of marks.install) folder(plugin, "install");',
+		replace:
+			'for (const plugin of marks.install) changes.set("install:" + plugin, { kind: "plugin", plugin, name: null, why: ["install"] });',
 		tests: [`plugins/control/test/plugin-states.test.ts`],
 	},
 	{
@@ -92,6 +93,22 @@ const MUTATIONS: readonly Mutation[] = [
 		find: 'if (check.kind !== "ready") {',
 		replace: "if (false) {",
 		tests: [`${C}/test/plugins-object.test.ts`],
+	},
+	{
+		rule: "ERNDL-1893: the agents' object binds on the base before the restart check (in a copy)",
+		file: `${C}/agent-plugins.ts`,
+		find: "started: constant(STARTED),",
+		replace: "started: constant(STARTED + runtime.value.failedStarts.length),",
+		tests: [`${C}/test/older-base.test.ts`],
+		fails: "the agents' object binds",
+	},
+	{
+		rule: "ERNDL-1893: a restart on the base before the restart check is refused, saying to restart with pi-roam restart (in a browser)",
+		file: `${C}/restart.ts`,
+		find: "if (ServerRuntime.version < CHECKED_BASE) {",
+		replace: "if (false) {",
+		tests: [`${C}/test/agent-e2e.test.ts`],
+		fails: "the restart refused, saying why",
 	},
 	{
 		rule: "a restart restarts a supervised server",

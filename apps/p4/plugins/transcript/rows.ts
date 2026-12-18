@@ -9,8 +9,8 @@ import { INPUT_ENTRY } from "@earendil-works/p4/v1/harness";
 import { ChatEntry } from "@earendil-works/p4/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { listedCalls } from "./cards.ts";
-import { answerOf, contentOf, entryTime, textOf } from "./content.ts";
+import { isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
+import { answerOf, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
 import { type LiveSlices, showsQueuedInput } from "./live-store.ts";
@@ -130,14 +130,7 @@ export type Row =
 	| { readonly kind: "nested"; readonly key: string; readonly call: CallRef; readonly toolCall: string }
 	/** Another plugin's entry kind, drawn by its renderer (or its model message). */
 	| { readonly kind: "entry"; readonly key: string; readonly entry: EntryRecord }
-	| {
-			readonly kind: "marker";
-			readonly key: string;
-			readonly entry: EntryRecord;
-			readonly marks: MarkerKind;
-			/** A handoff's note, from the reset entry's message. */
-			readonly handoffText?: string;
-	  }
+	| { readonly kind: "marker"; readonly key: string; readonly entry: EntryRecord; readonly marks: MarkerKind }
 	/** An answer that failed: its error, as a notice. */
 	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord };
 
@@ -184,8 +177,13 @@ export function messageEntry(row: AnyRow): EntryId | undefined {
 	return row.kind === "answer" || row.kind === "user" || row.kind === "entry" ? row.entry.id : undefined;
 }
 
-/** Committed messages keep their scroll anchor even when their streaming/render key changes. */
+/**
+ * A row's scroll anchor, which names that row only: committed messages by their entry (also when their streaming/render
+ * key changes), a run's row by its last step (its key follows the row before it, so the run right below the window's
+ * edge takes another key once an earlier page arrives, and the run before it takes its key: `afterKey`).
+ */
 export function scrollAnchor(row: AnyRow): string {
+	if (row.kind === "activity") return `run:${stepId(row.steps.at(-1)!)}`;
 	const entry = messageEntry(row);
 	return entry === undefined ? row.key : `entry:${entry}`;
 }
@@ -252,7 +250,7 @@ export function committedRows(
 	items: readonly TranscriptItem[],
 	cache: RowCache<Row>,
 	calls: CallCache,
-	standalone: ReadonlySet<string>,
+	standalone: Standalone,
 	placement: ResultPlacement,
 	detail: Detail,
 	revealEntry?: EntryId,
@@ -323,13 +321,8 @@ export function committedRows(
 			case KNOWN.reset: {
 				activity.flush();
 				const key = `m:${entry.id}`;
-				rows.push(
-					cache.row(key, [entry], () =>
-						entry.model === undefined
-							? { kind: "marker", key, entry, marks: "reset" }
-							: { kind: "marker", key, entry, marks: "handoff", handoffText: textOf(contentOf(entry)) },
-					),
-				);
+				const marks = entry.model === undefined ? "reset" : "handoff";
+				rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks })));
 				break;
 			}
 			default: {
@@ -441,7 +434,7 @@ function assistantRows(
 class Activity {
 	readonly #rows: Row[];
 	readonly #cache: RowCache<Row>;
-	readonly #standalone: ReadonlySet<string>;
+	readonly #standalone: Standalone;
 	readonly #placement: ResultPlacement;
 	readonly #detail: Detail;
 	#steps: Step[] = [];
@@ -449,13 +442,7 @@ class Activity {
 	#inputs: (CallRef | EntryRecord)[] = [];
 	#answeredAt: EpochMs | undefined;
 
-	constructor(
-		rows: Row[],
-		cache: RowCache<Row>,
-		standalone: ReadonlySet<string>,
-		placement: ResultPlacement,
-		detail: Detail,
-	) {
+	constructor(rows: Row[], cache: RowCache<Row>, standalone: Standalone, placement: ResultPlacement, detail: Detail) {
 		this.#rows = rows;
 		this.#cache = cache;
 		this.#standalone = standalone;
@@ -476,7 +463,10 @@ class Activity {
 	 * waits for the turn's end.
 	 */
 	call(call: CallRef): void {
-		if (call.kind === "call" && this.#standalone.has(call.name)) {
+		if (
+			call.kind === "call" &&
+			isStandalone(this.#standalone, call.name, () => ({ kind: "object", value: call.args }))
+		) {
 			this.flush();
 			const key = `c:${call.toolCall}`;
 			this.#rows.push(this.#cache.row(key, [call], () => ({ kind: "call", key, call })));
@@ -514,7 +504,7 @@ class Activity {
 	#shownCalls(call: CallRef): readonly string[] {
 		if (this.#standalone.size === 0) return [];
 		return (listedCalls(call) ?? [])
-			.filter((listed) => this.#standalone.has(listed.name))
+			.filter((listed) => isStandalone(this.#standalone, listed.name, () => listedArgs(listed.args)))
 			.map((listed) => `${call.toolCall}/c${listed.id}`);
 	}
 
@@ -673,7 +663,7 @@ export function tailRows(
 	slices: Pick<LiveSlices, "answer" | "busy" | "failure" | "compactions" | "queued" | "nested">,
 	committed: ReadonlySet<string>,
 	last: Row,
-	standalone: ReadonlySet<string>,
+	standalone: Standalone,
 	detail: Detail,
 	previous: readonly TailRow[],
 ): readonly TailRow[] {
@@ -682,7 +672,8 @@ export function tailRows(
 		for (const [parent, group] of slices.nested) {
 			for (const slot of group) {
 				const key = nestedKey(slot.callId);
-				if (standalone.has(slot.name) && !committed.has(key))
+				const args = () => ({ kind: "object", value: slot.arguments as JsonObject }) as const;
+				if (isStandalone(standalone, slot.name, args) && !committed.has(key))
 					rows.push({ kind: "live-nested", key, parent, toolCall: slot.callId });
 			}
 		}

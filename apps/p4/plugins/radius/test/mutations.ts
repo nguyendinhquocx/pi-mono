@@ -1,7 +1,8 @@
 // The mutation check (testing.md rule 12; `test/mutate.ts`) for the Radius plugin's rules. The sign-in: signing the Pi
 // in and turning models on or off are an owner's; a deletion of a kept thing refused leaves the switch on, one that
-// didn't finish is tried again, and version 1's provider over the sign-in (made, or its make interrupted) goes for
-// Radius's models; a start keeps only the selected credential's secret, pi-ai's Radius provider is made once per
+// didn't finish is tried again (refused by a lock come in meanwhile: made again, the owner told why, a pass nobody
+// waits for reporting nothing), one a restriction refused is made once it lifts, and version 1's provider over the
+// sign-in (made, or its make interrupted) goes for Radius's models; a start keeps only the selected credential's secret, pi-ai's Radius provider is made once per
 // object, and Radius's models are checked by nothing while the Pi must sign in again. Only OAuth signs the Pi in, and a
 // second hand-over of one finished sign-in waits for the first. A
 // refresh for another principal or organization asks for a sign-in again, an old access's tokens are refused, and a
@@ -42,6 +43,7 @@ const CHANNEL = [`${R}/test/channel.test.ts`];
 const E2E = [`${R}/test/e2e.test.ts`];
 const REMOTE = [`${R}/test/remote.test.ts`];
 const MCP = [`${R}/test/mcp-sync.test.ts`];
+const STOPS = [`${R}/test/mcp-sync-stops.test.ts`];
 const PROVIDER = [`${R}/test/provider-sync.test.ts`];
 const LINK = [`${R}/test/remote-link.test.ts`];
 const HTTP = [`${R}/test/remote-http.test.ts`];
@@ -102,9 +104,57 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "✖ locked on, makes its server and models again once removed with their archived workspace",
 	},
 	{
+		rule: "a kept thing whose removal a lock refused once going is made again, its switch as the lock has it",
+		file: `${R}/kept-thing.ts`,
+		find: "\t\t\tawait keepMade(thing, ctx);\n\t\t\tthrow error;",
+		replace: "\t\t\tthrow error;",
+		tests: STOPS,
+		fails: "✖ locked on while its removal was going, keeps the server made at the next start",
+	},
+	{
+		rule: "an owner turning a kept thing's switch off learns a lock that came in kept it",
+		file: `${R}/kept-thing.ts`,
+		find: "\t\t\tawait keepMade(thing, ctx);\n\t\t\tthrow error;",
+		replace: "\t\t\tawait keepMade(thing, ctx);\n\t\t\tif (!isKeptRefusal(error)) throw error;",
+		tests: MCP,
+		fails: "the owner learns why turning tools off didn't remove the server",
+	},
+	{
+		rule: "a kept thing whose removal is refused while a lock keeps its switch off is made again, the switch off",
+		file: `${R}/kept-thing.ts`,
+		find: "\t\t\tif (!isLockRefusal(error)) throw error;\n\t\t\tawait write({ place: made }, ctx);",
+		replace: "\t\t\tthrow error;",
+		tests: MCP,
+		fails: "✖ locked off with its server in an archived workspace, keeps the server made, its switch off",
+	},
+	{
+		rule: "an owner's write of a kept thing's switch and its pass are one job",
+		file: `${R}/kept-thing.ts`,
+		find: "\t\t\tawait inLine(async () => {\n\t\t\t\tawait write({ on }, ctx);\n\t\t\t\tawait follow(ctx);\n\t\t\t});",
+		replace: "\t\t\tawait write({ on }, ctx);\n\t\t\tawait inLine(() => follow(ctx));",
+		tests: MCP,
+		fails: "the owner learns the lock kept it",
+	},
+	{
+		rule: "a kept thing's pass nobody waits for reports no removal a lock refused",
+		file: `${R}/kept-thing.ts`,
+		find: "if (ctx.abortSignal?.aborted !== true && !isKeptRefusal(error)) reportError(failed, error, ctx);",
+		replace: "if (ctx.abortSignal?.aborted !== true) reportError(failed, error, ctx);",
+		tests: STOPS,
+		fails: "the removal the lock refused reported as no failure",
+	},
+	{
+		rule: "a kept thing a restriction refused is made once device policy's part for its kind changes",
+		file: `${R}/kept-thing.ts`,
+		find: "return changed ? retryMake(ctx) : undefined;",
+		replace: "return undefined;",
+		tests: STOPS,
+		fails: "✖ locked on, makes the server a restriction refused at the next start once the restriction lifts",
+	},
+	{
 		rule: "a kept thing's switch write is refused while device policy locks it",
 		file: `${R}/kept-thing.ts`,
-		find: "\t\t\ttx.check(() => lock(field, from, to));",
+		find: "\t\t\ttx.check(() => lock(field, from, to, ctx));",
 		replace: "",
 		tests: [`${R}/test/mcp-sync.test.ts`],
 		fails: "the owner's switch refused while locked",
@@ -258,18 +308,26 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "nothing in Pi changes with the sync off",
 		file: `${R}/sync.ts`,
-		find: "if (machines !== undefined && this.#parts.synced.value.on && this.#parts.open.value)",
-		replace: "if (machines !== undefined && this.#parts.open.value)",
+		find: "return this.#parts.synced.value.on && this.#parts.open.value;",
+		replace: "return this.#parts.open.value;",
 		tests: SYNC,
 		fails: "nothing synced with the sync off",
 	},
 	{
 		rule: "nothing in Pi changes while a lock on the account is held closed",
 		file: `${R}/sync.ts`,
-		find: "if (machines !== undefined && this.#parts.synced.value.on && this.#parts.open.value)",
-		replace: "if (machines !== undefined && this.#parts.synced.value.on)",
+		find: "return this.#parts.synced.value.on && this.#parts.open.value;",
+		replace: "return this.#parts.synced.value.on;",
 		tests: SYNC,
 		fails: "nothing synced while the lock is held closed",
+	},
+	{
+		rule: "a pass under way makes nothing once its effects closed during a wait before the make",
+		file: `${R}/sync.ts`,
+		find: "\t\tif (!may()) return;\n",
+		replace: "",
+		tests: SYNC,
+		fails: "nothing changed after the effects closed",
 	},
 	{
 		rule: "a kept thing is neither made nor deleted while a lock on the account is held closed",

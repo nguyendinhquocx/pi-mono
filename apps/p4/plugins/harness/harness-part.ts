@@ -231,6 +231,17 @@ export type HarnessPart = {
 	 * tools are still coming: marked `pending`, a script may call their tools already, and the call waits for them.
 	 */
 	readonly namespaces?: Extension["namespaces"];
+	/**
+	 * The one namespace of its own the part's tools may have besides an MCP server's: the name they kept from before a
+	 * kind gave them (`pi__things__workspace`, `pi__control__plugins`; `switchedTools`). No other part may name a tool in
+	 * it, also while these are switched off.
+	 */
+	readonly ownNamespace?: string;
+	/**
+	 * `withheld`: the kind's own tools (`thingTools`) are left out while the part answers this (a tool switches thing
+	 * in effect with `manage` off), and its namespace too while the part gives no tool in it; left out: given.
+	 */
+	readonly kindTools?: "withheld";
 	/** Prompt sections, rendered at each request, in order. */
 	readonly prompt?: readonly PromptSection[];
 	/**

@@ -101,6 +101,7 @@ export const catalog = {
 		nothingHere: "Noch nichts hier.",
 		inPinned: (count: number) => (count === 1 ? "1 Sitzung ist angeheftet" : `${count} Sitzungen sind angeheftet`),
 		restore: "Wiederherstellen",
+		restoreAndOpen: "Wird wiederhergestellt und geöffnet",
 		archivedIn: (place: string) => `in ${place}`,
 		deleteArchived: (name: string) => `${name} löschen`,
 		things: "Dinge",
@@ -170,8 +171,8 @@ export const catalog = {
 		thingsNotShown: (count: number) => (count === 1 ? "1 Ding nicht angezeigt" : `${count} Dinge nicht angezeigt`),
 		hereNamed: (names: string, count: number) => (count === 1 ? `${names} ist hier` : `${names} sind hier`),
 		hereMore: (count: number) => `${count} weitere`,
-		hereRest: (count: number) => `+${count} weitere`,
-		accessCount: (count: number) => `${count} mit Zugriff`,
+		hereRest: (count: number) => `+ ${formatNumber(count)} weitere`,
+		accessCount: (count: number) => `${formatNumber(count)} mit Zugriff`,
 		accessPrivate: "Privat",
 		accessShared: (count: number) =>
 			count === 1 ? "Geteilt mit 1 Person oder Gruppe" : `Geteilt mit ${count} Personen oder Gruppen`,

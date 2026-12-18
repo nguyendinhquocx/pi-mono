@@ -8,5 +8,10 @@ export const catalog = {
 	locale: "de",
 	messages: {
 		kindTitle: "Dokumentation",
+		toolsNote:
+			"Agenten lesen die Dokumentation von Pi Roam und jedes Plugins, um zu lernen, wie Pi Roam funktioniert und wie man Plugins baut.",
+		toolsHidden: "Hier deaktiviert: Agenten hier und darunter erhalten keine Dokumentationswerkzeuge.",
+		toolList: "Dokumentation auflisten",
+		toolRead: "Dokumentation lesen",
 	} satisfies MessagesOf<typeof messages>,
 } satisfies Translation;

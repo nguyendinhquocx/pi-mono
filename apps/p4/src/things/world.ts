@@ -286,7 +286,10 @@ const NO_KEYS: ReadonlySet<PartyKey | PersonId> = new Set();
  */
 export type WorldSources = {
 	readonly kinds: () => Kinds;
-	/** The policy installed when the World is made (`policyChanged` tells each later one). */
+	/**
+	 * The policy installed now: read when the World is made and when the kinds change (the store installs a new
+	 * registration's policy with it); `policyChanged` tells each later one.
+	 */
 	readonly policy: () => PolicyNow;
 	readonly catalog: () => MakeCatalog;
 	readonly marks: () => ReadonlyMap<string, TableItem<Mark>>;
@@ -426,7 +429,7 @@ export class World {
 	 */
 	readonly #linkPeople = new Map<RowsSource, InviteId>();
 	/**
-	 * The confirmations' previews among them (`InvitePreview`, `InviteAgents`, `PrivatePreview`), filed at their
+	 * The confirmations' previews among them (`InviteAgents`, `PrivatePreview`), filed at their
 	 * workspace: asked again by anything available there changing (a watched workspace) and by every presence change
 	 * (role rows, groups, members: the rows they walk), as the pickers are; one per open sheet.
 	 */
@@ -489,8 +492,9 @@ export class World {
 	readonly views: Views;
 	/** The access rules over the caches as adopted, with the memos (`access-rules.ts`). */
 	readonly rules: AccessRules;
-	/** The policy installed now (`policyChanged`). */
+	/** The policy installed now (`policyChanged`, `kindsChanged`). */
 	#policy: PolicyNow;
+	readonly #installedPolicy: () => PolicyNow;
 	/** The `ThingBlocks` watchers, by their thing. */
 	readonly #judged = new Map<ThingId, Set<JudgedWatch>>();
 	/** Pi's id, once read (`pi`). */
@@ -515,6 +519,7 @@ export class World {
 		context: Context,
 	) {
 		this.c = c;
+		this.#installedPolicy = policy;
 		this.#policy = policy();
 		this.#readArchived = archived;
 		this.#kinds = kinds;
@@ -598,10 +603,12 @@ export class World {
 	}
 
 	/**
-	 * The kinds changed (a plugin loaded, reloaded or removed), the store's snapshot of them installed: every memo is
-	 * dropped, every view and list asked (the kinds' rung tables read anew), every Selection's view resolved again.
+	 * The kinds changed (a plugin loaded, reloaded or removed), the store's snapshot of them installed with the policy
+	 * over them (a new registration's lock gated already): every memo is dropped, every view and list asked (the kinds'
+	 * rung tables read anew), every Selection's view resolved again.
 	 */
 	kindsChanged(): void {
+		this.#policy = this.#installedPolicy();
 		this.#catalog = undefined;
 		this.#accessAnew();
 		this.#rolePlacesRecataloged();
@@ -1596,8 +1603,7 @@ export class World {
 		if (source.list === "agents" && newestFirst(source)) this.#newestFirst.add(list);
 		if (source.list === "links" || source.list === "allLinks") this.#links.add(list);
 		if (source.list === "linkPeople") this.#linkPeople.set(list, source.invite);
-		if (source.list === "invitePreview" || source.list === "inviteAgents" || source.list === "privateLeaving")
-			this.#previews.add(list);
+		if (source.list === "inviteAgents" || source.list === "privateLeaving") this.#previews.add(list);
 		const shared = source.list === "share" && source.thing !== "" ? source.thing : undefined;
 		if (shared !== undefined) addTo(this.#thingShares, shared, list);
 		if (piWide) this.#everywhere.add(list);

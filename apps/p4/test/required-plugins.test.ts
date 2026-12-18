@@ -175,8 +175,8 @@ function refused(verdict: ReturnType<typeof verdictOf>, why: string): readonly s
 function policy(options: { readonly required?: readonly string[]; readonly deny?: readonly string[] }): PluginPolicy {
 	return {
 		...NO_PLUGIN_POLICY,
-		required: new Map((options.required ?? []).map((name) => [ids.plugin(name), ADMIN])),
-		deny: new Map((options.deny ?? []).map((name) => [ids.plugin(name), ADMIN])),
+		required: { names: new Set((options.required ?? []).map((name) => ids.plugin(name))), origin: ADMIN },
+		deny: { names: new Set((options.deny ?? []).map((name) => ids.plugin(name))), origin: ADMIN },
 	};
 }
 
@@ -424,6 +424,7 @@ const SOFT: ReadonlyMap<string, string> = new Map([
 		"the command menu's app and target pages: component tokens and a hook, nothing drawn without it",
 	],
 	["pi.chrome -> pi.mentions", "rankLabel, a pure helper bundled into the chrome"],
+	["pi.control -> pi.chrome", "the Plugins app's id, bundled into the tool cards for their link to the Plugins page"],
 	[
 		"pi.control -> pi.environments",
 		"the agents' apply and restart on This device; the owner's object and commands need only the base",

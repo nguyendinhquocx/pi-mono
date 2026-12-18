@@ -1,4 +1,4 @@
-// The MCP server kind's tools for a session's agents (target §6): make one, read it, change how it is reached and its
+// The MCP server kind's tools for a session's agents (target §6): make one, read it (`config`), change how it is reached and its
 // alias, reconnect it, and ask a person to sign in. Agents make one at Admin of the place and change one through
 // `configure` (Admin; theirs on what they made); a stdio one needs Work on This device, checked on the server as for a
 // person's make (the machine rule). They never sign in: `ask_sign_in` raises `McpSignInRequest`, whose card in the
@@ -52,7 +52,7 @@ const SERVER_FROM = `\`server\` from ${agentTool(Workspace.name, "things")} or a
 
 /** The request's receipt and settlement say nothing about the live connection. */
 const CHECK_CONNECTION =
-	`A \`resolved\` notice means someone acknowledged the request. Call ${agentTool(McpServerKind.name, "read")} ` +
+	`A \`resolved\` notice means someone acknowledged the request. Call ${agentTool(McpServerKind.name, "config")} ` +
 	"with the same `server` before reporting success or using its tools. Only `connected` means the server is ready.";
 
 /** How a transport is written, as the tools' descriptions say it. */
@@ -65,7 +65,7 @@ const TRANSPORT_NOTE =
 /** The server's id, described for the model. */
 const Server = described(McpServerId, `The MCP server: ${SERVER_FROM}.`);
 
-/** What `read` answers of a server. */
+/** What `config` answers of a server. */
 const ServerInfo = obj({
 	name: described(str(), "The server's name."),
 	alias: described(
@@ -74,7 +74,8 @@ const ServerInfo = obj({
 	),
 	status: described(
 		oneOf("connecting", "connected", "signIn", "failed"),
-		"`connected`; `connecting` (it tries again by itself); `signIn`: a person must sign in (`ask_sign_in`); `failed`.",
+		"`connected`; `connecting` (it tries again by itself); `signIn`: a person must sign in (`ask_sign_in`); `failed` " +
+			"(it tries again after a pause; `problem` says why).",
 	),
 	problem: described(union([str(), nul()]), "What went wrong last, in words; `null`: nothing."),
 	tools: described(arr(str()), "The names of the tools it lists."),
@@ -95,9 +96,9 @@ export const AGENT_TOOLS: KindToolsDeclaration = {
 		"configure, ask a person to sign in).",
 	instructions:
 		"A server's own tools are in the code-mode namespace `mcp__<alias>` once it connects; read its status with " +
-		"`read`. When the status is `signIn`, ask a person with `ask_sign_in`. You never sign in yourself. " +
+		"`config`. When the status is `signIn`, ask a person with `ask_sign_in`. You never sign in yourself. " +
 		CHECK_CONNECTION,
-	tools: ({ here }) => [make(here), read(), configure(), reconnect(), askSignIn(here)],
+	tools: ({ here }) => [make(here), config(), configure(), reconnect(), askSignIn(here)],
 };
 
 /** `make`: an MCP server at a place, reached through `transport`. */
@@ -106,8 +107,9 @@ function make(here: SessionObjects["here"]) {
 		name: "make",
 		description:
 			`Makes an MCP server in your session, or in a place (${WORKSPACE_FROM}; needs Admin there), whose tools reach ` +
-			`the agents at and below it; \`name\` is also its tools' prefix until you set an alias. ${TRANSPORT_NOTE} ` +
-			`Answers \`{ server }\`; read its status with ${agentTool(McpServerKind.name, "read")}. ${MAKER_NOTE}`,
+			`the agents at and below it; \`name\` also names its tools (\`mcp__<name>__…\`, letters and digits with \`_\` ` +
+			`between words, at most 30 characters) until you set an alias. ${TRANSPORT_NOTE} ` +
+			`Answers \`{ server }\`; read its status with ${agentTool(McpServerKind.name, "config")}. ${MAKER_NOTE}`,
 		parameters: obj({ workspace: opt(WorkspaceId), name: str({ min: 1, max: 200 }), transport: McpTransportInput }),
 		structuredOutputSchema: obj({ server: McpServerId }),
 		execute: async ({ workspace, name, transport }, _api, context) =>
@@ -120,10 +122,10 @@ function make(here: SessionObjects["here"]) {
 	});
 }
 
-/** `read`: a server's status, problem, tools, alias and (with `configure`) how it is reached. */
-function read() {
+/** `config`: a server's status, problem, tools, alias and (with `configure`) how it is reached. */
+function config() {
 	return defineTool({
-		name: "read",
+		name: "config",
 		description:
 			`Reads an MCP server (${SERVER_FROM}): its status, last problem, tools, alias and how it is reached. A server ` +
 			"still connecting the first time is waited for a few seconds.",
@@ -165,7 +167,8 @@ function configure() {
 		description:
 			`Changes an MCP server you may configure (${SERVER_FROM}; Admin, or one you made): \`transport\` (a new ` +
 			'address drops its sign-in) and `alias` (its tools\' prefix; `""` uses its name), each only when given. ' +
-			`${TRANSPORT_NOTE} Answers \`{}\`.`,
+			`${TRANSPORT_NOTE} A server kept from an mcp.json file (its address is the file's) or signed in through a ` +
+			"sign-in source (`sourced`) refuses `transport`; its alias still changes. Answers `{}`.",
 		parameters: obj({ server: Server, transport: opt(McpTransportInput), alias: opt(McpAlias) }),
 		structuredOutputSchema: obj({}),
 		execute: async ({ server, transport, alias }, _api, context) => {
@@ -203,7 +206,8 @@ function askSignIn(here: SessionObjects["here"]) {
 		description:
 			`Asks the people of this session to sign in at an MCP server (${SERVER_FROM}) whose status is \`signIn\` ` +
 			"(one still connecting the first time is waited for a few seconds): its Sign in button shows in this " +
-			"conversation and their Inbox. Returns `{ request, status }` at once. This conversation gets a notice when " +
+			"conversation and their Inbox. Refused for a server signed in through a sign-in source (`sourced`). Returns " +
+			"`{ request, status }` at once. This conversation gets a notice when " +
 			`the request settles. ${agentTool(Workspace.name, "requests")} reads its status. ${CHECK_CONNECTION}`,
 		parameters: obj({
 			server: Server,

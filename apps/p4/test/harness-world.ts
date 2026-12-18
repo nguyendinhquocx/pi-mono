@@ -49,7 +49,7 @@ import {
 import { ModelProviderV2 } from "@earendil-works/p4/v1/providers";
 import { callerKey } from "@earendil-works/p4/v1/server";
 import { AgentKind } from "@earendil-works/p4/v1/sessions";
-import { builtInPlugin, ids, pluginFacet } from "@earendil-works/p4/v1/testing";
+import { builtInPlugin, ids, placesTools, pluginFacet } from "@earendil-works/p4/v1/testing";
 import { fauxProvider, WorkerBusy, WorkerRuntime } from "@earendil-works/p4/v1/worker";
 import {
 	type ExactPart,
@@ -68,7 +68,6 @@ import {
 import type { Extension } from "@earendil-works/pi-durable";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
-import { placesTools } from "../plugins/harness/agent-tools.ts";
 import { workerRuntime } from "../src/worker.ts";
 import { agentThingOf, type SessionsServer, sessionsServer } from "./sessions-server.ts";
 
@@ -101,8 +100,8 @@ export const CHOICE = { provider: PROVIDER_ID, model: ids.model("m1"), thinking:
 export const PROVIDER = { thing: "provider-1" } as unknown as HeldThing;
 
 /**
- * A stand-in of a code mode thing held with Use (`enabled` its switch): what the harness reads to decide code mode,
- * its reference live and never changing.
+ * A stand-in of a code mode thing held with Use (`enabled` its switch, `manage` on): what the harness reads to decide
+ * code mode and its part, its reference live and never changing.
  */
 export function codemodeHeld(enabled: boolean): HeldThing {
 	const ref = {
@@ -110,6 +109,7 @@ export function codemodeHeld(enabled: boolean): HeldThing {
 		granted: new Set(["read", "use"]),
 		enabled: { value: enabled },
 		maxOutputTokens: { value: DEFAULT_MAX_OUTPUT_TOKENS },
+		disabled: { value: [], watch: async () => ({ value: [], start: () => {}, stop: async () => ({}) }) },
 	};
 	// A stand-in: the harness reads only these members of the nearest code mode thing.
 	return {

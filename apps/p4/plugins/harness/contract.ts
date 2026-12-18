@@ -4,6 +4,7 @@
 import {
 	arr,
 	type Brand,
+	evolve,
 	FolderPath,
 	int,
 	type JsonValue,
@@ -48,7 +49,7 @@ export { messages } from "./messages.ts";
 // The places and things tools: which tools of `pi__things__workspace` the agents get.
 export { PLACES_SWITCHES, type PlacesToolsId, PlacesToolsKind } from "./places-kind.ts";
 // The declaration of an agent tools kind that only switches tools on and off.
-export { switchOf, toolSwitches } from "./tool-switches.ts";
+export { MANAGE, switchesValue, switchOf, toolSwitches } from "./tool-switches.ts";
 
 /** Durable's `ConversationId` as decimal text: a conversation's one spelling outside Durable (as on main). */
 export const ConversationKey = str<ConversationKey>({ max: 20, pattern: "^[1-9][0-9]*$" });
@@ -421,7 +422,7 @@ export type ShownThing = Static<typeof ShownThing>;
  * later gets only the call's card. Its tick is named like the agent thing's Read (`admitBySessionAccess`), which every
  * holder has.
  */
-export const ShownThings = harnessPlugin.remote("shown-things", {
+const ShownThingsV1 = harnessPlugin.remote("shown-things", {
 	version: 1,
 	params: { session: SessionId },
 	hostAddress: ({ session }) => Session({ session }),
@@ -430,3 +431,20 @@ export const ShownThings = harnessPlugin.remote("shown-things", {
 	events: { shown: ShownThing },
 	ticks: { read: { gives: ["shown"] } },
 });
+
+/**
+ * A side entry the agents opened for the people viewing their session: its token's name (`SidePartToken.name`) and its
+ * value (a terminal's id): the session area opens it beside the conversation, without taking the focus.
+ */
+export const ShownPart = obj({ part: str({ max: 200 }), value: str({ max: 200 }) });
+
+/** A side entry the agents opened (see `ShownPart`). */
+export type ShownPart = Static<typeof ShownPart>;
+
+/**
+ * Version 2: also `shownPart`, a side entry the agents opened (a terminal `pi__terminals__tools__open` opened), which every session
+ * area showing the session opens beside it, without taking the focus, as a shown thing.
+ */
+export const ShownThings = evolve(ShownThingsV1, (e) =>
+	e.addEvent("shownPart", ShownPart).changeTick("read", { gives: ["shown", "shownPart"] }),
+);

@@ -39,6 +39,7 @@ import {
 import type { ApplyResult, ServerRuntime, WorkerState } from "@earendil-works/p4/v1/server";
 import { createNodePiImages } from "@earendil-works/pi-durable/images/pi-images/node";
 import type { ImageProcessor } from "@earendil-works/pi-durable/tools";
+import { InMemoryTelemetryContext } from "@earendil-works/pi-telemetry";
 import { WebSocket } from "ws";
 import { callerKey, KINDS, type P4Principal, SERVER, workerPrincipal } from "../../../app.ts";
 import { type ConfigReader, openConfig } from "../../../config/config-reader.ts";
@@ -65,16 +66,17 @@ import { startCheck } from "../../../start-check.ts";
 import thingsServer from "../../../things/server.ts";
 import { WORKER_MODULES, workerCoreFacet, workerRuntime } from "../../../worker.ts";
 import { FACET_CACHE } from "./facet-cache.ts";
+import { HOST_EXPORTS } from "./host-exports.ts";
 import { testSignIns } from "./identities.ts";
 import { testAdmin } from "./test-config.ts";
 import { TEST_MODEL_PROVIDER } from "./test-model-provider.ts";
 import { TEST_PLACES } from "./test-places.ts";
 
 /**
- * Chord's `LocaleChoice` with no pick, served for a test server whose chrome a test left out. Every page holds it from
- * its start and only the chrome serves it (the chrome is on every Pi: the page renders only the `PageRoot` it fills),
- * so without the chrome the hold would wait unbound and Chord report it after 5 s. Here the page follows the browser's
- * languages.
+ * Chord's `LocaleChoice` with no pick, served for a test server whose chrome a test left out (with no copy of it among
+ * `shipped`, which serves it itself). Every page holds it from its start and only the chrome serves it (the chrome is
+ * on every Pi: the page renders only the `PageRoot` it fills), so without the chrome the hold would wait unbound and
+ * Chord report it after 5 s. Here the page follows the browser's languages.
  */
 const NO_LANGUAGE_PICK = defineFacet((host) => {
 	host.serve(LocaleChoice, () => ({
@@ -149,6 +151,7 @@ export async function testPlugin(
 				platform: KINDS[facet.kind].platform,
 				stubs: facet.stubs ?? [],
 				...(FACET_CACHE === undefined ? {} : { cache: FACET_CACHE }),
+				hostExports: HOST_EXPORTS,
 				hostStubs: (tested, store) => {
 					if (worker === undefined) return serverStubs(tested, store, dirs, home, reader, context);
 					if (worker.facet.server !== undefined)
@@ -306,10 +309,10 @@ function workerStubs(
 /**
  * The worker scripts of the plugins in `root` (a directory of plugins, as a Pi's roots are), built as a Pi builds them:
  * what a runner's start and reload ship, for a runner's or a wrap's tests without a server. The root is judged as a
- * test server's tested root is (required as a whole, `origin` its plugins' origin: `"earendil"` for p4's own): a folder
- * the manifest's rules refuse (no `plugin.json`, a name it may not take) rejects, naming it. A root that does not exist
- * or holds a plugin discovery refuses rejects, naming the problems; a plugin whose build fails is in the set as its
- * failed build, as a Pi ships it.
+ * test server's tested root is (required as a whole, `origin` its plugins' origin: `"earendil"` for Pi Roam's own): a
+ * folder the manifest's rules refuse (no `plugin.json`, a name it may not take) rejects, naming it. A root that does
+ * not exist or holds a plugin discovery refuses rejects, naming the problems; a plugin whose build fails is in the set
+ * as its failed build, as a Pi ships it.
  */
 export async function workerScripts(
 	root: string,
@@ -332,6 +335,7 @@ export async function workerScripts(
 			api: PLUGIN_API,
 			kinds: KINDS,
 			...(FACET_CACHE === undefined ? {} : { cache: FACET_CACHE }),
+			hostExports: HOST_EXPORTS,
 			onError: () => {},
 		},
 		context,
@@ -378,6 +382,11 @@ export type TestServerOptions = {
 	 * and comparing base files, as in a release. A release always skips it. A restart keeps this choice.
 	 */
 	readonly bases?: "recorded" | "installed";
+	/**
+	 * How its host records telemetry: every measurement in memory (`recorded`: counted work, read with `count`), or not
+	 * at all (`none`, the default). A restart records anew.
+	 */
+	readonly recording?: "recorded" | "none";
 	/**
 	 * Built-in plugins left out, by name (their directory's): a component test whose plugin brings its own page root
 	 * leaves out the chrome (the server then serves the page's `LocaleChoice` with no pick in its place). A name that is
@@ -450,6 +459,11 @@ export type TestServer = {
 	token(principal: P4Principal): string;
 	/** Each session's worker as the runner the base uses sees it (the one runner with the wraps over it). */
 	workers(context: Context): Promise<Readonly<Record<SessionId, WorkerState>>>;
+	/**
+	 * The sum of metric `name` so far (`chord.query.runs`, a plugin's own counter, ...), on a server started with
+	 * `recording: "recorded"`; one without the recorder throws.
+	 */
+	count(name: string): number;
 	/**
 	 * Builds the changed plugins and rolls them out through the base's one apply path, as `pi-roam apply` does: the
 	 * rollout, the base files that need a restart, whether every base was compared, and the apply's record.
@@ -532,6 +546,7 @@ async function startTestServer(
 	const errors: Exclude<ServerError, { readonly kind: "apply_waiting" }>[] = [];
 	const waiting: string[] = [];
 	const signIns = testSignIns();
+	const recorder = options.recording === "recorded" ? new InMemoryTelemetryContext() : undefined;
 	try {
 		const ours = new Set(await Promise.all(BASE_TEST_PLUGINS.map((dir) => realpath(dir))));
 		for (const plugin of options.plugins ?? []) {
@@ -539,7 +554,13 @@ async function startTestServer(
 			if (ours.has(await realpath(dir))) await linkShipped(dir, shippedLinks);
 			else await symlink(dir, join(tested, basename(dir)), "dir");
 		}
-		for (const plugin of options.shipped ?? []) await linkShipped(await pluginDirectory(plugin), shippedLinks);
+		// Whether a copy of the chrome is among them, judged by the copy's own manifest (a folder reached by any name).
+		let chromeShipped = false;
+		for (const plugin of options.shipped ?? []) {
+			const dir = await pluginDirectory(plugin);
+			await linkShipped(dir, shippedLinks);
+			if ((await manifestName(dir)) === CHROME) chromeShipped = true;
+		}
 		const plugins = await builtInRoot(builtIn, options.leaveOut, context);
 		const omitted = await omittedNames(builtIn, options.leaveOut ?? []);
 		const api = options.builtIn === undefined ? undefined : await copyApi(builtIn);
@@ -576,12 +597,15 @@ async function startTestServer(
 				version: version(),
 				worker: WORKER,
 				workerIdleMs: idleMs,
+				...(recorder === undefined ? {} : { telemetry: recorder }),
 				memo: MEMO,
 				...(FACET_CACHE === undefined ? {} : { facetCache: FACET_CACHE }),
 				...(api === undefined ? {} : { api }),
+				hostExports: HOST_EXPORTS,
 				facets: [
 					{ name: "pi.test-sign-in", facet: signIns.facet },
-					...(options.leaveOut?.includes("chrome") === true
+					// A copy of the chrome among `shipped` serves it itself.
+					...(options.leaveOut?.includes("chrome") === true && !chromeShipped
 						? [{ name: "pi.test-locale-choice", facet: NO_LANGUAGE_PICK }]
 						: []),
 				],
@@ -643,6 +667,13 @@ async function startTestServer(
 			},
 			token: (principal) => signIns.issue(principal),
 			workers: async (ctx) => (await server.runner.now(ctx))?.state() ?? {},
+			count: (name) => {
+				if (recorder === undefined) throw new Error("testServer: a server without the recorder counts nothing");
+				return recorder
+					.getMetrics()
+					.filter((metric) => metric.name === name)
+					.reduce((sum, metric) => sum + metric.value, 0);
+			},
 			apply: (ctx) => server.runtime.apply(ctx),
 			restart: async (ctx) => {
 				await stop(ctx);
@@ -724,11 +755,11 @@ export async function omittedNames(builtIn: string, leaveOut: readonly string[])
 }
 
 /**
- * The API a server whose built-in root is `builtIn` builds against: p4's, with the built-in contracts
- * (`@earendil-works/p4/v1/<plugin>`, `/v1/<facet>/<plugin>`) resolved in `builtIn` instead of p4's own `plugins/`. Its
- * `package.json` gets p4's contract patterns rebased onto it (`./plugins/*` becomes `./*`), so a copy's plugins import
- * the copy's contracts: an edit of one reaches its importers, and every build finds them in the root it was given
- * (watched from the start). p4's own built-in root keeps p4's API.
+ * The API a server whose built-in root is `builtIn` builds against: Pi Roam's, with the built-in contracts
+ * (`@earendil-works/p4/v1/<plugin>`, `/v1/<facet>/<plugin>`) resolved in `builtIn` instead of Pi Roam's own
+ * `plugins/`. Its `package.json` gets Pi Roam's contract patterns rebased onto it (`./plugins/*` becomes `./*`), so a
+ * copy's plugins import the copy's contracts: an edit of one reaches its importers, and every build finds them in the
+ * root it was given (watched from the start). Pi Roam's own built-in root keeps Pi Roam's API.
  */
 async function copyApi(builtIn: string): Promise<AppApi | undefined> {
 	const dir = await realpath(builtIn);
@@ -745,6 +776,21 @@ async function copyApi(builtIn: string): Promise<AppApi | undefined> {
 	const own = JSON.parse(await readFile(manifest, "utf8").catch(() => "{}")) as Record<string, unknown>;
 	await writeFile(manifest, `${JSON.stringify({ ...own, exports }, null, "\t")}\n`);
 	return { ...PLUGIN_API, files: { ...PLUGIN_API_FILES, dir } };
+}
+
+/** The chrome's declared name: a shipped copy of it serves `LocaleChoice` itself. */
+const CHROME = "pi.chrome";
+
+/** The name plugin folder `dir`'s manifest declares (`undefined`: none, or one that isn't JSON with a name). */
+async function manifestName(dir: string): Promise<string | undefined> {
+	const text = await readFile(join(dir, "plugin.json"), "utf8").catch(() => undefined);
+	if (text === undefined) return undefined;
+	try {
+		const { name } = JSON.parse(text) as { readonly name?: unknown };
+		return typeof name === "string" ? name : undefined;
+	} catch {
+		return undefined;
+	}
 }
 
 /**

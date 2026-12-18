@@ -652,7 +652,8 @@ validation and copies the v2 kernel added around Delta.
   full with an explicit version (`remote()`/`local()`; `local` keeps its own kind with flat `members`, C1 rejected),
   `evolve(prev, e => …)` always continues the history with structured edits (`state`, `addState`, `removeState`,
   `args`, `result`, `method(name, args, result)`, `addMethod`, `removeMethod`); every version is materialized and
-  fingerprinted at declaration. Input or variant-set changes start a new history (a new declaration with an explicit
+  fingerprinted at declaration (fingerprinted at its first read since 2026-12-18: decision "A version's fingerprint at
+  its first read"). Input or variant-set changes start a new history (a new declaration with an explicit
   version; no older accepts). Mappings only with the provider, in the pure `checkAccepts(contract, accepts)` (no
   `serve` in this layer): required at type level and at runtime for every member of the old version that changed or
   was removed; removed state from the whole current variant state or `"refuse"`. Fingerprint: `hash64` over a
@@ -6048,3 +6049,72 @@ and "A watch waits through a first failure" (natives).
   class); `Error.stackTraceLimit` changes or a global `Error.prepareStackTrace` (process-wide); cutting an object's
   context at its creation (old work and reload cycles read it during the first activation); dropping the telemetry at
   the cut (the cost counters of the object's later work would be lost).
+
+## A plugin's import of a name its host package lacks fails the build (ERNDL-1887, 2026-12-15; the owner: "whatever helps the agent to fix shit when it builds plugins")
+
+- **Problem:** host packages are external for esbuild, so it can't see what they export: a web plugin importing
+  `defineFacet` from `@earendil-works/p4/v1/web` (it is `/v1`'s) built cleanly, its apply's web step said nothing, and
+  the page threw `(0, l.defineFacet) is not a function` when it loaded the script. The person or the agent applying it
+  learnt of it only from the browser's console.
+- **Rule:** a plugin build resolves an ES import (`import`, `export … from`) of a host package whose names it knows to
+  a stub module, `export { "a", "b", … } from "<package>"`, whose own import of the package stays external
+  (`host-exports.ts`, `build.ts`). esbuild checks every named import against the stub and refuses a missing one with
+  its own error, located: `web.tsx:1:10: No matching export in "@acme/app/v3/web" for import "defineFacet"` (the
+  stub's namespace taken out of the text). A named or default import is the same property read of the package's
+  `require` as before; a namespace import (`import * as api`) becomes an object of getters over the names. A
+  `require(…)` of a host package stays a plain external `require`: it must answer the host's own module.
+  - **Where the names come from: the app says.** `HostExports` is made over a `HostResolution`, the app's directory and
+    the conditions its hosts run with (p4: its package, `source` in a checkout, none in an install, which loads the
+    compiled API), and passed to `createPlugins`, `testPlugin` or `buildFacet` as `hostExports`. A read bundles the
+    package from there as the page's base build resolves it (`surfaces/bundle.ts`: a browser adds `module`; no
+    tsconfig) and takes the entry's exports from esbuild's metafile. Without `hostExports` nothing is checked: Chord
+    never guesses a resolution (an importer's directory would read a plugin's own stale copy and refuse valid code).
+  - **Unchecked, as before:** a CommonJS package (React, React DOM: their names exist only when they run; esbuild
+    checks no named import of CommonJS either), an ES module whose `export *` reaches CommonJS (the bundle's
+    `__reExport` helper: its names are not all static), and a package the read can't bundle (it doesn't resolve, a
+    file type the read has no loader for). Never a false refusal from a guess: a package the read is unsure of is let
+    through. esbuild's own limits stay: a TypeScript file's `export { x } from "<package>"` (it may be a type, so
+    esbuild lets it through; a JavaScript file's is checked) and a namespace import's property read
+    (`api.absent()` builds) are not refused.
+  - **Types:** a TypeScript import used only as a type is dropped by esbuild before the check, as without the stub.
+  - **Once per owner:** `HostExports` keeps each read (platform, package) for its life: a production server's plugins
+    component reads each host package once; a test harness shares one across its process's components (p4: one per
+    test process, as its facet cache, never a production-global map). It is a first read's snapshot: a host package
+    is base code, whose change a restart applies. `FacetCache`'s key holds the resolution (a build checked against
+    other names is another build).
+- **Measured** (p4's 21 host packages of its three kinds, `heavy.sh bench`): reading all of them takes about 1.05 s
+  at once (1.8 s one after another; the largest, `/v1/server`, `/v1/web`, `/v1/web/kit` and Elanor, 230-270 ms each),
+  again nothing; a p4 server's start went from 720-890 ms to 930-1,110 ms and its first apply (the page's and the
+  workers' sets) from 2.4-3.1 s to 3.2-3.6 s, once per server process. In a test process the reads are shared by every
+  test server: reads per test file (one process, a warm facet cache) with one owner per server, then one per process:
+  `server.test.ts` 105 then 12, `skeleton.test.ts` 46 then 12, `test-harness.test.ts` 62 then 3, the search plugin's
+  `worker.test.ts` 21 then 3.
+- **Rejected:**
+  - evaluating the host package in the build's process to list its names (a page's packages don't run in Node: CSS
+    imports, the DOM);
+  - reading from the importing file's directory when the app names none (a plugin's own older copy of a host package
+    refused valid code, and every plugin directory became a key for the component's life);
+  - checking only the app's API modules (a missing Elanor or Base UI name is the same mistake);
+  - a check after the build over its output's property reads (`(0, x.name)`): minified code names nothing reliably,
+    and esbuild already locates the import;
+  - a cheaper read with the package's own imports external, following each `export *` (about 0.3 s against 1.56 s
+    for p4's reads one after another): it adds a resolver of its own for the follow, for a cost paid once per server
+    process.
+
+## A version's fingerprint at its first read; one walk per schema object (2026-12-18; the owner said yes)
+
+- **Problem:** a p4 session worker spent about 550 ms of its start declaring contracts. Every version of every contract
+  was fingerprinted at declaration (`materialize`: the whole version's normal form stringified and hashed byte by
+  byte), and every member schema was walked again for every version carrying it and every kind an interface's steps
+  were replayed into. p4's providers plugin declares 44 kinds of 9 versions; four plugin bundles of a worker carry a
+  copy of them (a plugin's imports are its own copies), so a worker materialized 2,185 versions, hashed 2,748 normal
+  forms and snapshotted 7,280 schemas (148,000 nodes) at its start. A link compares only the version it binds and the
+  older ones a holder asks for.
+- **Rule:** `VersionData.fingerprint` and a contract handle's `fingerprint` are computed at their first read and kept
+  (the same string as before: the normal form and `NORMAL_FORM_VERSION` are unchanged). `snapshotSchema` and
+  `snapshotArguments` keep a passed walk per schema object and rule in a `WeakMap` (a schema is plain data, immutable
+  by convention); a refused schema throws naming its path each time. `hash64` loops over the bytes by index (the same
+  hash, about 3 times the speed of `for…of`).
+- **Measured** (on a loaded machine): declaring the providers' 44 built-in kinds took 51-58 ms warm, now 13-21 ms.
+- (Tests: `fingerprint.test.ts`, "of an older version, read after later versions were declared, are the ones the
+  version has declared alone"; `snapshot.test.ts`, "one walk per schema object".)

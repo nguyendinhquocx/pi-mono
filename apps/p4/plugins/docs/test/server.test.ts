@@ -21,7 +21,8 @@
 import assert from "node:assert/strict";
 import { execFile } from "node:child_process";
 import { existsSync, readdirSync, readFileSync } from "node:fs";
-import { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import files, { mkdir, mkdtemp, readFile, rm, symlink, writeFile } from "node:fs/promises";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { after, before, describe, it } from "node:test";
@@ -185,7 +186,12 @@ function docOf(plugin: PluginDocs, doc: string): DocRow | undefined {
 }
 
 /** The built-ins' manifests as their files say. */
-function builtIns(): { readonly name: string; readonly title: string; readonly description: string }[] {
+function builtIns(): {
+	readonly name: string;
+	readonly title: string;
+	readonly description: string;
+	readonly default?: "on" | "off";
+}[] {
 	const plugins = new URL("../../", import.meta.url);
 	return readdirSync(plugins, { withFileTypes: true })
 		.map((entry) => new URL(`${entry.name}/plugin.json`, plugins))
@@ -221,7 +227,8 @@ describe("pi.docs.docs", () => {
 			const listedPlugin = pluginOf(listed, manifest.name);
 			assert.equal(listedPlugin.title, manifest.title, manifest.name);
 			assert.equal(listedPlugin.description, manifest.description, manifest.name);
-			assert.equal(listedPlugin.state.kind, "loaded", manifest.name);
+			// Session Info ships off (its manifest's `default`); every other built-in is loaded.
+			assert.equal(listedPlugin.state.kind, manifest.default === "off" ? "off" : "loaded", manifest.name);
 			const readme = docOf(listedPlugin, manifest.name);
 			assert.ok(readme?.kind === "doc", `${manifest.name}'s README`);
 			assert.deepEqual([readme.title, readme.summary], [manifest.title, manifest.description]);
@@ -417,6 +424,20 @@ describe("pi.docs.docs", () => {
 		assert.equal(visited.length, 1, visited.join(", "));
 	});
 
+	it("reads a doc with its path under Work from one open of its file", async (test) => {
+		const guide = join(probe, "docs", "guide.md");
+		const open = test.mock.method(files, "open");
+		syncBuiltinESMExports();
+		try {
+			const answer = await read({ doc: "test.docs-probe:guide" });
+			assert.equal(answer.path, guide);
+			assert.equal(open.mock.calls.filter(({ arguments: [path] }) => path === guide).length, 1, "one open");
+		} finally {
+			open.mock.restore();
+			syncBuiltinESMExports();
+		}
+	});
+
 	it("refuses a person and the server", async () => {
 		const leo = await person(t, { name: "Leo" }, context);
 		for (const principal of [leo, { kind: "server" } as const])
@@ -489,7 +510,7 @@ describe("pi.docs.docs", () => {
 				read({ doc }),
 				(error) =>
 					isChordError(error, "invalid") &&
-					error.message === `docs: no doc "${doc}"${near}: docs__list lists the docs`,
+					error.message === `docs: no doc "${doc}"${near}: pi__docs__tools__list lists the docs`,
 				doc,
 			);
 	});

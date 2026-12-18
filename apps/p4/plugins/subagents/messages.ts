@@ -9,12 +9,12 @@ export const messages = subagentsPlugin.messages({
 		kindTitle: "Subagents",
 		// What hiding the subagent tools from above means at a place (`thingPage`'s `hiddenLine`).
 		hiddenLine: "Disabled here: agents here and below start no subagents (messages already sent still arrive).",
-		tickRead: "See whether subagents are on",
+		tickRead: "See which switches are on",
 		tickUse: "Start and message subagents",
-		tickEdit: "Switch subagents on and off",
-		// The switch on the Settings part and the make form.
+		tickEdit: "Turn the switches on and off",
+		// The Settings part and the make form: what the agents do with the subagent tool, then its switch.
+		toolsNote: "Agents start helper agents for parts of their work, message them and get their reports.",
 		switchLabel: "Subagents",
-		switchLine: "Agents here and below may start and message subagents.",
 		// The summary above the main conversation's composer and its tray.
 		listTitle: "Subagents",
 		runningCount: (count: number) => `${count} running`,
@@ -47,10 +47,11 @@ export const messages = subagentsPlugin.messages({
 		// The subagent tool's card.
 		spawned: "Started subagent",
 		spawning: "Starting subagent",
+		itemStarted: "Started",
 		calls: (count: number) => (count === 1 ? "1 subagent call" : `${count} subagent calls`),
 		messaged: "Messaged",
 		asked: "Asked",
-		configured: "Configured",
+		updated: "Updated",
 		stoppedAgent: "Stopped",
 		archivedAgent: "Archived",
 		called: "Subagent call",
