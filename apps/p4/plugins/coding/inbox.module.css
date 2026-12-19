@@ -1,187 +1,278 @@
-/* The Coding Inbox's reading column, shared by its sheet and route. */
-.route {
-	flex: 1;
-	min-block-size: 0;
-	overflow: auto;
-	padding: var(--semantic-dimension-space-padding-large) var(--semantic-dimension-space-padding-x-large);
-}
+/* Inbox adds tabs and request metadata to the shared page and row styles. */
 
-.body {
-	max-inline-size: 40rem;
-	margin-inline: auto;
-	overflow-wrap: anywhere;
-}
-
-.routeTitle {
-	margin-block-end: var(--semantic-dimension-space-gap-large);
-}
-
-/* Keep the space between labels inside the tabs so Elanor’s hover and selection lines meet. */
-.tabs {
-	gap: 0;
-}
-
-.tabs [role="tab"],
-.tabs [role="tab"]:focus-visible {
-	margin-inline: 0;
-	padding-inline: calc(var(--semantic-dimension-space-control-gap-x-large) / 2);
-}
-
-.tabs [role="tab"]:first-child {
-	padding-inline-start: 0;
-}
-
-.list,
-.detail {
-	display: grid;
-	gap: var(--semantic-dimension-space-gap-medium);
-}
-
-.waiting,
-.requester {
-	display: flex;
+.waiting {
+	display: inline-flex;
 	align-items: center;
 	gap: var(--semantic-dimension-space-gap-small);
 }
 
+/* Keep the labels at the RowHeading inset, with the separator spanning the whole list. */
+.tabs {
+	--tab-inset: var(--semantic-dimension-space-padding-small);
+	--tab-start: var(--semantic-dimension-space-padding-medium);
+	margin-inline: calc(-1 * var(--tab-inset));
+	margin-block: calc(-1 * var(--tab-start)) calc(-1 * var(--semantic-dimension-space-padding-x-small));
+	gap: 0;
+}
+
+/* Extend the phone's touch targets into the space above the heading. */
+@media (width < 48rem) {
+	.tabs {
+		--tab-start: var(--semantic-dimension-space-padding-xx-large);
+	}
+}
+
+.tabs [role="tab"],
+.tabs [role="tab"]:focus-visible {
+	color: inherit;
+	font: inherit;
+	margin-inline: 0;
+	padding-block: var(--tab-start)
+		calc(var(--semantic-dimension-space-padding-x-small) + var(--semantic-dimension-space-gap-x-small));
+	padding-inline: calc(var(--semantic-dimension-space-control-gap-x-large) / 2);
+}
+
+.tabs [role="tab"]:first-child {
+	padding-inline-start: var(--tab-inset);
+}
+
+.detail,
 .list {
 	min-inline-size: 0;
-	padding-block-start: var(--semantic-dimension-space-padding-small);
+	overflow-wrap: anywhere;
 }
 
-.feedback {
-	inline-size: 100%;
+.navigation {
+	margin-inline-start: calc(-1 * var(--semantic-dimension-space-padding-small));
 }
 
-.list .emptyCopy {
+/* Tabs already draw the rule above the request list. */
+[role="tabpanel"] .list > ul:first-child {
+	border-block-start: 0;
+}
+
+.emptyCopy {
 	justify-self: center;
 	text-align: center;
 }
 
-.list .emptyTitle {
+.emptyTitle {
 	font: var(--semantic-typography-ui-primary);
 	letter-spacing: var(--semantic-typography-ui-primary-letter-spacing);
 }
 
-.list > button,
 .back {
-	justify-self: start;
-}
-
-.rows {
-	inline-size: 100%;
-	margin: 0;
-	padding: 0;
-	list-style: none;
-}
-
-.rows > li:not(:last-child) {
-	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
-}
-
-.place {
-	color: var(--semantic-color-text-secondary);
-	font: var(--semantic-typography-ui-secondary);
-	margin: 0;
-	padding-inline: var(--semantic-dimension-space-padding-small);
-	padding-block-start: var(--semantic-dimension-space-padding-large);
-}
-
-.row {
-	display: grid;
-	grid-template-columns: auto minmax(0, 1fr) auto;
-	gap: var(--semantic-dimension-space-gap-small);
-	align-items: start;
-	inline-size: 100%;
-	min-block-size: var(--semantic-dimension-size-x-large);
-	padding: var(--semantic-dimension-space-padding-medium) var(--semantic-dimension-space-padding-small);
-	border: 0;
-	border-radius: var(--semantic-dimension-radius-small);
-	background: transparent;
-	color: inherit;
-	font: var(--semantic-typography-ui-primary);
-	text-align: start;
-	cursor: pointer;
-}
-
-.row:hover {
-	background: var(--semantic-color-background-fill-ghost-hover);
-}
-
-.row:focus-visible {
-	outline: var(--semantic-dimension-border-width-focus-ring) solid var(--semantic-color-focus-ring);
-	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-ring));
-}
-
-.agentIcon {
-	display: inline-grid;
-	flex: none;
-	place-items: center;
-	inline-size: var(--semantic-dimension-size-medium);
-	block-size: var(--semantic-dimension-size-medium);
-	border-radius: 50%;
-	background: var(--semantic-color-background-fill-secondary);
-	color: var(--semantic-color-icon-secondary);
-}
-
-.agentIcon > svg {
-	inline-size: var(--semantic-dimension-size-icon);
-	block-size: var(--semantic-dimension-size-icon);
+	align-self: flex-start;
 }
 
 .back:dir(rtl) svg {
 	transform: scaleX(-1);
 }
 
-.askerCopy {
+.item {
+	position: relative;
+	isolation: isolate;
+	padding: var(--semantic-dimension-space-padding-x-large) var(--semantic-dimension-space-padding-small);
+	border-block-end: var(--semantic-dimension-border-width-small) solid var(--semantic-color-border-secondary);
+}
+
+/* The icon, title and actions share the first row. Only the workspace goes below. */
+.rowHeader,
+.source {
 	display: grid;
-	min-inline-size: 0;
-}
-
-.row .askerCopy {
-	gap: var(--semantic-dimension-space-gap-x-small);
-}
-
-.row .summary {
-	display: -webkit-box;
-	font-weight: var(--semantic-font-weight-ui-emphasis);
-	-webkit-box-orient: vertical;
-	-webkit-line-clamp: 2;
-	overflow: hidden;
-}
-
-.contextLine {
-	display: flex;
 	align-items: center;
-	flex-wrap: wrap;
-	gap: var(--semantic-dimension-space-gap-small);
-	min-inline-size: 0;
+	column-gap: var(--semantic-dimension-space-gap-small);
 }
 
-.preview,
+.rowHeader {
+	grid-template-columns: minmax(0, 1fr) auto;
+}
+
+.source {
+	grid-template-columns: auto minmax(0, 1fr);
+}
+
+.rowHeader .source {
+	grid-row: 1 / span 2;
+	grid-template-rows: subgrid;
+	align-self: stretch;
+}
+
+.path {
+	grid-column: 2;
+}
+
+/* Let the title size its own row, even when it wraps. Reserve the taller controls' extra space above it. */
+.rowHeader:has(.path),
+.detail .source:has(.path) {
+	padding-block-start: var(--semantic-dimension-space-padding-x-small);
+}
+
+.source:has(.path) > :first-child {
+	margin-block: calc(-1 * var(--semantic-dimension-space-padding-x-small));
+}
+
+.rowHeader:has(.path):has(.more) {
+	padding-block-start: var(--semantic-dimension-space-padding-small);
+}
+
+.rowHeader:has(.path) .actions:has(.more) {
+	margin-block: calc(-1 * var(--semantic-dimension-space-padding-small));
+}
+
+.typeIcon {
+	display: inline-flex;
+	padding: var(--semantic-dimension-space-padding-x-small);
+	border-radius: var(--semantic-dimension-radius-medium);
+	background: var(--semantic-color-background-fill-secondary);
+	color: var(--semantic-color-icon-secondary);
+}
+
+.source .typeIcon > svg {
+	inline-size: var(--semantic-dimension-size-icon);
+	block-size: var(--semantic-dimension-size-icon);
+}
+
+.summary {
+	color: var(--semantic-color-text-primary);
+	font: var(--semantic-typography-ui-primary);
+	font-weight: var(--semantic-font-weight-ui-selected);
+	letter-spacing: var(--semantic-typography-ui-primary-letter-spacing);
+}
+
+.sourceText,
+.path,
+.secondary,
 .requestContext,
-.age {
+.actions {
 	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-secondary);
+	letter-spacing: var(--semantic-typography-ui-secondary-letter-spacing);
 }
 
-.preview,
-.row .requestContext {
+.summary,
+.secondary {
+	text-wrap: pretty;
+}
+
+/* A long session name can otherwise leave just the timestamp on the last line. */
+.detail .sourceText {
+	text-wrap: balance;
+}
+
+.item .name,
+.person {
+	color: var(--semantic-color-text-primary);
+}
+
+.item .name:first-child,
+.person {
+	font-weight: var(--semantic-font-weight-ui-selected);
+}
+
+/* Give the requester and session one line and the optional workspace its own. Detail shows both in full. */
+.item .sourceText {
+	display: flex;
+	align-items: baseline;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	min-inline-size: 0;
+}
+
+.item .name,
+.item .person,
+.item .path {
 	overflow: hidden;
-	text-overflow: ellipsis;
 	white-space: nowrap;
+	text-overflow: ellipsis;
 }
 
-.row .requestContext {
-	font: var(--semantic-typography-ui-tertiary);
+.item .person {
+	flex: none;
+	max-inline-size: 45%;
 }
 
-.row .requestContext > span + span::before {
-	content: " · ";
+@media (width < 48rem), (pointer: coarse) {
+	.open,
+	.undo {
+		min-block-size: var(--semantic-dimension-size-x-large);
+	}
 }
 
-.age {
-	font: var(--semantic-typography-ui-tertiary);
-	max-inline-size: 10ch;
-	text-align: end;
+/* Stretch the detail button across the item, leaving the menu trigger above it. */
+.open {
+	position: static;
+	display: flex;
+	flex-direction: column;
+	align-items: start;
+	justify-content: start;
+	gap: var(--semantic-dimension-space-gap-x-small);
+	inline-size: 100%;
+	block-size: auto;
+	min-inline-size: 0;
+	padding: 0;
+	white-space: normal;
+	text-align: start;
+	background: none;
+}
+
+.open::after {
+	content: "";
+	position: absolute;
+	inset: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+}
+
+.open:focus-visible {
+	outline: none;
+}
+
+.open:focus-visible::after {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: calc(-1 * var(--semantic-dimension-border-width-focus-halo));
+}
+
+@media (hover: hover) {
+	.item:has(.open):hover,
+	.item:has(.more[data-popup-open]) {
+		background: var(--semantic-color-background-fill-ghost-neutral-hover);
+	}
+}
+
+.item:has(.open[aria-current="true"]),
+.item:has(.open:active) {
+	background: var(--semantic-color-background-fill-ghost-neutral-active);
+}
+
+.actions {
+	display: grid;
+	grid-auto-flow: column;
+	align-items: center;
+	justify-items: center;
+	white-space: nowrap;
+	column-gap: var(--semantic-dimension-space-gap-small);
+}
+
+.more {
+	position: relative;
+	z-index: 1;
+	color: var(--semantic-color-icon-secondary);
+	margin-inline-end: calc(-1 * var(--semantic-dimension-space-padding-small));
+}
+
+/* Touch keeps the time and ⋯ side by side. Keep ⋯ visible while the desktop menu has focus. */
+@media (width >= 48rem) and (hover: hover) and (pointer: fine) {
+	.actions > * {
+		grid-area: 1 / 1;
+	}
+
+	.more {
+		margin-inline-end: 0;
+	}
+
+	.item:not(:hover, :focus-within) .more:not([data-popup-open]),
+	.actions:has(.more[data-popup-open]) time,
+	.item:is(:hover, :focus-within) .actions:has(.more) time {
+		opacity: 0;
+		pointer-events: none;
+	}
 }

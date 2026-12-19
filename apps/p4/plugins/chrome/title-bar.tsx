@@ -1,30 +1,46 @@
-// The window's title bar (target §21 "The chrome"): the chrome's one row at the window's top, desktop and phone.
-// No app or view draws a bar of its own: they may put items and a title in this one (`title-bar-items.tsx`). The row:
-// the page's items in tree order with ⋯ for those that don't fit (`title-bar-fold.ts`, `title-bar-more.tsx`), the
-// page's title where it gives one (the latest mounted, taking only the room the items leave), then the chrome's end items (the statuses
-// and the account, never folded). The chrome names nothing itself: no app, no title of its own.
+// The window's title bar (target §21 "The chrome"): the chrome's one row at the window's top, desktop and phone, its
+// state (the items and titles the page mounts, `title-bar-items.tsx`) and its model (`TitleBarViewProps`: the items,
+// the title's place, the chrome's end pieces), drawn by the `TitleBarView` token (the built-in `title-bar-view.tsx`, or
+// a plugin's replacement). No app or view draws a bar of its own: they may put items and a title in this one. The chrome
+// names nothing itself: no app, no title of its own.
 
-import { Layout, TopNavigation } from "@earendil-works/elanor-react";
+import type { PluginsStatus } from "@earendil-works/p4/v1/control";
 import { LinkBase, useRegistry } from "@earendil-works/p4/v1/web";
-import { createContext, type ReactNode, useCallback, useContext, useMemo, useState } from "react";
+import { createContext, type ReactNode, useCallback, useContext, useLayoutEffect, useMemo, useState } from "react";
+import { BarAccount, PhoneBarAccount } from "./account.tsx";
 import { SharedPhoneBar } from "./chrome-choice.ts";
-import { HostPhoneRail, type PhoneNavigation } from "./contract.web.ts";
-import styles from "./title-bar.module.css";
-import { type BarItem, useFold } from "./title-bar-fold.ts";
-import { MoreItems } from "./title-bar-more.tsx";
+import { ConnectionStatus } from "./connection.tsx";
+import {
+	HostKeepsSignIn,
+	HostPhoneRail,
+	type PhoneNavigation,
+	TitleBarView,
+	type TitleBarViewProps,
+} from "./contract.web.ts";
+import { PhoneMenu } from "./phone-bar.tsx";
+import { PluginsChip } from "./plugins-chip.tsx";
+import type { SharedRow } from "./shared-row.ts";
+import type { BarItem } from "./title-bar-fold.ts";
+import { TitlePlace } from "./title-bar-items.tsx";
+import { TitleBarViewImpl } from "./title-bar-view.tsx";
 
 /** The title bar as its items and titles see it: where they go, the items mounted, and which title shows. */
 type TitleBarState = {
+	readonly host: "browser" | "framed" | "native";
 	/** The host's left slot on a phone, and the drawing app's controls, if any. */
 	readonly left: number | null;
 	readonly span: HTMLElement | null;
 	readonly setSpan: (element: HTMLElement | null) => void;
 	readonly navigation: PhoneNavigation | undefined;
-	/** The bar's row for the items; `null`: no bar now (a whole-page view, the chrome hidden). */
+	/** Whether a bar is drawn: none for a whole-page view or with the chrome hidden, and no item or title renders. */
+	readonly shown: boolean;
+	/** Says whether a bar is drawn: the bar, as it mounts and goes. */
+	readonly setShown: (shown: boolean) => void;
+	/** The built-in bar's row for the items; `null` while it isn't drawn. */
 	readonly row: HTMLElement | null;
 	/** The bar's place for the title; `null` while it isn't drawn. */
 	readonly titlePlace: HTMLElement | null;
-	/** The items mounted, in mount order (the bar sorts them by tree order). */
+	/** The items mounted, in mount order (the built-in bar sorts them by tree order). */
 	readonly items: readonly BarItem[];
 	/** Mounts `item`; the answer unmounts it. */
 	readonly mountItem: (item: BarItem) => () => void;
@@ -40,10 +56,13 @@ type TitleBarState = {
 
 /** Outside the chrome's frame: every item and title renders nothing. */
 const NO_BAR: TitleBarState = {
+	host: "browser",
 	left: null,
 	span: null,
 	setSpan: () => {},
 	navigation: undefined,
+	shown: false,
+	setShown: () => {},
 	row: null,
 	titlePlace: null,
 	items: [],
@@ -59,8 +78,13 @@ const TitleBarContext = createContext<TitleBarState>(NO_BAR);
 /** The title bar's state around the frame: its row and title place, the items and the titles mounted. */
 export function TitleBarProvider({ children }: { readonly children: ReactNode }) {
 	const left = useRegistry(HostPhoneRail) ?? null;
+	const framed = useRegistry(LinkBase) != null;
+	// Native windows can be phone-width without a link base. Every host keeps the page's sign-in.
+	const hosted = useRegistry(HostKeepsSignIn);
+	const host = framed ? "framed" : hosted ? "native" : "browser";
 	const [span, setSpan] = useState<HTMLElement | null>(null);
 	const [navigation, setNavigation] = useState<PhoneNavigation>();
+	const [shown, setShown] = useState(false);
 	const [row, setRow] = useState<HTMLElement | null>(null);
 	const [titlePlace, setTitlePlace] = useState<HTMLElement | null>(null);
 	const [items, setItems] = useState<readonly BarItem[]>([]);
@@ -76,10 +100,13 @@ export function TitleBarProvider({ children }: { readonly children: ReactNode })
 	const title = titles.at(-1);
 	const state = useMemo<TitleBarState>(
 		() => ({
+			host,
 			left,
 			span,
 			setSpan,
 			navigation,
+			shown,
+			setShown,
 			row,
 			titlePlace,
 			items,
@@ -89,7 +116,7 @@ export function TitleBarProvider({ children }: { readonly children: ReactNode })
 			setRow,
 			setTitlePlace,
 		}),
-		[left, span, navigation, row, titlePlace, items, mountItem, title, mountTitle],
+		[host, left, span, navigation, shown, row, titlePlace, items, mountItem, title, mountTitle],
 	);
 	// The app sees only the stable setter, and only while a bar can actually take its controls.
 	return (
@@ -105,48 +132,56 @@ export function useTitleBar(): TitleBarState {
 }
 
 /**
- * The bar in the viewport's `form`, with the chrome's own items at its `end`. On a desktop the end normally keeps to half
- * the bar; the Plugins and connection statuses get more room at large text sizes.
+ * The bar's form: a phone's; a desktop's own row; or `"row"`, a desktop's bar sharing the window's top row with an app
+ * (`extendIntoTitleBar: true`), its slots over the app's top.
  */
-export function TitleBar({ form, end }: { readonly form: "desktop" | "phone"; readonly end: ReactNode }) {
-	const { left, span, navigation, items, row, setRow, setTitlePlace } = useTitleBar();
-	const shared = form === "phone" && left !== null;
-	const framed = useRegistry(LinkBase) != null;
-	const [header, setHeader] = useState<HTMLElement | null>(null);
-	const [holder, setHolder] = useState<HTMLElement | null>(null);
-	const [ending, setEnding] = useState<HTMLElement | null>(null);
-	const [panel, setPanel] = useState<HTMLElement | null>(null);
-	const folded = useFold({ elements: { header, row, holder, end: ending, panel, span }, items });
-	// Without a sidebar the host's left slot can take More, even when the statuses and menu fill the centre.
-	const moreOnLeft = shared && navigation === undefined;
-	const more = <MoreItems folded={folded} form={form} onPanel={setPanel} />;
+export type BarForm = TitleBarViewProps["form"];
+
+/** The top row the bar shares with an app (`"row"` form), which the built-in view places itself on; `null`: none. */
+export const BarRow = createContext<SharedRow | null>(null);
+
+/**
+ * The bar in the viewport's `form`: its model (the items mounted, the title's place, the chrome's end pieces, with the
+ * owner's Plugins status `chip`), drawn by `TitleBarView`. While it is mounted the page's items and title render.
+ */
+export function TitleBar({
+	form,
+	chip,
+	row,
+}: {
+	readonly form: BarForm;
+	readonly chip: PluginsStatus;
+	readonly row: SharedRow | null;
+}) {
+	const { host, items, left, navigation, setShown } = useTitleBar();
+	useLayoutEffect(() => {
+		setShown(true);
+		return () => setShown(false);
+	}, [setShown]);
+	const plugins = chip.kind === "none" ? null : <PluginsChip compact={form === "phone"} state={chip} />;
+	const account =
+		form !== "phone" ? (
+			<BarAccount />
+		) : left === null ? (
+			<PhoneBarAccount mark={host === "browser" ? "initial" : "icon"} />
+		) : (
+			<PhoneMenu navigation={navigation} />
+		);
 	return (
-		<Layout.Header
-			data-title-bar=""
-			data-framed-bar={framed ? "" : undefined}
-			data-shared-phone-bar={shared ? "" : undefined}
-			data-top-bar={form}
-			ref={setHeader}
-			render={<TopNavigation.Root className={styles.bar} />}
-		>
-			{shared ? (
-				<div className={styles.rail} style={{ left }}>
-					{navigation ? navigation.rail : more}
-				</div>
-			) : null}
-			<div className={styles.slot} data-title-bar-slot="items">
-				<div className={styles.row} ref={setRow} />
-				{moreOnLeft ? null : more}
-				<div hidden ref={setHolder} />
-			</div>
-			<div className={styles.title} data-title-bar-slot="title" ref={setTitlePlace} />
-			<div
-				className={form === "phone" ? styles.slot : `${styles.slot} ${styles.bounded}`}
-				data-title-bar-slot="end"
-				ref={setEnding}
-			>
-				{end}
-			</div>
-		</Layout.Header>
+		<BarRow.Provider value={row}>
+			<TitleBarView
+				account={account}
+				BuiltIn={TitleBarViewImpl}
+				connection={CONNECTION}
+				form={form}
+				items={items}
+				plugins={plugins}
+				title={TITLE}
+			/>
+		</BarRow.Provider>
 	);
 }
+
+const CONNECTION = <ConnectionStatus />;
+
+const TITLE = <TitlePlace />;

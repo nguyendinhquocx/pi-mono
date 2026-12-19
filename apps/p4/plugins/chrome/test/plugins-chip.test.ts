@@ -79,7 +79,7 @@ describe("the Plugins chip", { skip: BROWSER_SKIP }, () => {
 				await browser.evaluate(`document.documentElement.style.fontSize = "${size}"`);
 				const link = await browser.box("[data-plugins-link]");
 				const icon = await browser.box("[data-plugins-link] svg");
-				const account = await browser.box("[data-account] svg");
+				const account = await browser.box("[data-account] [data-person-initial]");
 				assert.equal(link.width, 32);
 				assert.equal(link.height, 32);
 				assert.equal(icon.y + icon.height / 2, account.y + account.height / 2);
@@ -191,8 +191,9 @@ describe("the Plugins chip", { skip: BROWSER_SKIP }, () => {
 			const file = await pluginFile(server.userRoot, "probe", "web.tsx");
 			await writeFile(file, WEB_OK);
 			await server.apply(context);
-			await page.open("/?app=pi.onboarding.app");
-			await browser.wait(`document.querySelector("[data-bar-hold]") && document.querySelector("[data-tour-close]")`);
+			// An app with a Close link in its title bar beside the hold's (`test/plugins/bar-hold`).
+			await page.open("/?app=p4-test-bar-hold.close");
+			await browser.wait(`document.querySelector("[data-bar-hold]") && document.querySelector("[data-bar-close]")`);
 			await writeFile(file, `${WEB_OK}// edited\n`);
 			await browser.wait(`${CHIP}?.textContent === "1 plugin changed"`);
 			await browser.evaluate(`document.documentElement.style.fontSize = "200%"`);

@@ -83,11 +83,14 @@ await tools.pi__sessions__session__configure({ thinking: "high" });
 - The session's header shows where it runs; with Configure a press is the folder picker, and a pick applies from the
   agents' next request or tool call.
 - A place's Settings has its Session defaults: model and thinking level, Folder, and "Shared with people here". Each
-  row writes only its own field. Override here makes a place's own; Disable here makes new sessions there start from
-  the built-in defaults.
-- The command menu: Rename session, Archive session, Restore session…, Switch session… (the sessions beside this one),
-  Move to project…, Change location…, Set current model as default, Set default model…, Change default location…. Each
-  shows only where you may do it; none has a default key.
+  row writes only its own field. Override here makes a place's own. Its sharing checkbox applies when the defaults
+  are submitted. Disable here makes new sessions there start from the built-in defaults.
+- Type a session title in the command menu to open a session across projects. Commands appear immediately.
+  Session matches appear after a brief pause in typing. **Switch session…** still lists nearby sessions by most
+  recent activity, and you can find it by typing “change session”.
+- The command menu: Rename session, Archive session, Delete session…, Restore session…, Switch session… (the sessions
+  beside this one), Move to project…, Change location…, Set current model as default, Set default model…, Set default
+  thinking level…, Change default location…. Each shows only where you may do it; none has a default key.
 - Without a model provider, the first-login ask offers Sign in (to whoever may make a provider), or says an owner signs
   in.
 
@@ -121,6 +124,7 @@ value changes; a person's later change stands until then (no lock). A model's pr
 named by id or by key (`{ "thing": "pi.providers.anthropic:anthropic" }`, `{ "thing": "pi.environments.this-device" }`).
 
 ## More
+The page-side extension points of this plugin and every other, with code: `pi:ui-extension-points`.
 
 `pi:sessions` (by section: "The session workspace", "The agent thing", "Models and locations", "Read marks"),
 `pi:target-api` ("9. Sessions and the agent thing", "Session defaults"), `pi:things`. Related plugins:

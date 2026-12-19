@@ -1,7 +1,15 @@
 // The things plugin's web facet: the page's components behind `/v1/web`'s tokens (target §18, §21) and the views of
 // persons and groups (target §10).
 
-import { defineFacet, GroupView, PersonView, PublicOrigin, Question, Translations } from "@earendil-works/p4/v1";
+import {
+	defineFacet,
+	GroupView,
+	PersonView,
+	PublicOrigin,
+	Question,
+	type RequestId,
+	Translations,
+} from "@earendil-works/p4/v1";
 import {
 	ActionRow,
 	AddThing,
@@ -50,11 +58,19 @@ import {
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
 import { AskRole, FromLabel, PersonName, ThingRequestAnswer, ThingRequestForm } from "@earendil-works/p4/v1/web/kit";
-import type { ComponentProps } from "react";
+import { type ComponentProps, useState } from "react";
 import { AddThing as AddThingView } from "./add-thing.tsx";
 import { AppCannotShowView } from "./app-cannot-show.tsx";
 import { ConfirmPopover as ConfirmPopoverView } from "./confirm-popover.tsx";
-import { QrCode, TargetCommands } from "./contract.web.ts";
+import {
+	QrCode,
+	RequestBrowser,
+	SettingsDetailSheet,
+	TargetCommands,
+	ThingSettingsPane,
+	TitledPage,
+	WorkspaceSettingsPane,
+} from "./contract.web.ts";
 import { ErrorLine as ErrorLineView } from "./error-line.tsx";
 import { FromLabel as FromLabelView } from "./from-label.tsx";
 import { GroupScreen } from "./group-view.tsx";
@@ -70,17 +86,19 @@ import { PersonScreen } from "./person-view.tsx";
 import { PickerShell as PickerShellView } from "./picker-shell.tsx";
 import { PrivateChoice as PrivateChoiceView } from "./private-choice.tsx";
 import { QrImage } from "./qr-image.tsx";
-import { QuestionForm } from "./question-form.tsx";
+import { QuestionDrafts, QuestionForm } from "./question-form.tsx";
 import { MakeDescription, MakeForm, RoleDescription, RoleForm } from "./request-actions.tsx";
 import { ChoiceFormView, RequestCardView, RequestSheetView } from "./request-card.tsx";
 import { ConfirmSheet as ConfirmSheetView, RowSheetView } from "./row-sheet.tsx";
 import * as rows from "./rows.tsx";
 import { Settings as SettingsView } from "./settings-view.tsx";
 import { ShareRows } from "./share-rows.tsx";
-import { FramedSheet } from "./sheet-frame.tsx";
+import { FramedSheet, RequestFrame, SettingsDetailFrame } from "./sheet-frame.tsx";
 import { TargetCommandsView, targetCommands } from "./target-commands.tsx";
+import { ThingSettingsPaneView } from "./thing-settings.tsx";
 import { TitleRow as TitleRowView } from "./title-row.tsx";
-import { HereRowsView } from "./workspace-settings.tsx";
+import { TitledPageView } from "./titled-page.tsx";
+import { HereRowsView, WorkspaceSettingsPaneView } from "./workspace-settings.tsx";
 
 export default defineFacet((_host, self) => {
 	// Its pages' own texts; the things layer's are the base's.
@@ -90,10 +108,15 @@ export default defineFacet((_host, self) => {
 		componentOf(RequestCard, RequestCardView),
 		componentOf(RequestSheet, RequestSheetView),
 		componentOf(SheetFrame, FramedSheet),
+		componentOf(SettingsDetailSheet, SettingsDetailFrame),
+		componentOf(RequestBrowser, RequestBrowserView),
 		componentOf(RowSheet, RowSheetView),
 		componentOf(ConfirmSheet, ConfirmSheetView),
 		componentOf(ConfirmPopover, ConfirmPopoverView),
 		componentOf(Settings, SettingsView),
+		componentOf(TitledPage, TitledPageView),
+		componentOf(WorkspaceSettingsPane, WorkspaceSettingsPaneView),
+		componentOf(ThingSettingsPane, ThingSettingsPaneView),
 		componentOf(AppCannotShow, AppCannotShowView),
 		componentOf(AddThing, AddThingView),
 		componentOf(PrivateChoice, PrivateChoiceView),
@@ -150,6 +173,16 @@ export default defineFacet((_host, self) => {
 		keepDraft: true,
 	});
 });
+
+/** Keep unsent Question answers while browsing the requests, without holding the other requests or their forms. */
+function RequestBrowserView(props: ComponentProps<typeof RequestBrowser>) {
+	const [drafts] = useState(() => new Map<RequestId, string>());
+	return (
+		<QuestionDrafts.Provider value={drafts}>
+			<RequestFrame {...props} />
+		</QuestionDrafts.Provider>
+	);
+}
 
 /** A hold reading no member. */
 const NO_READ = [] as const;

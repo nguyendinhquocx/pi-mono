@@ -48,7 +48,8 @@ const DRAWER = "[data-phone-navigation]";
 const RAIL = "[data-coding-rail-open]";
 const INBOX = "[data-coding-inbox-entry]";
 const LEFT = "[data-coding-drawer-kept]";
-const TOUR = "/?app=pi.onboarding.app";
+/** An app with a Close link in its title bar and no rail (`test/plugins/bar-hold`). */
+const CLOSE_APP = "/?app=p4-test-bar-hold.close";
 const element = (selector: string) => `document.querySelector(${JSON.stringify(selector)})`;
 const center = (box: { top: number; height: number }) => box.top + box.height / 2;
 
@@ -188,9 +189,9 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 		await wait(element(`${DRAWER} [data-coding-inbox-badge="1"]`));
 		assert.ok(await inFrame(`${element(MENU)}.getAttribute("aria-label").includes("Inbox, 1 request waiting")`));
 		assert.equal(await inFrame(`${element(DRAWER)}.getBoundingClientRect().top`), PHONE.insets.top);
-		const close = await rect(`${DRAWER} button[aria-label="Close"]`);
-		assert.equal(close.width, 32);
-		assert.equal(close.height, 32);
+		assert.equal(await inFrame(`${element(DRAWER)}.getAttribute("aria-label")`), "Menu");
+		const home = await rect(`${DRAWER} [data-switcher-home]`);
+		assert.ok(home.top < PHONE.insets.top + 32, "Home starts without a header row");
 		for (const size of ["200%", ""]) {
 			await inFrame(`document.documentElement.style.fontSize = "${size}"`);
 			const dot = await rect(`${MENU} [data-notice]`);
@@ -224,7 +225,7 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 		assert.deepEqual(pi.browser.errors, []);
 	});
 
-	it("dismisses on widening, restores focus on Back and links Home", async () => {
+	it("dismisses on widening, restores focus on Back and Escape and links Home", async () => {
 		const { inFrame } = shell;
 		const { browser } = pi;
 		await open(start);
@@ -240,10 +241,12 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 		await browser.evaluate(`frame.style.width = "320px"`);
 		await wait(element(MENU));
 		assert.equal(await inFrame(`${element(DRAWER)} === null`), true, "widening dismissed the drawer");
-		await click(MENU);
-		await wait(element(DRAWER));
-		await back();
-		await wait(`!${element(DRAWER)} && document.activeElement === ${element(MENU)}`);
+		for (const dismiss of [back, () => browser.escape()]) {
+			await click(MENU);
+			await settled(DRAWER);
+			await dismiss();
+			await wait(`!${element(DRAWER)} && document.activeElement === ${element(MENU)}`);
+		}
 		await click(MENU);
 		await settled(DRAWER);
 		await click(`${DRAWER} [data-switcher-home]`);
@@ -302,8 +305,8 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 				await click(RAIL);
 				await wait(element("[data-coding-drawer] [data-coding-new-more]"));
 				await settled(LEFT);
-				for (const name of ["new", "search-toggle", "new-more"]) {
-					const button = element(`${LEFT} [data-coding-${name}]`);
+				for (const selector of ["[data-coding-new]", "[data-command-menu-button]", "[data-coding-new-more]"]) {
+					const button = element(`${LEFT} ${selector}`);
 					const hittable = await inFrame<boolean>(`(() => {
 						const button = ${button}, icon = button.querySelector("svg");
 						const r = icon.getBoundingClientRect();
@@ -311,7 +314,7 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 						return r.width > 0 && r.height > 0 && r.left >= Math.max(${area.insets.left}, clip.left) && r.right <= clip.right &&
 							r.top >= clip.top && r.bottom <= clip.bottom && button.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2));
 					})()`);
-					assert.ok(hittable, `${dir} ${width}px: ${name} glyph visible and hittable`);
+					assert.ok(hittable, `${dir} ${width}px: ${selector} glyph visible and hittable`);
 				}
 				await back();
 				await wait(`!${element("[data-coding-drawer]")}`);
@@ -434,10 +437,10 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 			assert.deepEqual(browser.errors, []);
 		});
 
-		it("uses the empty rail slot for Tour's More without stealing taps from the page", async () => {
+		it("uses the empty rail slot for an app's More without stealing taps from the page", async () => {
 			const { browser } = pi;
 			const { inFrame } = shell;
-			await pending(TOUR);
+			await pending(CLOSE_APP);
 			const more = "[data-title-bar-more]:not([hidden])";
 			await wait(`${element(MENU)} && ${element(more)} && ${element("[data-plugins-chip]")}`);
 			for (const dir of ["ltr", "rtl"]) {
@@ -453,7 +456,7 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 				);
 			}
 			await click(more);
-			await wait(element("[data-title-bar-panel] [data-tour-close]"));
+			await wait(element("[data-title-bar-panel] [data-bar-close]"));
 			await back();
 			await wait(`!${element("[data-title-bar-panel]")}`);
 
@@ -483,7 +486,7 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 					const { top, bottom } = bar.getBoundingClientRect();
 					const controls = [...bar.querySelectorAll("a, button")].filter(button => button.offsetWidth);
 					return {
-						close: controls.some(button => button.matches("[data-tour-close]")),
+						close: controls.some(button => button.matches("[data-bar-close]")),
 						more: controls.some(button => button.matches("[data-title-bar-more]")),
 						escaped: controls.filter(button => {
 							const r = button.getBoundingClientRect();
@@ -504,8 +507,8 @@ describe("the shared phone bar", { skip: BROWSER_SKIP }, () => {
 		it("keeps both statuses clear of the host and account when the page disconnects", async () => {
 			const { server, browser } = pi;
 			const { inFrame } = shell;
-			await pending(TOUR);
-			await wait(element("[data-tour-close]"));
+			await pending(CLOSE_APP);
+			await wait(element("[data-bar-close]"));
 			await inFrame('document.documentElement.dir = "rtl"');
 			assert.deepEqual(browser.errors, []);
 			await server.stop(context);

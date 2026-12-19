@@ -5,11 +5,12 @@
 // On a desktop focusing a view (its tab, a pick from a "+" menu, an open with the focus, an entry's `go`) is a history
 // step, but a press inside a view focuses it in place (a replace; a press on a control, a link or a button among them,
 // focuses nothing: an open's step is the one step);
-// closing one is a replace (the focus goes to its neighbour, else the transcript); the agent's open without the focus,
-// drags, splits and resizes write the stored area only. On a phone one view shows at a time: from the transcript to a
-// view, or back to it, is a step; from one view to another a replace, so Back from any view lands on the transcript;
-// closing the shown view shows the transcript. A close whose replace repeats the entry below goes back to it (the
-// history owner's rule), so no Back after a close lands on the same screen again.
+// closing one is a replace (the focus goes back to the tab of its group focused last, else to the view focused last:
+// `closeViews`); the agent's open without the focus, drags, splits and resizes write the stored area only. On a phone
+// one view shows at a time: from the transcript to a view, or back to it, is a step; from one view to another a
+// replace, so Back from any view lands on the transcript; closing the shown view shows the view shown before it (the
+// transcript too), a replace, so Back from there still lands on the transcript. A close whose replace repeats the
+// entry below goes back to it (the history owner's rule), so no Back after a close lands on the same screen again.
 // A side entry with a tab per piece (an open file) has a view per piece: a move inside one to another piece focuses
 // that piece's tab (opening it), a step or a replace as the move says, and leaves the first one open.
 // A side entry the address names that the registry doesn't have (its plugin went, a typo in a link) falls back to the
@@ -43,11 +44,10 @@ import {
 	withPiece,
 } from "./area-grid.ts";
 import type { SidePart } from "./session-parts.ts";
+import type { SessionTabPick } from "./session-tabs.ts";
 
 /** A pick from a "+" menu: a side entry by its part, or a thing living in the session. */
-export type AddPick =
-	| { readonly kind: "part"; readonly part: string }
-	| { readonly kind: "thing"; readonly thing: ThingId };
+export type AddPick = SessionTabPick;
 
 /** What the frame draws the area from, and how it moves. */
 export type AreaMoves = {
@@ -64,7 +64,7 @@ export type AreaMoves = {
 	readonly side: SessionSide;
 	/** The side entries open in the area, by part (an entry with one tab leaves the "+" menu while open). */
 	readonly openParts: ReadonlySet<string>;
-	/** The things open in the area (one open leaves the "+" menu). */
+	/** The things open anywhere in the area, used by the "+" menu. */
 	readonly openThings: ReadonlySet<ThingId>;
 	/** What changes the area: one object for the hook's life. */
 	readonly act: AreaActions;
@@ -217,8 +217,9 @@ function areaActions(latest: { current: Latest }): AreaActions {
 			write(() => closed.grid);
 			if (closed.focus === focused) return;
 			latest.current.closed = focused;
-			// On a phone closing the shown view shows Chat, as Back from any view does.
-			const view = closed.focus === TRANSCRIPT || narrow ? undefined : closed.grid.views[closed.focus];
+			// On a phone, where one view shows at a time, the one shown before comes back, wherever its group is.
+			const to = narrow ? (closed.grid.recent[0] ?? TRANSCRIPT) : closed.focus;
+			const view = to === TRANSCRIPT ? undefined : closed.grid.views[to];
 			moveTo(latest.current, view, "replace");
 		},
 		arrange: (edit) => write((grid) => arranged(grid, edit)),

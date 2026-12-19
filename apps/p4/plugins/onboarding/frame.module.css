@@ -112,9 +112,28 @@
 	animation-timing-function: cubic-bezier(0.65, 0, 0.35, 1);
 }
 
+/* A step change (morph.ts `step`: Next, Back) is a person's, so quick: fast out, 300 ms. The card's new content rises
+ * by itself (`card-rise`, below), so its picture is not faded in over it too; its old one goes quicker; a hero new to
+ * the card rises with it. The phone's beats (below) keep their own. */
+:root[data-tour-morph="step"]::view-transition-group(*),
+:root[data-tour-morph="step"]::view-transition-old(*),
+:root[data-tour-morph="step"]::view-transition-new(*) {
+	animation-duration: 300ms;
+	animation-timing-function: var(--ease, cubic-bezier(0.22, 1, 0.36, 1));
+}
+
+:root[data-tour-morph="step"]::view-transition-old(tour-card) {
+	animation-duration: 150ms;
+}
+
+:root[data-tour-morph="step"]:not(:has([data-tour-phone]))::view-transition-new(tour-card),
+:root[data-tour-morph="step"]::view-transition-new(*.tour-hero):only-child {
+	animation: none;
+}
+
 /* From the make step to the anywhere step (onboarding-app.tsx), in beats: the phone's box fades in over the whole
  * window as the make step under it fades out (450 ms), then shrinks into the phone, rounding to its corners (800 ms);
- * then the empty phone comes in (250 ms) and its sheet pops up from the phone's bottom (350 ms). The box is
+ * then the empty phone comes in (250 ms) and the card on it rises into place (350 ms). The box is
  * the phone's look drawn on the transition's own group (its ground and edge, onboarding-app.module.css), so it is the
  * phone at every size; the phone's picture stays hidden while it shrinks, it would only stretch. Back is a plain
  * cross-fade. */
@@ -206,8 +225,10 @@
 	min-inline-size: 0;
 }
 
-/* The step's card: the way on (top right), its sentence, its hero or control, the session. */
+/* The step's card: the way on (top right), its sentence, its hero or control, the session. `--tour-rows`: the width
+ * of a step's rows (provider, defaults, tools, agents, skills), about the sentence's at its widest, centred. */
 .card {
+	--tour-rows: min(100%, 33rem);
 	display: flex;
 	flex-direction: column;
 	align-items: center;
@@ -287,6 +308,13 @@
 	animation: card-rise 400ms var(--ease) 150ms both;
 }
 
+/* A step's rows (defaults, tools, agents, skills) at the rows' width, centred: the rows' own stretch would set them at
+ * the card's start. */
+.card [data-tour-rows] {
+	align-self: center;
+	inline-size: var(--tour-rows);
+}
+
 /* The hero with its name under it, as Home labels its squares. */
 .heroTile {
 	display: flex;
@@ -318,6 +346,7 @@
 		0 0 0 3.5px var(--semantic-color-logo-symbol-1),
 		0 12px 24px -12px color-mix(in oklch, var(--semantic-color-logo-symbol-1) 80%, transparent);
 	animation: card-rise 400ms var(--ease) 100ms both;
+	view-transition-class: tour-hero;
 }
 
 .hero svg {
@@ -440,7 +469,7 @@
 	grid-template-columns: minmax(0, 760px);
 }
 
-/* The anywhere step: a phone (onboarding-app.module.css draws it), empty but for its sheet. */
+/* The anywhere step: a phone (onboarding-app.module.css draws it), the card filling it. */
 .tour[data-phone] .body {
 	grid-template-columns: auto;
 }
@@ -450,7 +479,7 @@
 	justify-content: center;
 }
 
-/* In the phone's sheet: the sentence at the session's text size, room under it before the rows. */
+/* On the phone: the sentence at the session's text size, room under it before the rows. */
 .tour[data-phone] .line {
 	font-size: 1rem;
 	line-height: 1.4;

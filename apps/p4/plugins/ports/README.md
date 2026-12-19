@@ -47,11 +47,12 @@ can use. A closed forward shows **Closed** without links.
 - **Settings → Things → Port forwards** (at Global, or wherever a nearer one lives): every machine the reader sees
   there that can forward, each with its forwards (name, port, who opened it, Public), and why a machine can't forward
   now. A forward's row opens its sheet: its address and public address (Open, Copy link), the "Anyone with the link"
-  switch and Close the forward. "Forward a port" under a machine asks for a port, an optional name and the switch.
+  switch and Close the forward. "Forward a port" under a machine asks for a port, an optional name and an
+  "Anyone with the link" checkbox that applies when submitted.
 - **A session's Settings** lists only the forwards that session's agents opened.
 - Under **Agent tools** in the same part: a switch per tool ("List forwards", "Open forwards", "Close forwards") and
-  "Agents pick their own tools"; a flip switches its switch alone. Making one (Override here) starts from the switches
-  of the one it overrides.
+  "Agents pick their own tools"; a flip changes its own setting at once. Override here starts its checkboxes from the
+  switches of the one it overrides and submits the selection with Make.
 - Opening, making public and closing are an owner's only: the forwards go out under the owner's account. Others with
   Read see the list.
 

@@ -1,11 +1,12 @@
 // The composer wired to a conversation (`SessionComposer`, target §18), with its model picker, where it works (a computer
-// icon, its tooltip saying where; a press moves it with Configure) and figures.
+// icon, its tooltip saying where; a press moves it with Configure) and figures in its footer row (`ComposerFooterView`).
 // Nothing for a reader without Send (no disabled composer). On an archived subagent, a send by a reader with Archive
 // restores it first; a reader without Archive gets no composer there. Its model choice, the subagent's name and whether
 // it is archived are the conversation's own (`ConversationChoice`), so another conversation's activity renders it not.
 //
 // A pick and a send go out at once, unordered against each other: the session's settings reach the worker eventually,
-// so a send right after a pick may still go to the previous model.
+// so a send right after a pick may still go to the previous model. A send goes after the messages handed into its
+// conversation still on their way (`handed-sends.tsx`: a new session's first message).
 //
 // `/compact [instructions]` sent by a reader with Configure compacts the conversation's context instead of reaching the
 // agent (pi's built-in command); Compact context… in the command menu does the same. Both run through the composer's
@@ -26,7 +27,16 @@ import {
 	ConversationChoice,
 	type SendPart,
 } from "@earendil-works/p4/v1/sessions";
-import { type Access, ErrorLine, type Held, useAction, useHeld, useMe, useMessages } from "@earendil-works/p4/v1/web";
+import {
+	type Access,
+	ErrorLine,
+	type Held,
+	useAction,
+	useHeld,
+	useHost,
+	useMe,
+	useMessages,
+} from "@earendil-works/p4/v1/web";
 import {
 	ModelCommands,
 	ModelPicker,
@@ -52,8 +62,10 @@ import {
 } from "react";
 import { DecideChatMode, useChatMode } from "./chat-mode.tsx";
 import { compactAsked } from "./compact-command.ts";
+import { ComposerFooterImpl } from "./composer-footer.tsx";
 import {
 	Composer,
+	ComposerFooterView,
 	type ComposerHandle,
 	type ComposerProps,
 	type SendHow,
@@ -64,10 +76,10 @@ import { useConversationHold } from "./conversation-hold.ts";
 import type { ConversationModel, ConversationModels } from "./conversation-model.ts";
 import { conversationDraft } from "./draft.ts";
 import { ConversationFigures } from "./figures.tsx";
+import { handedOut } from "./handed-sends.tsx";
 import { type Compacting, useCompactContext, useStopRun } from "./menu-commands.tsx";
 import { messages } from "./messages.ts";
 import { type ModelSetter, useModelChoice } from "./model-choice.ts";
-import styles from "./session-composer.module.css";
 import { useTakenBack } from "./taken-back.ts";
 import { useTouch } from "./touch.ts";
 import { useSliceSubscribe } from "./transcript-context.ts";
@@ -183,8 +195,11 @@ function Wired(
 	const size = contextWindow(shownModels, choice.chosen);
 	const footer = useMemo(
 		() => (
-			<>
-				<div className={styles.pickers}>
+			<ComposerFooterView
+				BuiltIn={ComposerFooterImpl}
+				figures={<ConversationFigures model={model} size={size} />}
+				location={<SessionLocation conversation={conversation} look="icon" session={session} />}
+				pickers={
 					<FooterPicker
 						models={shownModels}
 						onChange={setter === undefined ? undefined : choice.choose}
@@ -192,18 +207,15 @@ function Wired(
 						session={session}
 						value={choice.chosen ?? null}
 					/>
-				</div>
-				<div className={styles.details}>
-					<SessionLocation conversation={conversation} look="icon" session={session} />
-					<ConversationFigures model={model} size={size} />
-				</div>
-			</>
+				}
+			/>
 		),
 		[shownModels, setter, choice.chosen, choice.choose, session, conversation, model, size],
 	);
 	// The feed's Configure, whose `compact` runs through an action of its own on it: the feed stays held while a
 	// compaction is out (the composer's own action, which runs `send`, names no object). `overlap`: a second one while
 	// one is out reaches the worker, which refuses it. One function while Configure stays.
+	const host = useHost();
 	const compactor = feed.can.configure;
 	const { overlap: compacting } = useAction(compactor);
 	const compact = useMemo<Compacting | undefined>(
@@ -222,10 +234,12 @@ function Wired(
 			}
 			// An archived subagent is restored before it gets the message (a refused restore sends nothing).
 			if (restore?.kind === "archived") await restore.archive.archiveAgent({ conversation, archived: false }, ctx);
+			// After the messages handed into this conversation before it (a new session's first one, on its way).
+			await handedOut(host, session, conversation, ctx);
 			// The send's request id (the worker drops a repeat of it), no stored id.
 			return sender.submit({ parts: [...parts], whenBusy, to, requestId: uuidv7() }, ctx);
 		},
-		[sender, restore, conversation, compact],
+		[sender, restore, conversation, compact, host, session],
 	);
 	const mentions = useHeld(Mentions, { session, conversation }, NO_READ);
 	// Send's `check`: the reference's own method, one function while Send stays.

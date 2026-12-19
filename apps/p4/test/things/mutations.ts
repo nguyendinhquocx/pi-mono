@@ -183,8 +183,8 @@ const APPLIES_ONLY_BELOW: readonly Mutation[] = [
 	{
 		rule: "a row not let in on has a ⋯ only where its sheet holds an action for the reader",
 		file: "plugins/things/workspace-settings.tsx",
-		find: 'tap === "open" || row.letIn || Object.values(actionsOf(row)).includes(true)',
-		replace: 'tap === "open" || row.letIn || row.fixed === false || actionsOf(row).hide',
+		find: '(!anchoredMenu && (tap === "open" || row.letIn)) || Object.values(actionsOf(row)).includes(true)',
+		replace: '(!anchoredMenu && (tap === "open" || row.letIn)) || row.fixed === false || actionsOf(row).hide',
 		tests: ["plugins/things/test/workspace-settings.stand-ins.test.tsx"],
 		fails: "no Move, no Hide: no action, no ⋯",
 	},
@@ -5035,7 +5035,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "MovePreview refuses a destination holding no workspaces in words at admission (page audit, M2b recheck)",
 		file: "src/things/move-preview.ts",
-		find: 'return holds || toAnswers[to]?.ticks.includes("move") !== true ? MOVER : HOLDS_NONE;',
+		find: "return holds ? MOVER : HOLDS_NONE;",
 		replace: "return MOVER;",
 		tests: ["test/things/move-workspace.test.ts"],
 		fails: "the preview of a move to a destination holding no workspaces refused in words",
@@ -5043,10 +5043,18 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "MovePreview tells a destination's structure only to a caller with Move there (page audit, M2b recheck)",
 		file: "src/things/move-preview.ts",
-		find: 'return holds || toAnswers[to]?.ticks.includes("move") !== true ? MOVER : HOLDS_NONE;',
-		replace: "return holds ? MOVER : HOLDS_NONE;",
+		find: "return noMoveAtTo;",
+		replace: "return HOLDS_NONE;",
 		tests: ["test/things/move-workspace.test.ts"],
 		fails: "no Move at U: refused as the move would be",
+	},
+	{
+		rule: "MovePreview refuses a move into itself or below it at admission: a hold fails at once, not at its deadline",
+		file: "src/things/move-preview.ts",
+		find: "if (to === workspace || atDestination.above?.includes(workspace) === true) return intoItself;",
+		replace: "",
+		tests: ["test/things/move-workspace.test.ts"],
+		fails: "into itself or below it: the admission's refusal",
 	},
 	{
 		rule: "the agents picker decides its offers at once, no walk per place of the caller's (page audit, M2b recheck)",

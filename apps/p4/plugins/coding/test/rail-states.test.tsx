@@ -18,12 +18,14 @@ import { type PageStandIns, pageStandIns } from "@earendil-works/p4/v1/testing/p
 import { componentOf, navigate, type WholeHold } from "@earendil-works/p4/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { useState } from "react";
-import { type RailAction, RailRowView } from "../contract.web.ts";
+import { piKeysStandIn } from "../../../test/command-menu-rows.ts";
+import { type CodingRailSection, type RailAction, RailRowView } from "../contract.web.ts";
 import { fixtureHref, RAIL, type RailFixture, railFixtures } from "../fixtures/rail.ts";
 import { messages } from "../messages.ts";
 import { InboxSection, RailInboxProvider } from "../rail-inbox.tsx";
 import { type LevelSource, type RailInputs, railMenusOf, railModelOf } from "../rail-model.ts";
 import { RailRowViewImpl } from "../rail-row-view.tsx";
+import { SearchSection } from "../rail-search.tsx";
 import { PlacesSection } from "../rail-sections.tsx";
 import { RailViewImpl } from "../rail-view.tsx";
 import { StartOpener } from "../start.tsx";
@@ -46,7 +48,13 @@ afterEach(async () => {
 /** The fixtures name apps through the coding catalog, even when the frame itself isn't mounted. */
 function railPage(viewport: Viewport): Promise<PageStandIns> {
 	return pageStandIns(
-		{ builtIns: ["things"], components: ROW_VIEW, facets: [{ name: "coding-texts", facet: TEXTS }], viewport },
+		{
+			builtIns: ["things", "preferences", "commands"],
+			serve: [piKeysStandIn()],
+			components: ROW_VIEW,
+			facets: [{ name: "coding-texts", facet: TEXTS }],
+			viewport,
+		},
 		context,
 	);
 }
@@ -67,7 +75,7 @@ async function rail(
 function modelOf(fixture: RailFixture, over: Partial<RailInputs> = {}) {
 	const inputs: RailInputs = {
 		...fixture.inputs,
-		sections: [{ id: "pi.coding.places", order: 50, section: PlacesSection }],
+		sections: [{ slot: "body", part: "pi.coding.places", order: 50, component: PlacesSection }],
 		...over,
 	};
 	return railModelOf({ ...inputs, menus: railMenusOf(inputs) });
@@ -80,15 +88,16 @@ const NO_THINGS: WholeHold<ManagedRow> = { kind: "ready", rows: [] };
 const below = (workspace: string) => document.querySelector(`[data-coding-item="${workspace}"]`)?.textContent ?? "";
 
 describe("the rail's levels", () => {
-	it("keeps the focused Inbox as the root loads or fails, with Archive next in tab order", async () => {
+	it("keeps the focused Inbox beside Search as the root loads or fails", async () => {
 		page = await railPage(DESKTOP);
-		const sections = [
-			{ id: "pi.coding.inbox", order: 4, section: InboxSection },
-			{ id: "pi.coding.places", order: 50, section: PlacesSection },
+		const sections: CodingRailSection[] = [
+			{ slot: "header", part: "pi.coding.search", order: 2, component: SearchSection },
+			{ slot: "header", part: "pi.coding.inbox", order: 4, component: InboxSection },
+			{ slot: "body", part: "pi.coding.places", order: 50, component: PlacesSection },
 		];
 		const fixture = railFixtures.freshPi();
 		const view = (source: LevelSource) => (
-			<RailInboxProvider value={{ open: () => {}, count: 0, narrow: false, current: false }}>
+			<RailInboxProvider value={{ open: () => {}, count: 0, narrow: false, close: undefined }}>
 				<RailViewImpl model={modelOf(fixture, { sections, source })} />
 			</RailInboxProvider>
 		);
@@ -99,8 +108,8 @@ describe("the rail's levels", () => {
 		await waitFor(() => assert.ok(document.querySelector(`[data-coding-row="${RAIL.loose}"]`) !== null));
 		assert.ok(document.querySelector("[data-coding-inbox-entry]") === inbox, "the same Inbox button");
 		assert.ok(document.activeElement === inbox, "Inbox keeps focus");
-		await page.user.keyboard("{Tab}");
-		assert.ok(document.activeElement?.matches("[data-coding-archive-fold]"), "Archive follows Inbox");
+		await page.user.keyboard("{Shift>}{Tab}{/Shift}");
+		assert.ok(document.activeElement?.matches("[data-command-menu-button]"), "Search precedes Inbox");
 		inbox.focus();
 		page.render(view({ ...fixture.inputs.source, useLevel: () => ({ kind: "failed", error: "Root failed" }) }));
 		await page.screen.findByText("Root failed");

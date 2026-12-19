@@ -30,7 +30,15 @@ import type {
 	TextRowProps,
 	ValueRowProps,
 } from "@earendil-works/p4/v1/web/kit";
-import { type ComponentType, type CSSProperties, type ReactNode, useId, useRef, useState } from "react";
+import {
+	type ComponentType,
+	type CSSProperties,
+	type ReactElement,
+	type ReactNode,
+	useId,
+	useRef,
+	useState,
+} from "react";
 import { SmallSheet } from "./row-sheet.tsx";
 import styles from "./rows.module.css";
 
@@ -141,23 +149,27 @@ function Item({
 }
 
 /** A row's own act at its end: a `More` (⋯), or another act with its own icon (`ActRow`). */
-type RowAct = More & { readonly Icon?: ComponentType };
+export type RowAct = More & {
+	readonly Icon?: ComponentType;
+	readonly renderMenu?: (trigger: ReactElement) => ReactNode;
+};
 
 /** A row's ⋯ (see `More`), or its own act's icon, over the row's end. */
 function MoreButton({ more }: { readonly more: RowAct }) {
 	const Icon = more.Icon ?? MoreHorizIcon;
-	return (
+	const trigger = (
 		<IconButton
 			aria-label={more.label}
 			className={styles.more}
 			density="compact"
 			hierarchy="tertiary"
-			onClick={more.onChoose}
+			onClick={more.renderMenu === undefined ? more.onChoose : undefined}
 			{...more.data}
 		>
 			<Icon />
 		</IconButton>
 	);
+	return more.renderMenu === undefined ? trigger : more.renderMenu(trigger);
 }
 
 /** A label and a switch; read only without `onChange` (or while `disabled`: a write out). */
@@ -207,10 +219,12 @@ export function SwitchRow({ label, description, checked, onChange, disabled, mor
 function Label({
 	label,
 	description,
+	descriptionId,
 	id,
 }: {
 	readonly label: ReactNode;
 	readonly description: ReactNode | undefined;
+	readonly descriptionId?: string;
 	readonly id?: string;
 }) {
 	if (description === undefined)
@@ -224,19 +238,31 @@ function Label({
 			<span className={styles.label} id={id}>
 				{label}
 			</span>
-			<span className={styles.description}>{description}</span>
+			<span className={styles.description} id={descriptionId}>
+				{description}
+			</span>
 		</span>
 	);
 }
 
 /** A label and a checkbox at the end; the whole row its label. */
-export function CheckRow({ label, checked, onChange, data }: CheckRowProps) {
+export function CheckRow({ label, description, checked, onChange, disabled, data }: CheckRowProps) {
 	const id = useId();
+	const labelId = `${id}-label`;
+	const descriptionId = description === undefined ? undefined : `${id}-description`;
 	return (
-		<Item as="div" Icon={undefined}>
+		<Item as="div" disabled={onChange === undefined} Icon={undefined}>
 			<label className={styles.switchLabel} htmlFor={id}>
-				<span className={styles.label}>{label}</span>
-				<Checkbox.Root checked={checked} id={id} onCheckedChange={(on: boolean) => onChange(on)} {...data}>
+				<Label description={description} descriptionId={descriptionId} id={labelId} label={label} />
+				<Checkbox.Root
+					aria-describedby={descriptionId}
+					aria-labelledby={labelId}
+					checked={checked}
+					disabled={onChange === undefined || disabled === true}
+					id={id}
+					onCheckedChange={(on: boolean) => onChange?.(on)}
+					{...data}
+				>
 					<Checkbox.Indicator />
 				</Checkbox.Root>
 			</label>
@@ -543,7 +569,7 @@ export function ChoiceRow({
 	disabled,
 	more,
 	data,
-}: ChoiceRowProps) {
+}: Omit<ChoiceRowProps, "more"> & { readonly more?: RowAct }) {
 	return (
 		<Item
 			as={href === undefined ? "button" : "link"}

@@ -20,10 +20,7 @@ export const messages = onboardingPlugin.messages({
 		global: "Global",
 		slotLabel: "A model provider: the thing you're adding",
 		modelsCount: (count: number) => `${count} models`,
-		disconnect: "Disconnect",
 		addProvider: "Add another provider",
-		disconnectTitle: (name: string) => `Disconnect ${name}?`,
-		disconnectNote: "Sessions that use its models stop working until another model provider is chosen.",
 		providerPickModel: "Pick the model new sessions start with.",
 		blockAgent: "Agent",
 		blockApp: "App",
@@ -97,5 +94,7 @@ export const messages = onboardingPlugin.messages({
 		makeAnew: "Make a new one",
 		notNow: "Not now",
 		endTour: "End the tour",
+		nextStep: "Next step",
+		previousStep: "Previous step",
 	},
 });

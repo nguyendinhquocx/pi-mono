@@ -1,124 +1,171 @@
-// Waiting groups requests by workspace. History keeps the Inbox’s original order.
+// Both tabs keep the Inbox's newest-first order across pages.
 
-import { Button, Chip, Heading } from "@earendil-works/elanor-react";
+import { Button, Chip, Stack, Text } from "@earendil-works/elanor-react";
 import type { RequestId, RequestView } from "@earendil-works/p4/v1";
-import { InboxIcon, useMessages } from "@earendil-works/p4/v1/web";
-import type { ReactNode } from "react";
+import { ActionRow, RowList, useMessages, useNarrowViewport, type useRequest } from "@earendil-works/p4/v1/web";
+import { useId, useLayoutEffect, useRef } from "react";
 import styles from "./inbox.module.css";
-import type { useInboxPage } from "./inbox-data.ts";
-import { InboxAsker, InboxEmpty, InboxError, inboxPlaceLabel, RequestAge } from "./inbox-parts.tsx";
+import { InboxActions } from "./inbox-actions.tsx";
+import type { InboxData, useInboxPage } from "./inbox-data.ts";
+import { InboxError, InboxSource, NoRequests, RequestAge, type RequestSource, useInboxSource } from "./inbox-parts.tsx";
 import { messages } from "./messages.ts";
 
+type RequestRows = {
+	readonly selected?: RequestId;
+	readonly declines?: InboxData["declines"];
+	readonly state: Pick<ReturnType<typeof useRequest>, "iconFor" | "renderDescription">;
+	readonly select: (request: RequestId) => void;
+};
+
+/** A tab's loaded requests, with a single action for the next page or its retry. */
 export function InboxList({
-	list: { tab, current, read },
-	renderDescription,
+	list: { current, read },
+	showEmpty = true,
+	selected,
+	declines,
+	state,
 	select,
-}: {
-	readonly list: ReturnType<typeof useInboxPage>;
-	readonly renderDescription: (row: RequestView) => ReactNode;
-	readonly select: (request: RequestId, button: HTMLButtonElement) => void;
-}) {
+}: RequestRows & { readonly list: ReturnType<typeof useInboxPage>; readonly showEmpty?: boolean }) {
 	const { t } = useMessages(messages);
-	const item = (row: RequestView, group?: RequestView[]) => (
-		<li key={row.request}>
-			{group?.[0] === row && (
-				<Heading className={styles.place} level={3} size={6}>
-					{inboxPlaceLabel(row.place)}
-				</Heading>
-			)}
-			<button
-				aria-description={group && inboxPlaceLabel(row.place)}
-				className={styles.row}
-				data-coding-inbox-row={row.request}
-				onClick={(event) => select(row.request, event.currentTarget)}
-				type="button"
-			>
-				<InboxAsker request={row}>
-					{(name) => (
-						<>
-							<strong className={styles.summary}>{renderDescription(row)}</strong>
-							{row.outcome === null && row.why !== "" ? <span className={styles.preview}>{row.why}</span> : null}
-							<RowContext name={name} row={row} grouped={group !== undefined} />
-						</>
-					)}
-				</InboxAsker>
-				<RequestAge at={row.outcome?.at ?? row.raisedAt} className={styles.age} />
-			</button>
-		</li>
-	);
+	const source = useInboxSource();
+	if (!current || current.kind === "loading") return <output>{t("loading")}</output>;
+	if (current.kind === "failed") return <InboxError onRetry={() => read()}>{t("inboxLoadFailed")}</InboxError>;
+	const { page, more } = current;
+	if (page.rows.length === 0) return showEmpty ? <NoRequests /> : null;
 	return (
 		<div className={styles.list} data-coding-inbox-list="">
-			{current === undefined || current.kind === "loading" ? (
-				<output>{t("loading")}</output>
-			) : current.kind === "failed" ? (
-				<InboxError onRetry={() => read()}>{t("inboxLoadFailed")}</InboxError>
-			) : current.page.rows.length === 0 ? (
-				<div className={styles.feedback} data-coding-inbox-empty="">
-					<InboxEmpty icon={<InboxIcon />} level={3}>
-						{t("inboxEmpty")}
-					</InboxEmpty>
-				</div>
-			) : (
-				<>
-					<ul className={styles.rows}>
-						{tab === "history"
-							? current.page.rows.map((row) => item(row))
-							: Array.from(Map.groupBy(current.page.rows, (row) => row.workspace).values(), (group) =>
-									group.map((row) => item(row, group.length > 1 ? group : undefined)),
-								)}
-					</ul>
-					{current.more === "failed" ? <InboxError>{t("inboxLoadFailed")}</InboxError> : null}
-					{current.page.next === undefined || current.more === "preview" ? null : (
-						<Button
-							disabled={current.more === "loading"}
-							hierarchy="secondary"
-							onClick={() => read(current.page)}
-						>
-							{t(
-								current.more === "loading" ? "loading" : current.more === "failed" ? "inboxRetry" : "inboxMore",
-							)}
-						</Button>
-					)}
-				</>
+			<RowList>
+				{page.rows.map((row) => (
+					<RequestRow
+						key={row.request}
+						selected={selected}
+						declines={declines}
+						row={row}
+						source={source(row)}
+						state={state}
+						select={select}
+					/>
+				))}
+			</RowList>
+			{more === "failed" && <InboxError>{t("inboxLoadFailed")}</InboxError>}
+			{page.next !== undefined && more !== "preview" && (
+				<RowList>
+					<ActionRow
+						disabled={more === "loading"}
+						label={t(more === "loading" ? "loading" : more === "failed" ? "inboxRetry" : "inboxMore")}
+						onChoose={() => read(page)}
+						plain
+					/>
+				</RowList>
 			)}
 		</div>
 	);
 }
 
-function RowContext({
-	name,
+function RequestRow({
 	row,
-	grouped,
-}: {
-	readonly name: string;
-	readonly row: RequestView;
-	readonly grouped: boolean;
-}) {
+	selected,
+	source,
+	declines,
+	state,
+	select,
+}: RequestRows & { readonly row: RequestView; readonly source: RequestSource }) {
 	const { t } = useMessages(messages);
+	const sender = useId();
+	const narrow = useNarrowViewport();
 	const responses = row.answered + (row.declined ?? 0);
 	const progress =
 		row.outcome === null && row.rule.kind !== "first" && row.eligible > 1
 			? t("inboxResponses", responses, row.eligible)
 			: undefined;
+	const item = declines?.items.find((item) => item.request === row.request);
+	const pending = item !== undefined && item.phase !== "failed";
+	const canDecline =
+		declines && row.available && row.canAnswer && !row.outcome && !row.youAnswered && !row.youDeclined;
+	const undo = useRef<HTMLButtonElement>(null);
+	const open = useRef<HTMLButtonElement>(null);
+	const current = !narrow && selected === row.request;
+	const container = useRef<HTMLLIElement>(null);
+	useLayoutEffect(() => {
+		if (current) container.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+	}, [current]);
+	const wasPending = useRef(pending);
+	useLayoutEffect(() => {
+		if (wasPending.current !== pending) {
+			(pending ? undo : open).current?.focus({ preventScroll: true });
+			wasPending.current = pending;
+		}
+	}, [pending]);
 	return (
-		<span className={styles.contextLine}>
-			{row.outcome && (
-				<Chip.Root
-					density="compact"
-					variant="soft"
-					semantic={row.outcome.kind === "resolved" ? "positive" : "neutral"}
-				>
-					<Chip.Label>
-						<Decision row={row} />
-					</Chip.Label>
-				</Chip.Root>
+		<li className={styles.item} data-coding-inbox-item={row.request} ref={container}>
+			{pending && declines ? (
+				<Stack direction="row" gap="auto" align="center">
+					<Text role="status" className={styles.secondary}>
+						{t("inboxDeclining")}
+					</Text>
+					{item.phase === "undo" && (
+						<Button
+							ref={undo}
+							className={styles.undo}
+							hierarchy="tertiary"
+							onClick={() => declines.update(row.request, item)}
+						>
+							{t("inboxUndo")}
+						</Button>
+					)}
+				</Stack>
+			) : (
+				<Stack gap="small" align="stretch">
+					<div className={styles.rowHeader}>
+						<InboxSource source={source} icon={state.iconFor(row)} id={sender} />
+						<div className={styles.actions}>
+							<RequestAge at={row.outcome?.at ?? row.raisedAt} />
+							<InboxActions
+								row={row}
+								line={source.title}
+								onDecline={canDecline ? () => declines.update(row.request, item, "undo") : undefined}
+							/>
+						</div>
+					</div>
+					<Button
+						ref={open}
+						className={styles.open}
+						hierarchy="tertiary"
+						data-coding-inbox-row={row.request}
+						aria-describedby={sender}
+						aria-current={current ? "true" : undefined}
+						aria-haspopup={narrow ? "dialog" : undefined}
+						onClick={() => select(row.request)}
+					>
+						<Text render={<span />} className={styles.summary}>
+							{state.renderDescription(row)}
+						</Text>
+						{!row.outcome && row.why && (
+							<Text render={<span />} className={styles.secondary} data-coding-inbox-reason="">
+								{row.why}
+							</Text>
+						)}
+						{progress && (
+							<Text render={<span />} className={styles.secondary}>
+								{progress}
+							</Text>
+						)}
+						{row.outcome && (
+							<Chip.Root
+								density="compact"
+								variant="soft"
+								semantic={row.outcome.kind === "resolved" ? "positive" : "neutral"}
+							>
+								<Chip.Label>
+									<Decision row={row} />
+								</Chip.Label>
+							</Chip.Root>
+						)}
+					</Button>
+					{item?.phase === "failed" && <InboxError>{t("inboxDeclineFailed")}</InboxError>}
+				</Stack>
 			)}
-			<span className={styles.requestContext}>
-				<span>{name}</span>
-				{!grouped && <span>{inboxPlaceLabel(row.place)}</span>}
-				{progress && <span>{progress}</span>}
-			</span>
-		</span>
+		</li>
 	);
 }
 

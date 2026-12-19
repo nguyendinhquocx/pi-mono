@@ -83,6 +83,12 @@ export const messages = providersPlugin.messages({
 		// The command menu's model commands (`model-commands.tsx`).
 		changeModel: "Change model…",
 		thinkingLevelCommand: "Thinking level…",
+		/** What else Cmd+K finds Thinking level… by. */
+		modelThinkingLevel: "Change model thinking",
+		/** Thinking levels' page without a model to change the level of. */
+		noModelChosen: "No model chosen yet.",
+		/** Thinking levels' page over a model that doesn't reason. */
+		noThinkingLevels: "This model has no thinking levels.",
 		thinking: "Thinking",
 		pickedModel: (name: string, provider: string) => `Model: ${name} (${provider})`,
 		pickedLevel: (level: string) => `Thinking level: ${level}`,

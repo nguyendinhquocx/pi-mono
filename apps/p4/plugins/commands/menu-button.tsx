@@ -1,15 +1,12 @@
-// The command menu's button (target §21, "Commands and keys"): `CommandMenuButton`'s implementation, a search icon an
-// app places where its navigation is (the coding app's phone drawer head). On a desktop its tooltip names the menu and
-// its key; on a phone it is a touch target of 48 px. Either opens the menu with the focus as it was before the press
+// Search opens the command menu with the focus as it was before the press
 // (a press moves the focus to the button: the element focused at the pointer's down is where the menu's commands are
 // found), after its placer's `onPress` (a drawer closing first).
 
-import { IconButton, Tooltip } from "@earendil-works/elanor-react";
+import { IconButton, Stack, Tooltip } from "@earendil-works/elanor-react";
 import { SearchIcon, useMessageText, useNarrowViewport } from "@earendil-works/p4/v1/web";
 import { useRef } from "react";
 import { OpenMenu } from "./contract.web.ts";
 import { FirstKeyCaps } from "./key-caps.tsx";
-import styles from "./menu-button.module.css";
 import type { MenuChannel } from "./menu-channel.ts";
 import { messages } from "./messages.ts";
 
@@ -22,18 +19,19 @@ export function MenuButton({
 	readonly onPress?: (() => void) | undefined;
 }) {
 	const text = useMessageText();
-	const label = text(messages.message("open"));
+	const label = text(messages.message("searchPi"));
 	const phone = useNarrowViewport();
 	const press = usePress((focused) => {
 		onPress?.();
-		channel.ask({ kind: "root", focused });
+		// The drawer took focus from the main view. Start at the active pane after closing it.
+		channel.ask({ kind: "root", focused: phone && onPress ? null : focused });
 	});
 	if (phone)
 		return (
 			<IconButton
 				aria-label={label}
-				className={styles.touch}
 				data-command-menu-button=""
+				density="compact"
 				hierarchy="tertiary"
 				onClick={press.click}
 				onPointerDown={press.down}
@@ -53,6 +51,7 @@ function DesktopButton({ label, press }: { readonly label: string; readonly pres
 					<IconButton
 						aria-label={label}
 						data-command-menu-button=""
+						density="compact"
 						hierarchy="tertiary"
 						onClick={press.click}
 						onPointerDown={press.down}
@@ -64,10 +63,10 @@ function DesktopButton({ label, press }: { readonly label: string; readonly pres
 			<Tooltip.Portal>
 				<Tooltip.Positioner>
 					<Tooltip.Popup>
-						<span className={styles.tip}>
+						<Stack direction="row" align="center" gap="small">
 							{label}
 							<FirstKeyCaps command={OpenMenu.id} />
-						</span>
+						</Stack>
 					</Tooltip.Popup>
 				</Tooltip.Positioner>
 			</Tooltip.Portal>

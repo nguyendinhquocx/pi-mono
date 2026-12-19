@@ -97,8 +97,10 @@ export const messages = sessionsPlugin.messages({
 		// Move to project… (`move-session.tsx`).
 		renameSession: "Rename session",
 		archiveSession: "Archive session",
+		deleteSession: "Delete session…",
 		restoreSession: "Restore session…",
 		switchSession: "Switch session…",
+		changeSession: "Change session",
 		moveSession: "Move to project…",
 		sessionsHere: "Sessions here",
 		renameNamed: (name: string) => `New name for “${name}”`,
@@ -120,6 +122,7 @@ export const messages = sessionsPlugin.messages({
 		usePath: (path: string) => `Use ${path}`,
 		makeDefault: "Set current model as default",
 		defaultModel: "Set default model…",
+		defaultThinking: "Set default thinking level…",
 		defaultLocation: "Change default location…",
 		defaultForNew: "Default for new sessions here",
 		defaultsWhere: "Set the defaults of",

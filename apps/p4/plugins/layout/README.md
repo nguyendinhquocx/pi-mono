@@ -9,6 +9,9 @@ gives people its tabs, its drags and its keyboard commands.
 - **The pane layout** (`PaneLayout`, the component `pi.layout.panes`): a tree of splits and tab groups an app places
   its panes in, the app keeping the tree. The coding app's session area is one: the conversation and the views beside
   it.
+- **The band and its tabs as tokens** (`PaneTabBar`, `PaneTab`, `/v1/web/layout`): a plugin replaces either with its
+  own look for every pane layout on a desktop, over the model the layout gives (the tabs, the actions, the marks a drop
+  and the title row read), keeping the drags, drops and focus.
 - **The pane commands**: focus, move, split, close and zoom a pane, switch tabs, and Select all, in the command menu
   and on keys.
 
@@ -17,8 +20,8 @@ gives people its tabs, its drags and its keyboard commands.
 On a desktop (a viewport of 48rem or more):
 
 - A group shows its panes as tabs. Drag a tab to reorder it, to another group, or to a group's edge to split it off;
-  drag a divider to resize. Tabs that don't fit go behind "+n"; the ⋯ at the band's end ("Tab actions") has Close,
-  Close others, Close to the right and Close all.
+  drag a divider to resize. The ⋯ at the band's end ("Tab actions") lists the group's tabs in order, marks the
+  current one and offers Close, Close others, Close to the right and Close all when applicable.
 - Close a tab with its ×, a middle click or the close menu (only a pane that may close).
 - A pending tab (a preview, its title in italics) is replaced by the next preview opened in its group until you keep
   it with a double-click on its tab.
@@ -26,7 +29,7 @@ On a desktop (a viewport of 48rem or more):
 - Choosing a tab is a step Back returns from; a press inside another pane moves the focus there in place.
 
 On a phone: one pane at a time under its chips; tap a chip or swipe to the neighbour (a double tap keeps a pending
-pane).
+pane). The same ⋯ opens a sheet of all open panes and the shown pane's close actions.
 
 The commands act on the focused pane, the keys two steps behind `mod+;` (Cmd on a Mac, Ctrl elsewhere):
 
@@ -53,6 +56,7 @@ the field's text, and in a pane without one the browser selects as it does.
 - `mod+;` types no character: off a Mac it reaches the commands from a terminal pane too.
 
 ## More
+The page-side extension points of this plugin and every other, with code: `pi:ui-extension-points`.
 
 `pi:target-api` ("The pane grid"), `pi:page` ("Phone and desktop", "Commands and keys"); related plugins: `pi.coding`
 (its session area), `pi.commands` (the command menu and keys).

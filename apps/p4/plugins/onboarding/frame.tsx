@@ -4,7 +4,7 @@
 // (`TourChat`, the card and Back and Next in it above its composer) and the map (a third wide, at its right) sit side by
 // side, the window's height and no more (the map above on a narrow screen); before the first ask on the make step (`ask`),
 // the session alone, its intro and composer in the middle of the screen, no map; on the anywhere step (`phone`) the
-// session shrunk into a phone in the middle of the screen, no map, the card in a sheet in it. The card: the step's sentence, its caption,
+// session shrunk into a phone in the middle of the screen, no map, the card filling it. The card: the step's sentence, its caption,
 // the hero's slot on a thing step (the thing big, its name under it, until it is placed, then the step's control in its
 // place; with none, the slot goes), the control. Back and Next (`nav`), Back left and Next right: on a screen wider
 // than a phone in the tour's bar, around its presses; on a phone at the top; in the session under the card. The lockup, the map and the card carry view transition
@@ -138,9 +138,29 @@ export type TourNavProps = {
 	readonly back: (() => void) | undefined;
 };
 
-/** Back and Next, Next last (see the file's head for where they sit). */
+/** Next step, as a command: the right arrow presses Next while it is pressable (`TourNav`). */
+export const NextStep: Command = {
+	id: onboardingPlugin.id("next-step"),
+	title: messages.message("nextStep"),
+	keys: ["right"],
+};
+
+/** Previous step, as a command: the left arrow presses Back while it is shown (`TourNav`). */
+export const PreviousStep: Command = {
+	id: onboardingPlugin.id("previous-step"),
+	title: messages.message("previousStep"),
+	keys: ["left"],
+};
+
+/**
+ * Back and Next, Next last (see the file's head for where they sit), and their commands (`PreviousStep`, `NextStep`:
+ * the arrows), handled only while their press is: the page's dispatcher leaves a plain key in a text field (the
+ * session's composer) alone, and an open sheet, dialog or menu is a scope of its own, so its arrows stay its own.
+ */
 export function TourNav({ next, waits, back }: TourNavProps) {
 	const { t } = useMessages(messages);
+	useCommand(NextStep, next === undefined || waits ? undefined : next);
+	useCommand(PreviousStep, back);
 	if (back === undefined && next === undefined) return null;
 	return (
 		<div className={styles.actions}>
@@ -160,13 +180,16 @@ export function TourNav({ next, waits, back }: TourNavProps) {
 
 /** What the tour's bar takes. */
 export type TourBarProps = {
-	/** Where End the tour goes instead of Home, and what its press does too (`undefined`: Home). */
-	readonly end: { readonly href: string; readonly onClick: () => void } | undefined;
+	/**
+	 * Where End the tour goes instead of Home, what its press does too, and its command's leaving once asked (`undefined`:
+	 * Home).
+	 */
+	readonly end: { readonly href: string; readonly onClick: () => void; readonly leave: () => void } | undefined;
 	/** Back and Next, drawn around the bar's presses, Back first and Next last (`null`: not in the bar). */
 	readonly nav: ReactNode;
 };
 
-/** End the tour, as a command: Escape asks first, then goes to Home (`TourBar`). */
+/** End the tour, as a command: Escape asks first, then goes where End the tour does (`TourBar`). */
 export const EndTour: Command = {
 	id: onboardingPlugin.id("end-tour"),
 	title: messages.message("endTour"),
@@ -177,7 +200,8 @@ export const EndTour: Command = {
  * The tour's bar, fixed at the window's bottom on its own ground, in the middle (the app hides the chrome's title bar):
  * End the tour, always there: to Home, or where `end` says; Back and Next around them on a screen wider than a phone.
  * A press on End the tour leaves at once; its command (`EndTour`, Escape) asks first, a key pressed by mistake losing
- * the place, and goes to Home. A sheet or popup open over the tour is a scope of its own, so its Escape stays its own.
+ * the place, and goes the same way. A sheet or popup open over the tour is a scope of its own, so its Escape stays
+ * its own.
  */
 export function TourBar({ end, nav }: TourBarProps) {
 	const { t } = useMessages(messages);
@@ -200,7 +224,8 @@ export function TourBar({ end, nav }: TourBarProps) {
 					onClose={() => {
 						setAsking(false);
 						if (leaving.current) {
-							navigate(home);
+							if (end === undefined) navigate(home);
+							else end.leave();
 						}
 					}}
 					onConfirm={async () => {

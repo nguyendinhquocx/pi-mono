@@ -1,330 +1,131 @@
-// Session and message search in the default Coding rail. The page resolves links by ID when followed.
+// The rail opens the same menu as Cmd+K. Only its Search messages page asks the global message index.
 
-import { Button, IconButton, Search, SearchDialog, SideNavigation, Stack, Text } from "@earendil-works/elanor-react";
-import {
-	compareNames,
-	foldName,
-	matches,
-	PI_WORKSPACE,
-	Pi,
-	QUERY_MAX,
-	type RolePlaceRow,
-	RolePlaces,
-	wordsOf,
-} from "@earendil-works/p4/v1";
+import { Button, Marker, SearchDialog, Stack, Strong, Text } from "@earendil-works/elanor-react";
+import { foldName, Pi, QUERY_MAX, wordsOf } from "@earendil-works/p4/v1";
 import type { SearchHit } from "@earendil-works/p4/v1/search";
-import { SessionWorkspace } from "@earendil-works/p4/v1/sessions";
-import {
-	CloseIcon,
-	ExpandMoreIcon,
-	SearchIcon,
-	useHeld,
-	useLinks,
-	useMe,
-	useMessages,
-	useNarrowViewport,
-} from "@earendil-works/p4/v1/web";
-import { TimeAgo } from "@earendil-works/p4/v1/web/sessions";
-import { type ReactNode, useContext, useEffect, useLayoutEffect, useMemo, useRef, useState } from "react";
-import { RailDisplay, RailScroll } from "./app-frame.tsx";
+import { ChatBubbleIcon, useLinks, useMessages } from "@earendil-works/p4/v1/web";
+import { CommandMenuButton, CommandResultContent, useCommandMenuQuery } from "@earendil-works/p4/v1/web/commands";
+import { type ReactNode, useContext, useLayoutEffect, useMemo, useRef, useState } from "react";
+import { RailDisplay } from "./app-frame.tsx";
 import { codingRoute } from "./app-route.ts";
 import { useMessageSearch } from "./message-search.ts";
 import { messages } from "./messages.ts";
 import { CodingApp } from "./plugin.ts";
-import styles from "./rail.module.css";
-import type { RailModel } from "./rail-model.ts";
-import { RailNew } from "./rail-new.tsx";
 
-/** Search takes the toolbar's place, while the ordinary rail's folds stay mounted. */
-export function RailSearch({ model, children }: { readonly model: RailModel; readonly children: ReactNode }) {
-	const visible = useContext(RailDisplay) !== "hidden";
-	const me = useMe();
-	const person = me?.kind === "person" ? me.person : "";
-	const { t } = useMessages(messages);
-	const narrow = useNarrowViewport();
-	const density = narrow ? "default" : "compact";
-	const scroller = useContext(RailScroll);
-	const toolbar = useRef<HTMLDivElement>(null);
-	const trigger = useRef<HTMLButtonElement>(null);
-	const returnFocus = useRef(false);
-	const browsePosition = useRef<{ readonly element: HTMLDivElement; readonly top: number }>(undefined);
-	const [search, setSearch] = useState<{ readonly person: string; readonly value: string }>();
-	// Another reader starts with search closed without remounting the rail and its folds.
-	const active = search?.person === person ? search : undefined;
-	const open = active !== undefined;
-	const value = active?.value ?? "";
-	const query = visible ? value.trim() : "";
-	const hasQuery = query !== "";
-	useEffect(() => {
-		const actions = toolbar.current;
-		if (!visible || !open || hasQuery || actions === null) return;
-		const { ownerDocument } = actions;
-		// Dismiss on click so the outside target receives its action and keeps its focus.
-		const dismiss = (event: MouseEvent) => {
-			if (!event.composedPath().includes(actions)) setSearch(undefined);
-		};
-		ownerDocument.addEventListener("click", dismiss, true);
-		return () => ownerDocument.removeEventListener("click", dismiss, true);
-	}, [visible, open, hasQuery]);
-	useLayoutEffect(() => {
-		if (!open && returnFocus.current) {
-			returnFocus.current = false;
-			trigger.current?.focus({ preventScroll: true });
-		}
-		const position = browsePosition.current;
-		if (!visible || hasQuery || position === undefined) return;
-		position.element.scrollTop = position.top;
-		if (!open) browsePosition.current = undefined;
-	}, [open, hasQuery, visible]);
-	const showSearch = () => {
-		// Focusing the field or bringing its caret into view can scroll the list before the query changes.
-		const element = scroller?.current;
-		if (element != null) browsePosition.current = { element, top: element.scrollTop };
-		setSearch({ person, value: "" });
-	};
-	const close = () => {
-		returnFocus.current = true;
-		setSearch(undefined);
-	};
-	return (
-		<>
-			<Stack
-				align="stretch"
-				direction="column"
-				gap="small"
-				onKeyDown={(event) => {
-					if (!open || event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing) return;
-					event.preventDefault();
-					event.stopPropagation();
-					close();
-				}}
-			>
-				<Stack align="center" data-coding-rail-actions="" direction="row" gap="xSmall" ref={toolbar}>
-					{open ? (
-						<>
-							<Search
-								aria-label={t("searchSessions")}
-								autoFocus
-								data-coding-search=""
-								maxLength={QUERY_MAX}
-								onValueChange={(value) => setSearch({ person, value })}
-								placeholder={t("searchSessions")}
-								rootClassName={styles.searchField}
-								value={value}
-							/>
-							<IconButton
-								aria-label={t("closeSearch")}
-								className={styles.toolbarIcon}
-								data-coding-search-close=""
-								density="compact"
-								hierarchy="tertiary"
-								onClick={close}
-							>
-								<CloseIcon />
-							</IconButton>
-						</>
-					) : (
-						<RailNew
-							model={model}
-							searchAction={
-								<IconButton
-									aria-label={t("searchSessions")}
-									className={`${styles.toolbarIcon} ${styles.searchToggle}`}
-									data-coding-search-toggle=""
-									density={density}
-									hierarchy="tertiary"
-									onClick={showSearch}
-									ref={trigger}
-								>
-									<SearchIcon />
-								</IconButton>
-							}
-						/>
-					)}
-				</Stack>
-				{open ? <SearchResults query={query} /> : null}
-			</Stack>
-			<div className={styles.browse} data-coding-browse="" hidden={hasQuery}>
-				{children}
-			</div>
-		</>
-	);
+/** The drawer closes before the menu opens. The button token renders nothing when no plugin provides it. */
+export function SearchSection() {
+	const frame = useContext(RailDisplay);
+	return <CommandMenuButton onPress={frame.kind === "drawer" ? frame.close : undefined} />;
 }
 
-const SESSION_PLACES = {
-	under: PI_WORKSPACE,
-	kind: SessionWorkspace.name,
-	containers: false,
-	makes: "",
-	activity: true,
-};
-const READ_LIST = ["list"] as const;
-const SESSION_PAGE = 12;
-
-function SearchResults({ query }: { readonly query: string }) {
+/** The query stays editable in the command menu's field. Message hits link to their exact transcript entry. */
+export function MessageResults() {
 	const { t } = useMessages(messages);
-	const places = useHeld(RolePlaces, query === "" ? undefined : SESSION_PLACES, READ_LIST);
-	const rows = places.kind === "ready" ? places.held.data.list.rows : undefined;
-	const sessions = useMemo(() => {
-		const words = wordsOf(query);
-		return words.length === 0 ? undefined : rows?.filter((row) => matches(row.name, words)).sort(compareNames);
-	}, [query, rows]);
-	const { matches: messagesFound, retry } = useMessageSearch(query);
+	const query = useCommandMenuQuery().trim();
+	const tooLong = query.length > QUERY_MAX;
+	const { matches, retry } = useMessageSearch(tooLong ? "" : query);
 	// Message search treats each whitespace-separated term as a literal token or phrase.
 	const phrases = useMemo(
 		() => (query.replaceAll("\0", " ").match(/\S+/g) ?? []).map(wordsOf).filter((phrase) => phrase.length > 0),
 		[query],
 	);
-	// Hold fast message hits until titles are known, so a title never jumps in above an already visible hit.
-	const awaitingSessions = query !== "" && places.kind === "loading";
-	const hasSessionMatches = sessions !== undefined && sessions.length > 0;
-	const hasMessageMatches = !awaitingSessions && messagesFound.kind === "ready" && messagesFound.hits.length > 0;
-	const messagesEmpty = messagesFound.kind === "ready" && messagesFound.hits.length === 0;
-	const onlySessionMatches = hasSessionMatches && messagesEmpty;
-	const words =
-		messagesFound.kind === "idle" || onlySessionMatches
-			? ""
-			: awaitingSessions || messagesFound.kind === "loading"
-				? t("searching")
-				: messagesFound.kind === "failed"
-					? t("searchUnavailable")
-					: hasMessageMatches
-						? t("searchMatches", messagesFound.hits.length)
-						: t(places.kind === "ready" ? "searchEmpty" : "messageSearchEmpty");
-	return (
-		<div className={styles.searchResults} data-idle={messagesFound.kind === "idle" ? "" : undefined}>
-			{hasSessionMatches ? <SessionMatches key={query} rows={sessions} /> : null}
-			{query !== "" && places.kind === "failed" ? (
-				<Text className={styles.searchHint}>{t("sessionSearchUnavailable")}</Text>
-			) : null}
-			<Stack
-				align={hasMessageMatches ? "center" : "stretch"}
-				className={styles.searchSummary}
-				direction={hasMessageMatches ? "row" : "column"}
-				gap={hasMessageMatches ? "auto" : "small"}
-				hidden={onlySessionMatches}
-				wrap={hasMessageMatches ? "wrap" : undefined}
-			>
-				{query !== "" && !awaitingSessions && !messagesEmpty ? (
-					<SideNavigation.GroupLabel className={styles.searchLabel}>
-						{t("messageSearchResults")}
-					</SideNavigation.GroupLabel>
-				) : null}
-				<Text className={styles.searchHint} role="status">
-					{words}
-				</Text>
-			</Stack>
-			{!awaitingSessions && messagesFound.kind === "failed" ? (
-				<div className={styles.searchFailure}>
-					<Button className={styles.searchAction} density="compact" hierarchy="secondary" onClick={retry}>
-						{t("searchRetry")}
-					</Button>
-				</div>
-			) : null}
-			{hasMessageMatches ? (
-				<SideNavigation.List aria-label={t("messageSearchResults")}>
-					{messagesFound.hits.map((hit) => (
-						<SideNavigation.Item key={`${hit.session}/${hit.conversation}/${hit.entry}`}>
-							<LiveMatch hit={hit} phrases={phrases} />
-						</SideNavigation.Item>
-					))}
-				</SideNavigation.List>
-			) : null}
-		</div>
-	);
-}
 
-function SessionMatches({ rows }: { readonly rows: readonly RolePlaceRow[] }) {
-	const { t } = useMessages(messages);
-	const links = useLinks();
-	const [shown, setShown] = useState(SESSION_PAGE);
-	return (
-		<Stack align="stretch" direction="column" gap="xSmall">
-			<SideNavigation.List aria-label={t("sessionSearchResults")}>
-				{rows.slice(0, shown).map(({ workspace, name, activity }) => (
-					<SideNavigation.Item key={workspace}>
-						<SideNavigation.Link
-							className={`${styles.match} ${styles.sessionMatch}`}
-							data-coding-session-match=""
-							href={links.href({ kind: "workspace", workspace })}
-						>
-							<span className={styles.matchBody}>
-								<span className={styles.matchHeading}>
-									<span className={styles.matchTitle}>{name}</span>
-									{activity === undefined ? null : (
-										<TimeAgo
-											at={activity.touchedAt}
-											className={styles.matchTime}
-											data-coding-session-match-time=""
-										/>
-									)}
-								</span>
-							</span>
-						</SideNavigation.Link>
-					</SideNavigation.Item>
-				))}
-			</SideNavigation.List>
-			{shown < rows.length ? (
-				<Button
-					className={styles.moreSessions}
-					data-coding-more-sessions=""
-					density="compact"
-					hierarchy="tertiary"
-					iconEnd={<ExpandMoreIcon />}
-					onClick={() => setShown(shown + SESSION_PAGE)}
-				>
-					{t("moreSessionMatches")}
+	if (matches.kind === "failed")
+		return (
+			<SearchDialog.Message role="status">
+				{t("searchUnavailable")}
+				<Button density="compact" hierarchy="secondary" onClick={retry}>
+					{t("searchRetry")}
 				</Button>
-			) : null}
-		</Stack>
+			</SearchDialog.Message>
+		);
+	if (matches.kind !== "ready" || matches.hits.length === 0)
+		return (
+			<SearchDialog.Message role="status">
+				{tooLong
+					? t("messageTooLong", QUERY_MAX)
+					: matches.kind === "idle"
+						? t("messageSearchIdle")
+						: matches.kind === "loading"
+							? t("searching")
+							: t("messageSearchEmpty")}
+			</SearchDialog.Message>
+		);
+	return (
+		<>
+			<SearchDialog.Status>{t("searchMatches", matches.hits.length)}</SearchDialog.Status>
+			{matches.hits.map((hit) => (
+				<MessageResult key={`${hit.session}/${hit.conversation}/${hit.entry}`} hit={hit} phrases={phrases} />
+			))}
+		</>
 	);
 }
 
 type QueryPhrases = readonly (readonly string[])[];
 
-/** The live result's action. Another placement can present MatchText with its own action. */
-function LiveMatch({ hit, phrases }: { readonly hit: SearchHit; readonly phrases: QueryPhrases }) {
+function MessageResult({ hit, phrases }: { readonly hit: SearchHit; readonly phrases: QueryPhrases }) {
 	const links = useLinks();
+	const { t } = useMessages(messages);
 	const message = { kind: "message", conversation: hit.conversation, entry: hit.entry } as const;
 	const target = { kind: "workspace", workspace: hit.session } as const;
 	const to = { kind: "app", app: CodingApp, piece: codingRoute.format(message) } as const;
-	return (
-		<SideNavigation.Link
-			className={styles.match}
-			data-coding-search-hit=""
-			data-p4-reactivate=""
-			href={links.href(target, to)}
-		>
-			<MatchText hit={hit} phrases={phrases} />
-		</SideNavigation.Link>
-	);
-}
-
-function MatchText({ hit, phrases }: { readonly hit: SearchHit; readonly phrases: QueryPhrases }) {
+	const title = hit.place.title || t("sessionName");
 	const path = hit.place.path
-		.filter((place) => place.kind !== Pi.name)
+		.filter((place) => place.kind !== Pi.name && place.name)
 		.map((place) => place.name)
 		.join(" / ");
+	const context = path ? ` · ${path}` : "";
 	return (
-		<span className={styles.matchBody}>
-			<span className={styles.matchHeading}>
-				<span className={styles.matchTitle} data-coding-search-title="">
-					{hit.place.title}
-				</span>
-				<TimeAgo at={hit.messageAt} className={styles.matchTime} data-coding-search-time="" />
-			</span>
-			{path === "" ? null : (
-				<SearchDialog.ResultContext className={styles.matchPath}>{path}</SearchDialog.ResultContext>
-			)}
-			<SearchDialog.ResultExcerpt className={styles.matchSnippet} data-coding-search-excerpt="">
-				{highlightSnippet(hit.snippet, phrases)}
-			</SearchDialog.ResultExcerpt>
-		</span>
+		<SearchDialog.Result data-coding-search-hit="" data-p4-reactivate="" href={links.href(target, to)}>
+			<CommandResultContent icon={<ChatBubbleIcon />} timestamp={hit.messageAt}>
+				<Stack gap="xxSmall" align="stretch">
+					<Text render={<Marker.Label />} data-coding-search-title="" title={title + context}>
+						{title}
+						{context && (
+							<SearchDialog.ResultContext data-coding-search-path="">{context}</SearchDialog.ResultContext>
+						)}
+					</Text>
+					<MessageExcerpt snippet={hit.snippet} phrases={phrases} />
+				</Stack>
+			</CommandResultContent>
+		</SearchDialog.Result>
 	);
 }
 
-/** Keep the first hit near the start of the clamped preview and bold whole folded matches. */
-function highlightSnippet(snippet: string, phrases: QueryPhrases): ReactNode {
+/** Keep the lead-in unless Elanor's two-line limit would cut off the first match. Retry it on a wider screen. */
+function MessageExcerpt({ snippet, phrases }: { readonly snippet: string; readonly phrases: QueryPhrases }) {
+	const ref = useRef<HTMLSpanElement>(null);
+	const [clippedAt, setClippedAt] = useState(0);
+	useLayoutEffect(() => {
+		const excerpt = ref.current;
+		const match = excerpt?.querySelector("strong");
+		if (!excerpt || !match) return;
+		const fit = () => {
+			if (clippedAt) {
+				if (excerpt.clientWidth > clippedAt) setClippedAt(0);
+			} else if (
+				excerpt.scrollHeight > excerpt.clientHeight &&
+				match.getBoundingClientRect().bottom > excerpt.getBoundingClientRect().bottom
+			) {
+				setClippedAt(excerpt.clientWidth);
+			}
+		};
+		fit();
+		const observer = new ResizeObserver(fit);
+		observer.observe(excerpt);
+		return () => observer.disconnect();
+	}, [clippedAt]);
+	return (
+		<Text>
+			<SearchDialog.ResultExcerpt ref={ref} data-coding-search-excerpt="">
+				{highlightSnippet(snippet, phrases, clippedAt > 0)}
+			</SearchDialog.ResultExcerpt>
+		</Text>
+	);
+}
+
+/** Keep the excerpt's secondary color around each bold, primary-color match. */
+function highlightSnippet(snippet: string, phrases: QueryPhrases, fromMatch: boolean): ReactNode {
 	const tokens = [...snippet.matchAll(/[\p{L}\p{N}][\p{L}\p{N}\p{M}]*/gu)].map((match) => ({
 		word: foldName(match[0]),
 		start: match.index,
@@ -341,17 +142,15 @@ function highlightSnippet(snippet: string, phrases: QueryPhrases): ReactNode {
 			else ranges.push({ start, end });
 		}
 	}
-	const [first, ...later] = ranges;
-	if (first === undefined) return snippet;
-	const parts: ReactNode[] = [
-		<span className={styles.matchLead} key={first.start}>
-			{first.start > 16 ? "… " : snippet.slice(0, first.start)}
-			<strong>{snippet.slice(first.start, first.end)}</strong>
-		</span>,
-	];
-	let cursor = first.end;
-	for (const { start, end } of later) {
-		parts.push(snippet.slice(cursor, start), <strong key={start}>{snippet.slice(start, end)}</strong>);
+	const parts: ReactNode[] = [];
+	let cursor = 0;
+	for (const { start, end } of ranges) {
+		parts.push(
+			fromMatch && cursor === 0 && start > 0 ? "…\u00a0" : snippet.slice(cursor, start),
+			<Text key={start} render={<span />}>
+				<Strong>{snippet.slice(start, end)}</Strong>
+			</Text>,
+		);
 		cursor = end;
 	}
 	parts.push(snippet.slice(cursor));

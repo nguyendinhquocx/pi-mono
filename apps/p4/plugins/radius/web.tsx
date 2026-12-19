@@ -52,7 +52,9 @@ export default defineFacet((_host, self) => {
 		componentOf(RadiusMark, RadiusSymbol),
 		componentOf(RadiusSignIn, RadiusSignInView),
 	]);
-	profileRow(self, { name: "radius", component: RadiusProfileRow });
-	self.contribute(MachineSettingsParts, { part: radiusPlugin.id("this-device"), component: ThisDevicePart });
+	profileRow(self, { slot: "profile", part: radiusPlugin.id("profile"), component: RadiusProfileRow });
+	self.contribute(MachineSettingsParts, [
+		{ slot: "end", part: radiusPlugin.id("this-device"), component: ThisDevicePart },
+	]);
 	self.contribute(Translations, messages.translations);
 });

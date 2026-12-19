@@ -4,7 +4,7 @@
 // face's own state, never stored or in the address. A reader inert here (only on the path to where they are present)
 // sees nothing.
 
-import { Button, Text } from "@earendil-works/elanor-react";
+import { Button } from "@earendil-works/elanor-react";
 import {
 	compareNames,
 	type KindName,
@@ -23,15 +23,18 @@ import {
 	ChevronRightIcon,
 	ChoiceRow,
 	DeleteIcon,
+	GroupIcon,
 	groupRows,
 	LockIcon,
 	MoveDialog,
 	overrideStateOf,
+	type PiSetting,
 	PiSettings,
 	RowHeading,
 	RowList,
 	RowNote,
 	RowSheet,
+	SettingsIcon,
 	type SettingsManage,
 	SwitchRow,
 	useAction,
@@ -45,6 +48,7 @@ import {
 	useMessages,
 	useMessageText,
 	useNames,
+	useNarrowViewport,
 	useRegistry,
 	useWorkspace,
 	ValueRow,
@@ -52,15 +56,15 @@ import {
 } from "@earendil-works/p4/v1/web";
 import {
 	type KindGroup,
-	type More,
 	type RowData,
 	useOpenThing,
 	type WorkspaceFaceShown,
 	WorkspacePages,
 	workspaceFaceOf,
 } from "@earendil-works/p4/v1/web/kit";
-import { memo, type ReactNode, useMemo, useState } from "react";
+import { type ComponentProps, memo, type ReactNode, useMemo, useState } from "react";
 import { AccountRows } from "./account-rows.tsx";
+import type { WorkspaceSettingsPane } from "./contract.web.ts";
 import { ErrorLine } from "./error-line.tsx";
 import { type LockedSeeds, useLockedSeeds } from "./file-policy-lines.tsx";
 import { OpensWithRow, useOpensWithChoices } from "./opens-with-choice.tsx";
@@ -68,12 +72,14 @@ import { page } from "./page-messages.ts";
 import { AllGroupsRow, AllLinksRow, AllPeopleRow } from "./pi-overviews.tsx";
 import { useSheetActions } from "./row-actions.ts";
 import { ConfirmSheet } from "./row-sheet.tsx";
-import { FoldRow } from "./rows.tsx";
+import { FoldRow, type RowAct } from "./rows.tsx";
 import { SETTINGS, SettingsUp } from "./settings-up.tsx";
 import { ShareRows } from "./share-rows.tsx";
-import { ThingRowSheet } from "./thing-row-sheet.tsx";
+import { ThingRowMenu, ThingRowSheet } from "./thing-row-sheet.tsx";
 import styles from "./thing-settings.module.css";
 import { PlaceName } from "./thing-title.tsx";
+import { TitleInPlace } from "./title-in-place.tsx";
+import { PageHeader } from "./titled-page.tsx";
 import { INFO } from "./workspace-info.ts";
 
 /** Workspace `workspace`'s Settings face, its Manage rows those `manage` names (see the file's head). */
@@ -90,15 +96,26 @@ export function WorkspaceSettings({
 	return <Face key={workspace} manage={manage} titled={titled} workspace={workspace} />;
 }
 
+type PaneProps = ComponentProps<typeof WorkspaceSettingsPane>;
+
+/** Reuses the workspace's Settings parts in a flat list or a Manage detail. */
+export function WorkspaceSettingsPaneView({ page, workspace, manage, omitKinds }: PaneProps) {
+	return <Face key={workspace} manage={manage} omitKinds={omitKinds} pane={page} workspace={workspace} />;
+}
+
 /** The face (see the file's head). */
 function Face({
 	workspace,
 	titled,
 	manage,
+	pane,
+	omitKinds,
 }: {
 	readonly workspace: WorkspaceId;
-	readonly titled: "host" | undefined;
+	readonly titled?: "host";
 	readonly manage: readonly SettingsManage[];
+	readonly pane?: PaneProps["page"];
+	readonly omitKinds?: PaneProps["omitKinds"];
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
@@ -122,7 +139,11 @@ function Face({
 	const [adding, setAdding] = useState(false);
 	// The lists below are memo parts given values made once per change of what they are made of (the rows, the kinds,
 	// the face), never of the place's `info`: a rename renders the head alone.
-	const rows = managed.kind === "ready" ? managed.rows : undefined;
+	const managedRows = managed.kind === "ready" ? managed.rows : undefined;
+	const rows = useMemo(
+		() => (omitKinds === undefined ? managedRows : managedRows?.filter((row) => !omitKinds.has(row.kind))),
+		[managedRows, omitKinds],
+	);
 	const kind = info?.kind;
 	const face = useMemo(
 		() => (pages === undefined || kind === undefined ? undefined : workspaceFaceOf(pages.get(kind)?.value)),
@@ -141,9 +162,86 @@ function Face({
 	const parent = located.kind === "ready" ? located.path.at(-2) : undefined;
 	const parentName = parent === undefined ? undefined : names.place(parent.kind, parent.name);
 	const owner = me?.kind === "person" && me.owner;
+	const things =
+		shown === undefined ? null : (
+			<KindGroups
+				desktopMenus={pane?.kind === "things" || (pi && pane === undefined)}
+				order={pane?.kind === "things" ? "flat" : "name"}
+				origins={origins}
+				idle={shown.idle}
+				locked={locked}
+				place={names.place(info.kind, info.name)}
+				rows={shown.rows}
+				workspace={workspace}
+			/>
+		);
+	const newHere =
+		shown === undefined || ready?.can.make === undefined ? null : (
+			<ActionRow
+				data={{ "data-things-new-here": "" }}
+				Icon={AddIcon}
+				label={t("newHere")}
+				onChoose={() => setAdding(true)}
+			/>
+		);
+	const inherit = offered.includes("inheritThings") ? (
+		<InheritThings parent={parentName} workspace={workspace} />
+	) : null;
+	const error = (
+		<ErrorLine
+			text={managed.kind === "failed" ? managed.error : kindsView.kind === "failed" ? kindsView.error : undefined}
+		/>
+	);
+	const add = adding ? (
+		<AddThing
+			onAdded={(added) => {
+				setAdding(false);
+				if (added.kind === "thing") links.open({ kind: "thing", workspace, thing: added.thing }, SETTINGS);
+				else links.open(added);
+			}}
+			onClose={() => setAdding(false)}
+			workspace={workspace}
+		/>
+	) : null;
+	if (pane?.kind === "manage")
+		return (
+			<div className={styles.face}>
+				<Head parent={parentName} workspace={workspace} />
+				{inherit}
+				<Manage offered={offered} workspace={workspace} />
+			</div>
+		);
+	if (pane?.kind === "things")
+		return (
+			<div className={styles.face} data-things-workspace-settings={workspace}>
+				<PageHeader Icon={SettingsIcon} title={<TitleInPlace name={pane.title} onRename={undefined} />} />
+				{error}
+				<RowHeading>{t("things")}</RowHeading>
+				<RowList data={{ "data-things-list": "" }}>
+					{things}
+					{hidden.length === 0 ? null : <HiddenHere appearance="flat" rows={hidden} workspace={workspace} />}
+					{face.share ? (
+						<ValueRow
+							data={{ "data-things-pane-share": "" }}
+							Icon={GroupIcon}
+							label={t("share")}
+							onChoose={pane.share}
+						/>
+					) : null}
+					<ValueRow
+						data={{ "data-things-pane-manage": "" }}
+						Icon={SettingsIcon}
+						label={t("manage")}
+						onChoose={pane.manage}
+					/>
+					{newHere}
+				</RowList>
+				{add}
+			</div>
+		);
 	return (
 		<div className={styles.face} data-things-workspace-settings={workspace}>
-			<SettingsUp to={parent} />
+			<SettingsUp target={{ kind: "workspace", workspace }} to={parent} />
 			{titled === "host" ? null : <Head parent={parentName} workspace={workspace} />}
 			{pi && me?.kind === "person" ? (
 				<>
@@ -155,47 +253,20 @@ function Face({
 				<>
 					<RowHeading>{t("things")}</RowHeading>
 					<RowList data={{ "data-things-list": "" }}>
-						<KindGroups
-							order="name"
-							origins={origins}
-							idle={shown.idle}
-							locked={locked}
-							place={names.place(info.kind, info.name)}
-							rows={shown.rows}
-							workspace={workspace}
-						/>
-						{pi && owner ? <PiSettingsRows section="things" /> : null}
-						{ready?.can.make === undefined ? null : (
-							<ActionRow
-								data={{ "data-things-new-here": "" }}
-								Icon={AddIcon}
-								label={t("newHere")}
-								onChoose={() => setAdding(true)}
-							/>
-						)}
+						{things}
+						{pi && owner ? <PiSettingsRows slot="things" /> : null}
+						{newHere}
 					</RowList>
-					{offered.includes("inheritThings") ? <InheritThings parent={parentName} workspace={workspace} /> : null}
+					{inherit}
 					{hidden.length === 0 ? null : <HiddenHere rows={hidden} workspace={workspace} />}
 				</>
 			)}
 			{/* The things' listing or the kinds' data refused: their words where the list would be. */}
-			<ErrorLine
-				text={managed.kind === "failed" ? managed.error : kindsView.kind === "failed" ? kindsView.error : undefined}
-			/>
+			{error}
 			{pi && owner ? <ThisPi pi={workspace} /> : null}
 			{face.share ? <ShareRows workspace={workspace} /> : null}
 			<Manage offered={offered} workspace={workspace} />
-			{adding ? (
-				<AddThing
-					onAdded={(added) => {
-						setAdding(false);
-						if (added.kind === "thing") links.open({ kind: "thing", workspace, thing: added.thing }, SETTINGS);
-						else links.open(added);
-					}}
-					onClose={() => setAdding(false)}
-					workspace={workspace}
-				/>
-			) : null}
+			{add}
 		</div>
 	);
 }
@@ -246,17 +317,11 @@ function Head({ workspace, parent }: { readonly workspace: WorkspaceId; readonly
 	if (info === undefined) return null;
 	const kind = title === undefined ? "" : text(title);
 	return (
-		<div className={styles.head} data-things-head="">
-			<span className={styles.kindIcon}>
-				<Icon />
-			</span>
-			<div className={styles.headText}>
-				<PlaceName workspace={workspace} />
-				<Text className={styles.line}>
-					{info.parent === null || parent === undefined ? kind : t("kindIn", kind, parent)}
-				</Text>
-			</div>
-		</div>
+		<PageHeader
+			Icon={Icon}
+			title={<PlaceName workspace={workspace} />}
+			subtitle={info.parent === null || parent === undefined ? kind : t("kindIn", kind, parent)}
+		/>
 	);
 }
 
@@ -295,10 +360,11 @@ export function HereRowsView({
  * shares (ignoring case: a document "plan" beside a board "Plan") gets its kind's title at its end.
  * Which groups are open is this list's own state: not stored, not in the address, gone with the face. A thing's tap
  * opens its Settings face (`tap: "settings"`, let in or not) or the thing itself (`tap: "open"`), through the view host,
- * its ⋯ its sheet: with `tap: "open"` and on a row the reader is let in on always, on any other only where its sheet
- * holds an action for the reader (no ⋯ over an empty sheet). Nothing while the kinds' data loads.
+ * its ⋯ the row actions. An anchored menu opens only where an action is available. A sheet can also show details
+ * for a row the reader is let in on or a row in a list with `tap: "open"`. Nothing while the kinds' data loads.
  */
 const KindGroups = memo(function KindGroups({
+	desktopMenus = false,
 	workspace,
 	rows,
 	locked,
@@ -308,10 +374,11 @@ const KindGroups = memo(function KindGroups({
 	idle = NONE_IDLE,
 	tap = "settings",
 }: {
+	readonly desktopMenus?: boolean;
 	readonly workspace: WorkspaceId;
 	readonly rows: readonly ManagedRow[];
 	readonly locked: LockedSeeds;
-	readonly order: "name" | "kind";
+	readonly order: "name" | "kind" | "flat";
 	readonly place: string;
 	readonly origins?: ReadonlyMap<WorkspaceId, string>;
 	/** Override things listed though not in effect (the one here the reader only manages): marked so. */
@@ -322,24 +389,41 @@ const KindGroups = memo(function KindGroups({
 	const names = useNames();
 	const openThing = useOpenThing();
 	const links = useLinks();
+	const narrow = useNarrowViewport();
+	const anchoredMenu = desktopMenus && !narrow;
 	const grouping = useKindGrouping();
 	// The thing whose row's sheet is open, by its id: its row read live, the sheet gone with it (moved, deleted).
 	const [chosen, setChosen] = useState<ThingId | undefined>(undefined);
 	// The groups folded open, by key.
 	const [unfolded, setUnfolded] = useState<ReadonlySet<string>>(NONE_UNFOLDED);
-	// The rows not let in on get a ⋯ only where their sheet holds an action: theirs are the only actions asked.
-	const unread = useMemo(() => (tap === "open" ? NO_ROWS : rows.filter((row) => !row.letIn)), [rows, tap]);
-	const actionsOf = useSheetActions(workspace, unread, tap === "open" ? "view" : "settings", locked);
+	// An anchored menu must know that an action like Override here is available before it shows its trigger.
+	const rowsToCheck = useMemo(
+		() => (anchoredMenu ? rows : tap === "open" ? NO_ROWS : rows.filter((row) => !row.letIn)),
+		[anchoredMenu, rows, tap],
+	);
+	const actionsOf = useSheetActions(workspace, rowsToCheck, tap === "open" ? "view" : "settings", locked);
 	const open = (row: ManagedRow) =>
 		tap === "open"
 			? openThing(workspace, row.thing, row)
 			: links.open({ kind: "thing", workspace, thing: row.thing }, SETTINGS);
-	const more = (row: ManagedRow, name: string): More | undefined =>
-		tap === "open" || row.letIn || Object.values(actionsOf(row)).includes(true)
+	const more = (row: ManagedRow, name: string): RowAct | undefined =>
+		(!anchoredMenu && (tap === "open" || row.letIn)) || Object.values(actionsOf(row)).includes(true)
 			? {
 					label: t("rowActions", name),
 					onChoose: () => setChosen(row.thing),
 					data: { "data-things-row-more": row.thing },
+					renderMenu: anchoredMenu
+						? (trigger) => (
+								<ThingRowMenu
+									destination="settings"
+									from={row.from === null ? place : (origins?.get(row.from) ?? "")}
+									locked={locked}
+									row={row}
+									trigger={trigger}
+									workspace={workspace}
+								/>
+							)
+						: undefined,
 				}
 			: undefined;
 	const toggle = (key: string) =>
@@ -348,7 +432,7 @@ const KindGroups = memo(function KindGroups({
 			if (!next.delete(key)) next.add(key);
 			return next;
 		});
-	if (grouping === undefined) return null;
+	if (order !== "flat" && grouping === undefined) return null;
 	const selected = chosen === undefined ? undefined : rows.find((row) => row.thing === chosen);
 	const label: RowLabel = (name, row) => {
 		if (idle.has(row.thing))
@@ -371,19 +455,40 @@ const KindGroups = memo(function KindGroups({
 			</>
 		);
 	};
-	const ordered = groupRows(rows, kindOfRow, grouping).map(({ group, rows }) => {
-		const only = rows.length === 1 ? rows[0] : undefined;
-		const name = only === undefined ? group.title : names.thing(only.kind, only.name);
-		return { group, rows, name };
-	});
+	const flat =
+		order === "flat"
+			? rows
+					.map((row) => ({ row, name: names.thing(row.kind, row.name) }))
+					.sort((a, b) => a.name.localeCompare(b.name))
+			: [];
+	const ordered =
+		order === "flat" || grouping === undefined
+			? []
+			: groupRows(rows, kindOfRow, grouping).map(({ group, rows }) => {
+					const only = rows.length === 1 ? rows[0] : undefined;
+					const name = only === undefined ? group.title : names.thing(only.kind, only.name);
+					return { group, rows, name };
+				});
 	if (order === "name") ordered.sort((a, b) => a.name.localeCompare(b.name));
-	const shared = sharedNames(ordered.map(({ name }) => name));
+	const shared = sharedNames((order === "flat" ? flat : ordered).map(({ name }) => name));
 	const kindAside = (row: ManagedRow, name: string) => {
 		const kind = names.kind(row.kind);
 		return shared.has(name.toLocaleLowerCase()) && kind !== name ? kind : undefined;
 	};
 	return (
 		<>
+			{flat.map(({ row, name }) => (
+				<ThingRow
+					aside={kindAside(row, name)}
+					data={{ "data-things-row": row.thing }}
+					key={row.thing}
+					label={label}
+					more={more}
+					name={name}
+					onOpen={open}
+					row={row}
+				/>
+			))}
 			{ordered.map(({ group, rows: things, name }) => (
 				<GroupRows
 					aside={kindAside}
@@ -434,7 +539,7 @@ const NONE_UNFOLDED: ReadonlySet<string> = new Set();
 type RowLabel = (name: string, row: ManagedRow) => ReactNode;
 
 /** A thing's row's ⋯, if it has one. */
-type RowMore = (row: ManagedRow, name: string) => More | undefined;
+type RowMore = (row: ManagedRow, name: string) => RowAct | undefined;
 
 /**
  * A group's rows: its one thing's row (`aside` at its end: its kind's title where its name is shared), else the group's
@@ -568,9 +673,11 @@ function kindOfRow(row: ManagedRow): KindName {
 const HiddenHere = memo(function HiddenHere({
 	workspace,
 	rows,
+	appearance = "group",
 }: {
 	readonly workspace: WorkspaceId;
 	readonly rows: readonly ManagedRow[];
+	readonly appearance?: "flat" | "group";
 }) {
 	const { t } = useMessages(page);
 	const names = useNames();
@@ -582,17 +689,22 @@ const HiddenHere = memo(function HiddenHere({
 	const hide = ready?.can.hide;
 	const action = useAction(ready);
 	const [open, setOpen] = useState(false);
+	const entry = (
+		<ValueRow
+			data={{ "data-things-hidden-open": "" }}
+			Icon={VisibilityOffIcon}
+			label={t("disabledHere")}
+			value={String(rows.length)}
+			onChoose={() => setOpen(true)}
+		/>
+	);
 	return (
 		<>
-			<RowList data={{ "data-things-hidden-here": String(rows.length) }}>
-				<ValueRow
-					data={{ "data-things-hidden-open": "" }}
-					Icon={VisibilityOffIcon}
-					label={t("disabledHere")}
-					value={String(rows.length)}
-					onChoose={() => setOpen(true)}
-				/>
-			</RowList>
+			{appearance === "flat" ? (
+				entry
+			) : (
+				<RowList data={{ "data-things-hidden-here": String(rows.length) }}>{entry}</RowList>
+			)}
 			{open ? (
 				<RowSheet
 					data={{ "data-things-hidden-sheet": "" }}
@@ -647,7 +759,7 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 				{t("thisPi")} · {t("ownersOnly")}
 			</RowHeading>
 			<RowList data={{ "data-things-this-pi": "" }}>
-				<PiSettingsRows />
+				<PiSettingsRows slot="this-pi" />
 				<AllPeopleRow />
 				<AllGroupsRow pi={pi} />
 				<AllLinksRow />
@@ -656,9 +768,10 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 	);
 }
 
-function PiSettingsRows({ section }: { readonly section?: "things" }) {
+/** The plugins' `PiSettings` rows of `slot`, in order. */
+function PiSettingsRows({ slot }: { readonly slot: PiSetting["slot"] }) {
 	const rows = useRegistry(PiSettings) ?? [];
-	return rows.filter((row) => row.section === section).map(({ key, component: Row }) => <Row key={key} />);
+	return rows.filter((row) => row.slot === slot).map(({ part, component: Row }) => <Row key={part} />);
 }
 
 /**

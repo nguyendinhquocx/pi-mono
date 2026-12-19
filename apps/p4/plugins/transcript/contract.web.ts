@@ -104,6 +104,53 @@ export type SessionComposerHandle = ComposerHandle & {
 export const SessionComposer = transcriptWeb.component<SessionComposerProps>("session-composer");
 
 /**
+ * What the session composer's footer row shows, each part its own element: `pickers` (the model and thinking pickers,
+ * or the choice as text for a reader who may not change it), `location` (where the conversation works: the sessions
+ * plugin's `SessionLocation` as a computer icon, a press moving it for a holder of Configure), `figures` (the context's
+ * use and the conversation's cost), and `BuiltIn`, the built-in row, for a replacement to fall back on.
+ */
+export type ComposerFooterViewProps = {
+	readonly pickers: ReactNode;
+	readonly location: ReactNode;
+	readonly figures: ReactNode;
+	readonly BuiltIn: ComponentType<ComposerFooterViewProps>;
+};
+
+/**
+ * The session composer's footer row (the built-in: the pickers at its start, the location and the figures at its end).
+ * A replacement draws the parts it wants where it wants them, or renders `BuiltIn` with a part left out
+ * (`<BuiltIn {...props} location={null} />`).
+ */
+export const ComposerFooterView = transcriptWeb.component<ComposerFooterViewProps>("composer-footer-view");
+
+/**
+ * What an answer's foot gets, the whole row under a finished answer: the data to draw it from (`answer`: its key and
+ * its Markdown as the agent wrote it, mentions in their written form, what Copy copies; `time`: when it was answered,
+ * `dateTime` for a `<time>` and `label` in the reader's words, `null` where an entry has none; `quote`: quotes it into
+ * the host's composer, `null` where the host offers no quoting; `arrived`: it was written in while it showed, so the
+ * built-in foot fades in after its last letter), the built-in pieces drawn from that data (`copy`, Elanor's copy button
+ * with its tooltip; `quoteButton`; `timeNode`), and `BuiltIn`, the built-in foot. The foot's element, its spacing
+ * from the text above and its layout are its own: nothing around it adds any.
+ */
+export type AnswerFootProps = {
+	readonly answer: { readonly key: string; readonly markdown: string };
+	readonly time: { readonly dateTime: string; readonly label: string } | null;
+	readonly quote: (() => void) | null;
+	readonly arrived: boolean;
+	readonly copy: ReactNode;
+	readonly quoteButton: ReactNode | null;
+	readonly timeNode: ReactNode | null;
+	readonly BuiltIn: ComponentType<AnswerFootProps>;
+};
+
+/**
+ * The row under a finished answer in every transcript (the built-in: Copy and Quote at its start, the time at its end,
+ * a large gap under the text, fading in after a written-in answer's last letter). A replacement draws the whole row:
+ * from the data, from the pieces, or `BuiltIn` with a piece left out (`<BuiltIn {...props} quoteButton={null} />`).
+ */
+export const AnswerFoot = transcriptWeb.component<AnswerFootProps>("answer-foot");
+
+/**
  * What the composer is placed with. Layout for the placing view: the composer fills its place, its field's frame on
  * the place's edges, as Elanor's composer lines up with the content around it. `--transcript-composer-hang: 1`
  * (inherited) on a place with room at its sides hangs the field out of it by its text inset (Elanor's `--composer-hang`
@@ -138,8 +185,8 @@ export type ComposerProps = {
 	/**
 	 * The slots of `ComposerParts` it takes: by default all, in a session and on a new-session screen alike (each part
 	 * decides from `where` whether it works there); an app's own composer picks. Outside a session,
-	 * taking `attach` holds files as pending chips until the send, which uploads them into the session it makes
-	 * (`FilesAtSend`): a new-session screen's.
+	 * taking `attach` holds files as pending chips until the send, which hands them over with the message to the session
+	 * it makes (`HandOver`): a new-session screen's.
 	 */
 	readonly slots?: readonly ComposerPart["slot"][] | undefined;
 	/** The empty field's words: by default "Message Pi…" (a subagent's composer names it). */
@@ -153,11 +200,13 @@ export type ComposerProps = {
 	 * field. Until it settles the message lives only in the page (a page load before then loses it). A message holding
 	 * files still uploading leaves the field too, and is sent once they landed, as their mentions (one failing puts it
 	 * back); one holding a failed upload is not sent. While it waits for its files, the composer says so above the
-	 * field with their progress. Outside a session, a message holding pending files (see `slots`) comes with `files`:
-	 * the send uploads them into the session it makes and sends what `files.upload` answers instead of `parts` (which
-	 * name each file by its name). Read at send time: a new function each render is fine.
+	 * field with their progress. Outside a session (no `where.session`: a new-session screen), every send comes with
+	 * `handOver`: the host makes the session and hands the message over to it (`HandOver`), with its held files (see
+	 * `slots`; `parts` name each by its name); a refusal before the handover puts it back here, its files held again,
+	 * and an answer without one counts as sent (its held files let go). Read at send time: a new function each render
+	 * is fine.
 	 */
-	readonly send: (parts: readonly SendPart[], how: SendHow, context: Context, files?: FilesAtSend) => Promise<unknown>;
+	readonly send: (parts: readonly SendPart[], how: SendHow, context: Context, handOver?: HandOver) => Promise<unknown>;
 	/**
 	 * Given while the agent works and the person may stop it: Stop replaces Send while the field is empty, and Escape
 	 * stops then (not while something is written). Read when pressed, as `send`.
@@ -209,15 +258,15 @@ export type SendHow = { readonly whenBusy: WhenBusy; readonly to: SendTo };
 export type ComposerChat = { readonly on: boolean; readonly toggle: () => void };
 
 /**
- * A send's files still to upload (a composer outside a session that attaches: `ComposerProps.slots`): `upload` uploads
- * them through the composer's `attach` parts where `where` writes (the session the send made, its conversation), their
- * progress said above the field, and answers the message's parts with each file as its mention; it throws once one
- * failed or nothing attaches there (the composer then puts the message back with its files pending again, the failure
- * said on them), and `context`'s end ends it.
+ * Hands a send of a composer outside a session over to `session`, the session the send made (`ComposerProps.send`):
+ * from then on the page sends it as that session's main conversation's first message, whatever shows, and the message
+ * has left the composer for good. It shows in that conversation's transcript while on its way; its held files upload
+ * into that session (where the conversation works) as soon as its main conversation is known, beside its worker's
+ * start, their progress and failures that conversation's composer's; a send its composer makes meanwhile goes after
+ * it; a failure puts it back into that conversation's draft with why (back into this composer while the session's
+ * main conversation isn't known: the session gone, its hold failed). Only the first call counts.
  */
-export type FilesAtSend = {
-	readonly upload: (where: MentionWhere, context: Context) => Promise<readonly SendPart[]>;
-};
+export type HandOver = (session: SessionId) => void;
 
 /** What a placing view can do with the composer it placed. */
 export type ComposerHandle = {
@@ -945,7 +994,7 @@ export type ComposerButtonProps = {
 
 /**
  * How a file attached in the composer uploads where the composer's conversation works (an `attach` part's report; a
- * composer outside a session holds its files and uploads them at its send, through the session it made: `FilesAtSend`):
+ * composer outside a session holds its files and hands them over at its send, to the session it made: `HandOver`):
  * `upload` sends `file`, calling `progress` with the bytes sent so far, and answers the mention the file's chip becomes
  * once it landed, or why it failed, in the reader's words, short ("connection lost"; the composer says "<name> didn't
  * upload: <why>."); it rejects only once `signal` aborts it (the chip removed), and an aborted upload never lands.
@@ -970,7 +1019,7 @@ export type AttachReport =
 
 /**
  * What an `attach` part's component is rendered with, inside the composer while it shows (and where a send outside a
- * session uploads its files: `FilesAtSend`): where the composer writes, and where the part reports how files attach
+ * session uploads its handed files: `HandOver`): where the composer writes, and where the part reports how files attach
  * there (`none` outside a session, with no machine, without Use). `report` keeps its identity.
  */
 export type AttacherProps = {
@@ -1016,10 +1065,10 @@ export type TextItem = {
  * or `spaces` is reported and left out.
  */
 export type ComposerPart =
-	| { readonly slot: "controls"; readonly part: string; readonly button: ComponentType<ComposerButtonProps> }
-	| { readonly slot: "footer"; readonly part: string; readonly button: ComponentType<ComposerButtonProps> }
-	| { readonly slot: "below"; readonly part: string; readonly button: ComponentType<ComposerButtonProps> }
-	| { readonly slot: "attach"; readonly part: string; readonly attacher: ComponentType<AttacherProps> }
+	| { readonly slot: "controls"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "footer"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "below"; readonly part: string; readonly component: ComponentType<ComposerButtonProps> }
+	| { readonly slot: "attach"; readonly part: string; readonly component: ComponentType<AttacherProps> }
 	| {
 			readonly slot: "suggestions";
 			readonly part: string;
@@ -1030,10 +1079,12 @@ export type ComposerPart =
 	  };
 
 /** Every plugin's composer parts, by part name in plugin order (the first wins a name; a second is reported). */
+// 2: the button slots' `component` (it was `button`).
+// 3: the `attach` slot's `component` (it was `attacher`).
 export const ComposerParts = transcriptPlugin.registry<
 	readonly ComposerPart[],
 	ReadonlyMap<string, TableItem<ComposerPart>>
->("composer-parts", { version: 1 });
+>("composer-parts", { version: 3 });
 
 /** Contributes `part` to every composer that takes its slot. */
 export function composerPart(self: FacetSelf, part: ComposerPart): void {

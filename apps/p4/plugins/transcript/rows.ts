@@ -10,7 +10,7 @@ import { ChatEntry } from "@earendil-works/p4/v1/sessions";
 import type { AssistantMessage, EntryRecord, TranscriptItem } from "@earendil-works/p4/v1/web";
 import type { EntryId } from "@earendil-works/pi-durable";
 import { isStandalone, listedArgs, listedCalls, type Standalone } from "./cards.ts";
-import { answerOf, entryTime } from "./content.ts";
+import { answerOf, contextText, entryTime } from "./content.ts";
 import type { NestedCall } from "./contract.web.ts";
 import { type Detail, groupsNotes } from "./detail.ts";
 import { type LiveSlices, showsQueuedInput } from "./live-store.ts";
@@ -130,7 +130,14 @@ export type Row =
 	| { readonly kind: "nested"; readonly key: string; readonly call: CallRef; readonly toolCall: string }
 	/** Another plugin's entry kind, drawn by its renderer (or its model message). */
 	| { readonly kind: "entry"; readonly key: string; readonly entry: EntryRecord }
-	| { readonly kind: "marker"; readonly key: string; readonly entry: EntryRecord; readonly marks: MarkerKind }
+	| {
+			readonly kind: "marker";
+			readonly key: string;
+			readonly entry: EntryRecord;
+			readonly marks: MarkerKind;
+			/** The committed text this marker can open. Checked once, not every time the row scrolls into view. */
+			readonly view?: "summary" | "note" | undefined;
+	  }
 	/** An answer that failed: its error, as a notice. */
 	| { readonly kind: "failed"; readonly key: string; readonly entry: EntryRecord };
 
@@ -157,6 +164,8 @@ export type TailRow =
 	/** The answer being written; `alone`: it stands where the run's line waited, that line's key. */
 	| { readonly kind: "streaming"; readonly key: string; readonly alone: string | undefined }
 	| { readonly kind: "queued"; readonly key: string; readonly item: number }
+	/** The reader's message handed into the conversation, on its way (`handed-sends.tsx`): its send's id. */
+	| { readonly kind: "handed"; readonly key: string; readonly id: string }
 	/** A compaction running: its Durable task, which its Cancel names. */
 	| { readonly kind: "compacting"; readonly key: string; readonly task: number }
 	| { readonly kind: "run-failed"; readonly key: string }
@@ -315,14 +324,27 @@ export function committedRows(
 			case KNOWN.compaction: {
 				activity.flush();
 				const key = afterKey("cmp", rows.at(-1)!.key);
-				rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks: "compacted" })));
+				rows.push(
+					cache.row(key, [entry], () => ({
+						kind: "marker",
+						key,
+						entry,
+						marks: "compacted",
+						view: contextText(entry) === undefined ? undefined : "summary",
+					})),
+				);
 				break;
 			}
 			case KNOWN.reset: {
 				activity.flush();
 				const key = `m:${entry.id}`;
-				const marks = entry.model === undefined ? "reset" : "handoff";
-				rows.push(cache.row(key, [entry], () => ({ kind: "marker", key, entry, marks })));
+				rows.push(
+					cache.row(key, [entry], () =>
+						contextText(entry) === undefined
+							? { kind: "marker", key, entry, marks: "reset" }
+							: { kind: "marker", key, entry, marks: "handoff", view: "note" },
+					),
+				);
 				break;
 			}
 			default: {

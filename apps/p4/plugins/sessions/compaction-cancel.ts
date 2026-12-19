@@ -6,9 +6,9 @@
 // as for any aborted one. A blocking one is the run's own: its generation waits for it, and aborted alone it fails the
 // run ("Compaction was aborted"), so the conversation is stopped instead, as Stop stops it (the run shows "Stopped"; a
 // compaction asked by hand stops with it, a background one goes on, as with any Stop). A Cancel that arrives just as a
-// blocking one ends (between the live read and the stop) acts as a Stop pressed a moment late: the summary is kept and
-// the run stops; rare, and accepted. An automatic one cancelled may start again at the run's next step, as in pi's
-// coding agent.
+// blocking one ends (between the live read and the stop, which first waits for the harness's parts) acts as a Stop
+// pressed a moment late: whatever runs then stops, as a Stop does. An automatic one cancelled may start again at the
+// run's next step, as in pi's coding agent.
 
 import type { Context } from "@earendil-works/p4/v1";
 import { type ConversationKey, conversationId } from "@earendil-works/p4/v1/harness";

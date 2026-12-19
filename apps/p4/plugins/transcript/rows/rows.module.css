@@ -94,6 +94,52 @@
 	white-space: nowrap;
 }
 
+/* A settled context marker's words as its button (`marker-row.tsx`): Elanor's Label, quiet until hovered, its chevron
+ * after the words saying it opens elsewhere, as a run's line's does. */
+.markerPress {
+	margin: 0;
+	padding: 0;
+	border: 0;
+	border-radius: var(--semantic-dimension-radius-small);
+	background: none;
+	color: inherit;
+	font: inherit;
+	cursor: pointer;
+	transition: color var(--semantic-transition-feedback);
+}
+
+.markerPress:hover {
+	color: var(--semantic-color-text-primary);
+}
+
+.markerPress:focus-visible {
+	outline: var(--semantic-dimension-border-width-focus-halo) solid var(--semantic-color-focus-halo);
+	outline-offset: 0;
+}
+
+.markerPress > svg.markerChevron {
+	margin-inline: var(--semantic-dimension-space-gap-x-small) 0;
+}
+
+/* Below one line's room in the transcript (a narrow phone, large text), the button drops Elanor's rules and wraps its
+ * words instead of cutting them short. */
+@container (inline-size < 20rem) {
+	.marker:has(> .markerPress)::before,
+	.marker:has(> .markerPress)::after {
+		content: none;
+	}
+
+	.marker:has(> .markerPress) {
+		justify-content: center;
+		text-align: center;
+	}
+
+	.marker > .markerPress {
+		white-space: normal;
+		overflow-wrap: anywhere;
+	}
+}
+
 .thinking {
 	margin: 0;
 	color: var(--semantic-color-text-secondary);
@@ -139,9 +185,16 @@
 
 .saidText,
 .agentText,
-.saidTime {
+.saidTime,
+.answerTime {
 	-webkit-user-select: text;
 	user-select: text;
+}
+
+/* Use the same muted colour as the session times in the coding rail. */
+.saidTime,
+.answerTime {
+	color: color-mix(in oklab, var(--semantic-color-text-secondary) 88%, var(--semantic-color-background-canvas));
 }
 
 /* Keeps the message's line breaks; the bubble sets the font and wraps long words. */
@@ -221,6 +274,8 @@
 	justify-content: space-between;
 	gap: var(--semantic-dimension-space-gap-small);
 	margin-block-start: var(--semantic-dimension-space-padding-large);
+	/* Line up the time with Message.Info inside the reader's bubble. */
+	padding-inline-end: var(--semantic-dimension-space-padding-x-large);
 	color: var(--semantic-color-icon-secondary);
 }
 
@@ -241,11 +296,9 @@
 }
 
 .answerTime {
-	color: var(--semantic-color-text-secondary);
 	font: var(--semantic-typography-ui-tertiary);
+	font-variant-numeric: tabular-nums;
 	white-space: nowrap;
-	-webkit-user-select: text;
-	user-select: text;
 }
 
 /*

@@ -8,13 +8,13 @@ server and worker side.
 | Host | Sessions plugin (`plugins/sessions/`) | Transcript plugin (`plugins/transcript/`) |
 | --- | --- | --- |
 | server | `session.ts` the workspace kind; `agent-thing.ts` the agent thing over `store.ts`/`tables.ts`; `session-access.ts` (`SessionAccess`); `own-agent.ts` (the worker's object), `first-message-name.ts` (its naming); `facts.ts` (row facts); `start-pass.ts`, `sweep.ts`; `defaults.ts`; `presence.ts` (`SessionPresence`, `SessionHere`: who is here) | – |
-| worker | `holding.ts` (what the agent holds, and the session's objects: its `Workspace` and agent thing, held as its worker; a list published only while both are live), `tools.ts` (the agents' tools on session defaults: make, config and configure), `session-tools.ts` (on the session: make, config, configure, archive, its `location` moving the agents from their next run, its `session` reading and editing another session), `settings.ts` (what it follows), `reporter.ts` (what it reports), `naming.ts` (the session's name from its first input), `start.ts`, `stop.ts` (a Stop counted, then aborted); `agent-conversation.ts`: `AgentConversation`, one follow per conversation | – |
+| worker | `holding.ts` (what the agent holds, and the session's objects: its `Workspace` and agent thing, held as its worker; a list published only while both are live), `tools.ts` (the agents' tools on session defaults: make, config and configure), `session-tools.ts` (on the session: make, config, configure, archive, its `location` moving the agents from their next run, its `session` reading and editing another session), `settings.ts` (what it follows), `reporter.ts` (what it reports), `naming.ts` (the session's name from its first input), `start.ts`, `stop.ts` (a Stop counted, then aborted); `agent-conversation.ts`: `AgentConversation`, one follow per conversation; `session-control.ts`: `SessionControl` (server code's send, a conversation's newest answers, a Stop) | – |
 | page | `web.tsx`, `session-mark.tsx`, `status.ts` (`markOf`); the folder picker `location-picker.tsx` (`LocationPicker`, the start screen's pill its `look="phrase"`), its page in the command menu `location-page.tsx` (its query read by `location-query.ts`), its words `location-words.tsx`; `session-location.tsx` (`SessionLocation`); `defaults-form.tsx` (the session defaults' rows) | `Transcript`, `SessionComposer`, `Composer`, `SenderLine`, `WorkingMark`, `AttachDrop`, `toolCard`, `entryRenderer`, `composerPart` (`ComposerParts`); the view `pi.transcript.session` |
 
-The plugin's API is its contract files: `SessionWorkspace`, `AgentKind`, `ReadAt`, `SessionSummary` and
-`AgentConversation` come through `/v1/sessions`, `useMainConversation` and `useSessionAgent` through `/v1/web/sessions`,
-`modelOfferedCheck` through `/v1/server/sessions`, `placeOf`, `stopConversation` and `emptyQueue` through
-`/v1/worker/sessions`;
+The plugin's API is its contract files: `SessionWorkspace`, `AgentKind`, `ReadAt`, `SessionSummary`,
+`AgentConversation` and `SessionControl` come through `/v1/sessions`, `useMainConversation` and `useSessionAgent`
+through `/v1/web/sessions`, `modelOfferedCheck` through `/v1/server/sessions`, `placeOf`, `stopConversation` and
+`emptyQueue` through `/v1/worker/sessions`;
 `conversationKey` is the harness plugin's (`/v1/harness`).
 
 **The main conversation** is a choice on the agent thing (target §9, "Who is main"): A's `main`, written by the
@@ -147,14 +147,17 @@ model choice and whether it is archived, by key), the one way a subagent is view
 and gives what it shows its opener (`OpenConversationProvider`, `useOpenConversation`: a subagent's tab); the session's
 own view gives none, so it opens no subagent. `SessionLocation` takes the subagent's `conversation`.
 
-A Stop (`stop.ts`, `stopConversation`) is a commit counting it in the conversation's `pi.sessions.stops`
-(`StopsDoc`), then Durable's abort, then a commit keeping the people's typed messages it withdrew (the abort answers
-them once the run stopped) in `pi.sessions.returns` (`ReturnsDoc`) for their senders' composers, all three in a context
-of its own with no deadline (until done or the harness closes; the caller's context bounds only its wait), so a Stop
-call cancelled after the abort's commit emptied the queue still writes the record; an archive's empties what stays queued
-after it (`emptyQueue`). A person's Stop (`AgentConversation.abort`) and an archive's (the subagents'
-follower) go through it, so the subagents' carriers report a stop that ended several inputs once (target §9,
-"Subagents"); the main agent's own `stop` of a subagent aborts directly, quieted.
+A Stop (`stop.ts`, `stopConversation`) waits for the harness's parts (Durable's abort resumes the whole harness, and
+another conversation's pending work would run before its tools are installed; a caller cancelled during that wait
+starts nothing), then is a commit counting it in the conversation's `pi.sessions.stops` (`StopsDoc`), then Durable's
+abort, then a commit keeping the people's typed messages it withdrew (the abort answers them once the run stopped) in
+`pi.sessions.returns` (`ReturnsDoc`) for their senders' composers, all three in a context of its own with no deadline
+(until done or the harness closes; the caller's context bounds only its wait), so a Stop call cancelled after the
+abort's commit emptied the queue still writes the record. A Stop stops whatever runs when it lands: one that arrives
+just after its run ended stops the next one, if any. A person's Stop (`AgentConversation.abort`), an archive's (the
+subagents' follower, which then empties what stays queued, `emptyQueue`), a blocking compaction's Cancel and
+`SessionControl.stop` go through it, so the subagents' carriers report a stop that ended several inputs once (target
+§9, "Subagents"); the main agent's own `stop` of a subagent aborts directly, quieted.
 
 ### Reaching the worker
 
@@ -186,6 +189,39 @@ host.serve(
 	},
 	{ admit: admitBySessionAccess(AgentConversation) },
 );
+```
+
+### Server code and a session
+
+Server code acts on a session for others through `SessionControl { session }` (`/v1/sessions`,
+`session-control.ts`), served on the session's worker for the server alone, which decided whom it acts for (a person's
+own message and Stop go through `AgentConversation`, as the person):
+
+- `send({ conversation?, text, author, entry?, requestId, whenBusy? })` puts an input in front of the agent (a
+  widget's send, a webhook's news): `SessionHarness.submit`, waiting for the harness, the sender block from `author`.
+- `answer({ conversation?, entries? })` reads the final answers among the conversation's newest `entries` entries (1 by
+  default, at most 100; an entry is an input, an assistant message, a tool result or a system entry), oldest first,
+  with whether it works, in one commit: never starting anything.
+- `stop({ conversation? })` is a person's Stop (`stopConversation`: counted, people's queued messages kept for their
+  composers) when a run is under way; `{ stopped: false }` and nothing waited for when none runs. Every Stop waits for
+  the harness's parts first (`stop.ts`): Durable's abort resumes the whole harness, and another conversation's work
+  would otherwise run before its tools are installed.
+
+The main conversation when `conversation` is left out; every call is refused once the session's work ended. For
+`send`, the author is the caller's decision: `{ kind: "plugin", plugin, name }` for the plugin's own news, a person
+only where the plugin took them from their own signed-in call. `entry` places the input as the plugin's own entry
+kind, drawn by its `entryRenderer` as that author's message (target §6, "Who sent an input"; recipes.md "I want to put
+an input in front of a session's agent from server code"). Reach it as the server through `ServerRuntime`'s host:
+
+```ts
+// html-widgets/sends.ts: a widget's send, by the person whose signed-in frame sent it
+await host.root(async (root) =>
+	(await root.get(SessionControl, { session })).send({
+		text: tag("widget-send", { widget, name, version: String(version) }, json), // its values and markup escaped
+		author: { kind: "person", person: principal.person, name: principal.name },
+		entry: { kind: WidgetSend.kind, data: { widget, name, version, json } },
+		requestId: `${widget}:${requestId}`, // per widget: one widget's send never passes for another's
+	}, root), ctx);
 ```
 
 ### Reports, the start pass
@@ -330,8 +366,17 @@ being written stays plain to avoid running the highlighter on each delta. A clos
 block settles; if the answer ends without a closing fence, the last line can remain plain. An answer of only thinking
 has no answer row: its run's line reports it shown (`answeredAt`), as the read mark counts it an answer. Where the conversation changed, a `marker` row
 (Elanor's `Marker`): between rules for the context (compacted, handed off, begun anew), at the start for a stop.
-A `pi.reset` entry with a model message marks “Context handed off”, one without it “New context”
-(`rows/marker-row.tsx`). Neither a handoff note nor a compaction summary appears in the transcript: both are for the model.
+A `pi.reset` entry with a note marks “Context handed off”, one without it “New context” (`rows/marker-row.tsx`).
+The transcript never prints the note or a compaction summary. A completed compaction's or a handoff's marker is
+itself a button, its words and a chevron, as a run's line is (`useOpenContext`, `steps-sheet.tsx`): in a session with
+tabs it opens the committed text in a read-only tab, on a phone in a sheet over the transcript, as the steps view opens.
+A live "Compacting context…" and an empty reset have no press. Each tab names the original
+conversation and entry in its address, not the current main conversation or the tool call. Opening the same entry
+again focuses its tab. The title uses the entry id (unique across the session, not a count of summaries) to tell
+tabs apart without loading their contents. The tab takes the text from the entries the transcript already holds (the
+page's model of that conversation), so opening it from its marker asks the worker for nothing; only an entry no model
+holds (a tab restored after a reload, one further back than the loaded pages) is read, just that entry, with the
+conversation's Read tick.
 A picture in a message or a call's result opens the transcript's picture viewer (Elanor's `ImageViewer`,
 `picture-viewer.tsx`; one per transcript and per steps view, outside the rows) as a sheet, so Back closes it; it steps
 through that message's or result's pictures, also those its grid counts instead of showing. A picture whose bytes
@@ -400,9 +445,15 @@ the reader scrolled away from the end; a press glides to the end (`list/glide.ts
 in `movement.scroll`'s time, at once under reduced motion), keeps the focus where it was, and the button stays for a
 press and a release once there. Rows changing above the reader keep the first visible row in place, by the list's own hand in every browser
 (`overflow-anchor: none`: Chromium's anchoring keeps no row after a jump into rows not drawn yet). Under the reader's
-gesture (a finger or the mouse down, a fling's, wheel's or key's scroll still going), a correction is a transform of the
-rows, written to the position once the scroll settles, or at once near the edge it would push the rows past: Safari
-scrolls on its own thread, and a position written meanwhile is undone by the scroll's next step. The first row (the edge)
+gesture (a finger or the mouse down, a fling's, wheel's or key's scroll still going) nothing writes the position: Safari
+scrolls on its own thread, and a position written meanwhile is undone by the scroll's next step (the rows jump by it and
+back). While earlier entries may still come, the list keeps a reserve above its first row (`RESERVE`): a row growing
+above the reader (an earlier page arriving among them) takes from it and a row shrinking adds to it, so the rows on
+screen stay with no write; once the gesture settled one write puts the reserve back to its size and keeps the view (a
+view resting in it goes to the first row), and with the conversation's start loaded it goes. A correction the reserve
+can't take is a transform of the rows, written once the scroll settles. The gesture settles once no scroll came for
+150 ms and two frames after that; a timer or frame a long task held back waits again (`list/gesture.ts`), since the
+input held back by the task comes after it. The first row (the edge)
 is never the anchor: it stays first as an earlier page arrives below it, and a reader kept by it at the top would be
 carried page by page to the conversation's start. The rows kept are known by their `data-scroll-anchor` (a message by
 its entry, a run's row by its last step), never by their element alone: a run's row is keyed after the row before it, so
@@ -484,15 +535,22 @@ first visible row's next two rows are kept as fallbacks, for a row that leaves (
   one holding an upload the code before a plugin reload started sends nothing and says to wait or remove it; while a
   send waits on its files, an information notice above the field says so with how far they went. Outside a session (the
   coding app's start screen; the composer takes every slot there too), files are held instead (`DraftUploads.hold`):
-  pending chips with their name and size, nothing uploaded while the place or location may change; a send holding them
-  gives the host's `send` its fourth argument, `files` (`FilesAtSend`), whose `upload(where, ctx)` the host calls once
-  it made the session: the page renders the `attach` parts at that session (`files-at-send.tsx`, a page hold, so the
-  send goes on when the composer goes: the person may leave the start screen), uploads the files
-  there (the first failure answers at once, a later attempt or the context's end cancels one) and answers the parts with
-  them as mentions; any failure of the send puts the message back with the files held again (a failed one negative), and
-  the failures' Retry sends again. A failed upload or held file the code before a plugin reload had says to attach it
-  again (no Retry: that code never had the file); a held-files send under way when the transcript plugin's code is replaced
-  comes back with those words, its upload aborted. The notices and the waiting line are read from the draft's data by the
+  pending chips with their name and size, nothing uploaded while the place or location may change. Every send there
+  gives the host's `send` a fourth argument, `handOver` (`HandOver`): the host makes the session and hands the message
+  over to it, and from then on the page sends it (`handed-sends.tsx`, a page hold, so the send goes on when the
+  composer goes), whatever shows; a refusal before the handover puts the message back with its files held again. A
+  handed send waits for the session's main conversation (the session's own hold, from the server), then belongs to
+  that conversation's draft: its held files go over into that draft's uploads (`Deferred.handOver`,
+  `DraftUploads.adopt`) and upload through the `attach` parts the page renders at the session while its worker starts,
+  their progress, failures and Retry that draft's; the message shows in that conversation's transcript while on its
+  way (a `handed` tail row, faded, "Uploading files…" then "Sending…"; while the conversation still loads, in the
+  list's own layout under the start's edge), and is submitted once its files landed and the conversation is held with
+  Send; a failure puts it back into that conversation's draft with why (back into the composer it came from while the
+  main conversation isn't known: the session gone, its hold failed). The session's composer sends what the person
+  writes meanwhile once every message handed into its conversation settled (`handedOut`): the two never race for the
+  worker. A failed upload or held file the code before a plugin reload had says to attach it again (no Retry: that code
+  never had the file); a handed send under way when the transcript plugin's code is replaced comes back not sent, once
+  its files settled (into the start screen's draft with those words while they were still held there). The notices and the waiting line are read from the draft's data by the
   running code, against its own jobs. Upload chips are never stored (`draft.ts`: while a draft holds one, the draft as
   the composer holds it is page state beside the stored words), so a page load drops them.
 - `TranscriptColumn`: the conversation's column (`column.tsx`, `column.module.css`, Max's Transcript spec, "Column"),
@@ -560,8 +618,8 @@ await feed!.submit({ parts: [text], whenBusy: "steer", requestId: uuidv7() }, ct
 A request id is its sender's own, a new `uuidv7()` (`/v1`) per input: a retry with the same id sends once. The server and the session's own worker may
 hold worker objects (the route and `admitBySessionAccess` admit them; the start pass holds `SessionStart`), but an input has an
 author, so `submit` refuses them; agents' inputs go through `SessionHarness.submit` with an author of their own, and
-server code's (a widget's send, a webhook) through the harness's `SessionInputs` (harness.md, "Inputs from server
-code").
+server code's (a widget's send, a webhook, another session's agent's message) through `SessionControl` ("Server code
+and a session").
 
 **Who sent an input:** the feed records the admitted person as the input's author: Durable's entry `pi.harness.input`
 (`INPUT_ENTRY`) with `{ author, mentions? }` (`InputAuthor`: a person, another session's agent, a subagent's report, an

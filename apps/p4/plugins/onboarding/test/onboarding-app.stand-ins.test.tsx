@@ -1,18 +1,19 @@
 // The onboarding app's shell (`onboarding-app.tsx`, `frame.tsx`) drawn by the page host at home on page stand-ins, the
 // owner's progress served as the server would: a person who isn't an owner told so; the address with no track opening
 // the coding track at what a Pi is made of (no first screen); a track alone corrected in place to where its owner left it (its first step when new or finished); Next
-// and Back history steps, each step reached recorded on the server, never the end (its final press is the step view's);
+// and Back history steps (the arrows too, Right only while Next is pressable, both the field's while typing), each step reached recorded on the server, never the end (its final press is the step view's);
 // a thing step's hero in its slot until its sentence could be read, then the step's control in its place, Next waiting
-// until then; Next pressable at once, a step not made yet too, but on the provider step, which waits for a provider
-// and a model; a talking step with no head. Home's lockup and building logo are stand-ins
+// until then, and placed once (Back, then Next, shows it in place); Next pressable at once on a step with nothing to
+// make, waiting on a gated one (a provider and a model, the session) until it holds; a step past a gate that doesn't
+// hold gone back to in place; a talking step with no head. Home's lockup and building logo are stand-ins
 // here (Home's own tests draw them).
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
 import { isDeepStrictEqual } from "node:util";
-import { allow, constant, BACKGROUND_CONTEXT as context, ordered } from "@earendil-works/p4/v1";
+import { allow, constant, BACKGROUND_CONTEXT as context, type EpochMs, ordered } from "@earendil-works/p4/v1";
 import { ListedProvider, ModelProviderV5, SessionModels } from "@earendil-works/p4/v1/providers";
-import { FIRST_DEFAULTS, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import { AgentKind, FIRST_DEFAULTS, SessionDefaultsKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
 import { ids } from "@earendil-works/p4/v1/testing";
 import {
 	type PageStandIns,
@@ -76,6 +77,14 @@ const CONNECTED: readonly StandInThing[] = [
 	{ thing: ids.thing("defaults"), kind: SessionDefaultsKind.name, name: "Session defaults", ticks: ["read", "edit"] },
 ];
 
+/** The tour's session, live, its agent living in it. */
+const LIVE: StandInPlace = {
+	workspace: session,
+	kind: SessionWorkspace.name,
+	name: "My first session",
+	things: [{ thing: ids.thing("agent", AgentKind), kind: AgentKind.name, name: "Agent", ticks: ["read"] }],
+};
+
 /** Global's defaults, naming the provider's model when `model`, else none. */
 function defaults(model: boolean): StandIn {
 	const value = model
@@ -93,6 +102,7 @@ function defaults(model: boolean): StandIn {
  */
 function onboarding(tracks: readonly TrackProgress[]): StandIn {
 	const value = standInValue<TrackProgress[]>([...tracks]);
+	const startedAt = standInValue<EpochMs | null>(null);
 	const changed = (track: TrackProgress["track"], change: (row: TrackProgress) => TrackProgress) => {
 		const row = value.value.find((each) => each.track === track) ?? {
 			track,
@@ -108,6 +118,7 @@ function onboarding(tracks: readonly TrackProgress[]): StandIn {
 				Onboarding,
 				(_params, _principal, _admitted, self) => ({
 					tracks: value.watch(self),
+					startedAt: startedAt.watch(self),
 					open: async (args) => {
 						calls.record({ contract: Onboarding.name, params: {}, method: "open", args });
 						return ids.workspace("session");
@@ -184,9 +195,9 @@ describe("the onboarding app's shell", () => {
 			tracks = [],
 			owner = true,
 			provider = true,
-			model = false,
+			model = true,
 			children = [],
-			things = [],
+			things = CONNECTED,
 		}: {
 			tracks?: readonly TrackProgress[];
 			owner?: boolean;
@@ -281,6 +292,28 @@ describe("the onboarding app's shell", () => {
 		);
 	});
 
+	it("steps with the arrows, Right only while Next is pressable, and leaves them to a text field", async () => {
+		const tour = await opened(at("coding", "places"), {
+			tracks: [{ track: "coding", workspace: null, step: "places", finished: false }],
+		});
+		await waitFor(() => assert.equal(shown().next, "goes"));
+		// Typing: the arrows are the field's.
+		const field = document.body.appendChild(document.createElement("input"));
+		field.focus();
+		await tour.user.keyboard("{ArrowRight}");
+		await tour.user.keyboard("{ArrowLeft}");
+		assert.equal(shown().card, "places");
+		field.remove();
+		document.body.focus();
+		await tour.user.keyboard("{ArrowRight}");
+		// The session step waits on its session: Right goes nowhere there.
+		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["session", "waits"]));
+		await tour.user.keyboard("{ArrowRight}");
+		assert.equal(shown().card, "session");
+		await tour.user.keyboard("{ArrowLeft}");
+		await waitFor(() => assert.equal(shown().card, "places"));
+	});
+
 	it("records the last step reached but no end: the track's final press records that", async () => {
 		const tour = await opened(at("coding", "anywhere"), {
 			tracks: [{ track: "coding", workspace: null, step: "make", finished: false }],
@@ -312,25 +345,55 @@ describe("the onboarding app's shell", () => {
 		assert.ok(document.querySelector("[data-tour-hero]") === null, "the hero gone into the box");
 	});
 
-	it("lets Next go on at once, a gated step not made yet too", async () => {
+	it("lets Next go on at once from a step with nothing to make", async () => {
+		await opened(at("coding", "places"));
+		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["places", "goes"]));
+	});
+
+	it("keeps Next waiting on the session step until the session is live", async () => {
 		await opened(at("coding", "session"));
-		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["session", "goes"]));
+		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["session", "waits"]));
+	});
+
+	it("keeps Next waiting on the provider step while no provider is connected", async () => {
+		await opened(at("coding", "provider"), { provider: false, model: false, things: [] });
+		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["provider", "waits"]));
 	});
 
 	it("keeps Next waiting on the provider step while no model is chosen", async () => {
-		await opened(at("coding", "provider"), { things: CONNECTED });
+		await opened(at("coding", "provider"), { model: false });
 		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["provider", "waits"]));
 	});
 
 	it("lets Next go on from the provider step once a provider and a model are chosen", async () => {
-		await opened(at("coding", "provider"), { model: true, things: CONNECTED });
+		await opened(at("coding", "provider"));
 		await waitFor(() => assert.deepEqual([shown().card, shown().next], ["provider", "goes"]));
+	});
+
+	it("goes back in place to the first step whose gate doesn't hold: a step is reached only through it", async () => {
+		const tour = await opened(at("coding", "tools"), { model: false });
+		await waitFor(() => assert.equal(shown().card, "provider"));
+		assert.deepEqual(tour.log.moves.at(-1), { kind: "replace", to: at("coding", "provider") });
+		assert.equal(shown().next, "waits");
+	});
+
+	it("places a thing once: Back, then Next shows it in the box, its hero not again", async () => {
+		const tour = await opened(at("coding", "skills"));
+		await waitFor(() => assert.equal(shown().slot, "hero"));
+		await waitFor(() => assert.equal(shown().slot, "placed"), { timeout: 4000 });
+		await tour.user.click(document.querySelector<HTMLElement>("[data-tour-back]")!);
+		await waitFor(() => assert.equal(shown().card, "agents"));
+		assert.equal(shown().slot, "placed", "a step before the furthest: in place");
+		await tour.user.click(document.querySelector<HTMLElement>("[data-tour-next]")!);
+		await waitFor(() => assert.equal(shown().card, "skills"));
+		assert.equal(shown().slot, "placed", "placed already: no hero");
+		assert.ok(document.querySelector("[data-tour-hero]") === null, "no hero again");
 	});
 
 	it("talks on the make step once the session is live: no head, no card and no Next, only the session", async () => {
 		await opened(at("coding", "make"), {
 			tracks: [{ track: "coding", workspace: session, step: "make", finished: false }],
-			children: [{ workspace: session, kind: SessionWorkspace.name, name: "My first session" }],
+			children: [LIVE],
 		});
 		await waitFor(() => assert.ok(shown().talking, "talking"), { timeout: 4000 });
 		assert.deepEqual([shown().sentence, shown().next], [null, "none"]);
@@ -340,7 +403,7 @@ describe("the onboarding app's shell", () => {
 	it("ends in the phone: the bar's End the tour opens the session in Coding and records the end", async () => {
 		const tour = await opened(at("coding", "anywhere"), {
 			tracks: [{ track: "coding", workspace: session, step: "anywhere", finished: false }],
-			children: [{ workspace: session, kind: SessionWorkspace.name, name: "My first session" }],
+			children: [LIVE],
 		});
 		await waitFor(
 			() =>
@@ -361,6 +424,25 @@ describe("the onboarding app's shell", () => {
 				"finished",
 			),
 		);
+	});
+
+	it("ends in Coding on Escape at the last step once asked, recording the end", async () => {
+		const tour = await opened(at("coding", "anywhere"), {
+			tracks: [{ track: "coding", workspace: session, step: "anywhere", finished: false }],
+			children: [LIVE],
+		});
+		await waitFor(() => assert.ok(document.querySelector("[data-tour-phone]") !== null, "the phone"), {
+			timeout: 4000,
+		});
+		await tour.user.keyboard("{Escape}");
+		await tour.user.click(await waitFor(() => tour.screen.getByRole("button", { name: "Leave" })));
+		await waitFor(() => {
+			assert.ok(
+				onboardingCalls(tour).some((call) => call.method === "finish"),
+				"finished",
+			);
+			assert.match(location.href, new RegExp(`${session}.*coding`));
+		});
 	});
 
 	it("ends to Home on End the tour at once before the last step, and on Escape once asked", async () => {
