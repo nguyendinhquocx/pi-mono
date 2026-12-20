@@ -95,7 +95,13 @@ function tree(more: Extras): StandInPlace {
 				makes: [SessionWorkspace.name, ...(more.p3Makes ?? [])],
 				...(more.p3OpensWith === undefined ? {} : { opensWith: more.p3OpensWith }),
 				things: more.thingsInP3 ?? [],
-				children: [sessionPlace(DEPLOY_FIX, "Deploy fix", more.thingsInDeployFix), ...(more.inP3 ?? [])],
+				children: [
+					{
+						...sessionPlace(DEPLOY_FIX, "Deploy fix", more.thingsInDeployFix),
+						...(more.deployFixMakes === undefined ? {} : { makes: more.deployFixMakes }),
+					},
+					...(more.inP3 ?? []),
+				],
 			},
 			sessionPlace(LOOSE, "Loose ends", more.thingsInLoose),
 			...(more.inPi ?? []),
@@ -130,6 +136,8 @@ export type Extras = {
 	readonly piMakes?: StandInPlace["makes"];
 	/** The kinds p3 makes besides sessions. */
 	readonly p3Makes?: readonly KindName[];
+	/** The kinds the session Deploy fix offers to make (by default none). */
+	readonly deployFixMakes?: StandInPlace["makes"];
 	/** What Pi opens with (by default the coding app; `null`: nothing). */
 	readonly piOpensWith?: OpensWith | null;
 };
@@ -247,8 +255,8 @@ export async function codingStandIns(
 		readonly pluginsStatus?: StandInValue<PluginsStatus>;
 		/** The Inbox's own server object, empty unless the case supplies it. */
 		readonly requestInbox?: StandIn;
-		/** The Pi's public origin (`PublicOrigin`; by default none: links at the page's own). */
-		readonly publicOrigin?: string;
+		/** The Pi's public base (`PublicBase`; by default none: links at the page's own). */
+		readonly publicBase?: string;
 		/** The contracts whose holds fail from the page's first render (`behavior.failHolds`), with the test's words. */
 		readonly failHolds?: readonly { readonly name: string }[];
 	},
@@ -290,7 +298,7 @@ export async function codingStandIns(
 			...(options.storage === undefined ? {} : { storage: options.storage }),
 			...(options.viewport === undefined ? {} : { viewport: options.viewport }),
 			...(options.allowWarnings === undefined ? {} : { allowWarnings: options.allowWarnings }),
-			...(options.publicOrigin === undefined ? {} : { publicOrigin: options.publicOrigin }),
+			...(options.publicBase === undefined ? {} : { publicBase: options.publicBase }),
 		},
 		context,
 	);

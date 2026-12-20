@@ -5,9 +5,10 @@
 // the line is hovered, has keyboard focus or its menu is open (on a phone ⋯ after the cell). A fixed thing's menu heads
 // its items with saying so, the reason it offers no Move or Delete; a failed session's with its failure, as ⋯ covers
 // its mark on a hover. While the menu, or a dialog it opened, is open, a row holds the levels its items read, so what
-// an item's call goes through stays held until the dialog closes; closed, it holds nothing. A call answering after its
-// menu closed closes no menu opened since. The menus are the ones its `RailRowView` was given, never the app frame's: a
-// view over a fixture has its menus too.
+// an item's call goes through stays held until the dialog closes; closed, it holds nothing. A dialog whose item went
+// while it is open (a demotion took its Remove) closes with it. A call answering after its menu closed closes no menu
+// opened since. The menus are the ones its `RailRowView` was given, never the app frame's: a view over a fixture has
+// its menus too.
 
 import { IconButton, type MenuPopupProps, Text } from "@earendil-works/elanor-react";
 import type { WorkspaceId } from "@earendil-works/p4/v1";
@@ -19,7 +20,6 @@ import {
 	DeleteIcon,
 	EditIcon,
 	ErrorLine,
-	LinkIcon,
 	Menu,
 	MoreHorizIcon,
 	MoveUpIcon,
@@ -83,7 +83,7 @@ type RowHead = { readonly Icon: ComponentType; readonly line: string | null; rea
 /**
  * The row's lead and link with its menu, by the viewport's form, and `end` (its words at the line's
  * end) or in their place `status` (its status mark: given where the row's kind gives a mark, drawing nothing while it
- * has none); `Icon` the row's (its sheet's head).
+ * has none), `access` (its access mark) before them; `Icon` the row's (its sheet's head).
  */
 export function RowActions({
 	row,
@@ -94,6 +94,7 @@ export function RowActions({
 	menus,
 	end,
 	status,
+	access,
 	children,
 }: {
 	readonly row: RailRow;
@@ -104,6 +105,7 @@ export function RowActions({
 	readonly menus: RailMenus;
 	readonly end: ReactNode;
 	readonly status?: ReactNode;
+	readonly access?: ReactNode;
 	readonly children: (props: AnchorHTMLAttributes<HTMLAnchorElement>) => ReactNode;
 }) {
 	const { t } = useMessages(messages);
@@ -142,7 +144,18 @@ export function RowActions({
 					return marks.value.pin(session, pinned, ctx);
 				}
 			: undefined;
-	const items = state.open || checking ? builtInMenu(menus, row, { own, parent, sessions, pin }) : LOADING;
+	// Read while a dialog is open too, so a dialog whose item went closes with it.
+	const items = state.held || checking ? builtInMenu(menus, row, { own, parent, sessions, pin }) : LOADING;
+	// A dialog whose item went while it is open (a demotion took its Remove or Move): it closes with it. An effect, not a
+	// value derived in render: the items come from the row's levels' facts (its own, its parent's, the sessions'), each
+	// its own hold answering in its own time, and the dialog is state of this row's menu that outlives their answers.
+	useLayoutEffect(() => {
+		if (dialog === undefined || dialog.kind === "rename" || items.kind !== "ready") return;
+		const offered = [...items.items, ...items.end].some(
+			(item) => item.kind === "dialog" && item.dialog.kind === dialog.kind,
+		);
+		if (!offered) setDialog(undefined);
+	}, [dialog, items, setDialog]);
 	const back = useRef(false);
 	useLayoutEffect(() => {
 		if (!editing && back.current) {
@@ -167,7 +180,16 @@ export function RowActions({
 	if (marks.kind === "failed") menu = { ...items, pinNotice: <ErrorLine text={marks.error} /> };
 	if (marks.kind === "unavailable") menu = { ...items, pinNotice: <Text>{marks.why ?? t("notAvailable")}</Text> };
 	return (
-		<MenuActions end={end} head={head} menu={menu} name={row.name} narrow={narrow} state={state} status={status}>
+		<MenuActions
+			access={access}
+			end={end}
+			head={head}
+			menu={menu}
+			name={row.name}
+			narrow={narrow}
+			state={state}
+			status={status}
+		>
 			{lead}
 			{children({
 				...(onLink ? gesture : undefined),
@@ -289,7 +311,7 @@ export function useMenuState(): MenuState {
  * the line's sheet (`head` its head) on a phone; the dialog an item opened beside it. The line ends with one cell: `end`
  * (its words), or `status` in their place while it draws a mark, and on a desktop ⋯ after `controls` (more buttons
  * shown with it, an archived row's Delete; a phone has them in the sheet), shown in their place; on a phone ⋯ after
- * the cell.
+ * the cell. `access` (a place's access mark) stands before the cell, shown also while ⋯ or a mark takes its place.
  */
 export function MenuActions({
 	menu,
@@ -299,6 +321,7 @@ export function MenuActions({
 	state,
 	end,
 	status,
+	access,
 	controls,
 	children,
 }: {
@@ -309,6 +332,7 @@ export function MenuActions({
 	readonly state: MenuState;
 	readonly end: ReactNode;
 	readonly status?: ReactNode;
+	readonly access?: ReactNode;
 	readonly controls?: ReactNode;
 	readonly children: ReactNode;
 }) {
@@ -322,6 +346,7 @@ export function MenuActions({
 		<>
 			{narrow ? (
 				<PhoneActions
+					access={access}
 					end={end}
 					head={head}
 					menu={menu}
@@ -334,6 +359,7 @@ export function MenuActions({
 				</PhoneActions>
 			) : (
 				<DesktopActions
+					access={access}
 					context={state.context}
 					controls={controls}
 					editing={dialog?.kind === "rename"}
@@ -357,21 +383,25 @@ export function MenuActions({
  * A line's end: one cell at its end holding its words, or `status` (its status mark, where the row's kind gives one) in
  * their place while it draws a mark, so a column of rows' marks and words all end at one edge, with no box kept for a
  * mark a row hasn't; `children` (a desktop's ⋯ and the controls shown with it) in the same cell, shown in place of
- * either (rail.module.css); then `after` (a phone's ⋯).
+ * either (rail.module.css); then `after` (a phone's ⋯). `access` (a place's access mark) stands before the cell: it
+ * stays while ⋯ or a mark takes the words' place.
  */
 export function LineEnd({
 	status,
 	words,
+	access,
 	after,
 	children,
 }: {
 	readonly status?: ReactNode;
+	readonly access?: ReactNode;
 	readonly words: ReactNode;
 	readonly after?: ReactNode;
 	readonly children?: ReactNode;
 }) {
 	return (
 		<span className={styles.end}>
+			{access}
 			<span className={styles.cell}>
 				{/* The mark before the words: the rule hiding the words while a mark shows is a sibling rule (rail.module.css). */}
 				{status === undefined ? null : (
@@ -410,6 +440,7 @@ function DesktopActions({
 	editing,
 	end,
 	status,
+	access,
 	controls,
 	children,
 }: {
@@ -422,6 +453,7 @@ function DesktopActions({
 	readonly editing: boolean;
 	readonly end: ReactNode;
 	readonly status: ReactNode;
+	readonly access: ReactNode;
 	readonly controls: ReactNode;
 	readonly children: ReactNode;
 }) {
@@ -457,7 +489,7 @@ function DesktopActions({
 		<ContextMenu.Root disabled={editing} popup={context}>
 			<ContextMenu.Trigger onKeyDown={editing ? undefined : onKeyDown} render={<div className={styles.line} />}>
 				{children}
-				<LineEnd status={status} words={end}>
+				<LineEnd access={access} status={status} words={end}>
 					{controls}
 					<Menu.Root disabled={editing} popup={menu}>
 						<Menu.Trigger
@@ -592,6 +624,7 @@ function PhoneActions({
 	onOpen,
 	end,
 	status,
+	access,
 	children,
 }: {
 	readonly menu: LineMenu;
@@ -601,6 +634,7 @@ function PhoneActions({
 	readonly onOpen: (open: boolean) => void;
 	readonly end: ReactNode;
 	readonly status: ReactNode;
+	readonly access: ReactNode;
 	readonly children: ReactNode;
 }) {
 	const { t } = useMessages(messages);
@@ -622,6 +656,7 @@ function PhoneActions({
 			<div className={styles.line}>
 				{children}
 				<LineEnd
+					access={access}
 					after={
 						<IconButton
 							aria-label={t("actions", name)}
@@ -692,7 +727,6 @@ const ICONS: Readonly<Record<MenuIconName, ComponentType>> = {
 	new: AddIcon,
 	settings: SettingsIcon,
 	rename: EditIcon,
-	link: LinkIcon,
 	share: PersonAddIcon,
 	move: MoveUpIcon,
 	archive: ArchiveIcon,

@@ -1,70 +1,63 @@
-// The phone's "+": the side entries and Things here in one content-sized sheet. Its two pages share a single
-// history entry, so Back dismisses either and a pick leaves no sheet behind.
+// The phone's "+": side entries and the session's things in one scrollable sheet, then New… where the reader may make a
+// thing in the session.
 
 import { IconButton } from "@earendil-works/elanor-react";
-import {
-	AddIcon,
-	ArrowBackIcon,
-	ChevronRightIcon,
-	ChoiceRow,
-	ErrorLine,
-	LayersIcon,
-	RowList,
-	RowSheet,
-	useMessages,
-} from "@earendil-works/p4/v1/web";
-import { useCallback, useState } from "react";
-import { type Inventory, useThingChoices } from "./add-view.tsx";
+import { AddIcon, ChoiceRow, ErrorLine, RowList, RowSheet, useKindIcon, useMessages } from "@earendil-works/p4/v1/web";
+import { useRef, useState } from "react";
+import { type AddChoices, hasUnopened, UnopenedDot } from "./add-view.tsx";
 import type { AddPick } from "./area-moves.ts";
 import { messages } from "./messages.ts";
-import type { SessionTabEntry } from "./session-tabs.ts";
 import styles from "./strip-picker.module.css";
 
 /** The strip's action owns the sheet so it closes on widening or when the last choice disappears. */
 export function StripPicker({
 	entries,
 	things,
+	make,
 	onAdd,
-}: {
-	readonly entries: readonly SessionTabEntry[];
-	readonly things: Inventory | undefined;
+}: AddChoices & {
 	readonly onAdd: (pick: AddPick) => void;
 }) {
 	const { t } = useMessages(messages);
-	const [page, setPage] = useState<"add" | "things">();
-	const list = page === "things" ? things : undefined;
-	const back = t("backToAddView");
-	// Use the same header slot for Add and Back. The button stays mounted as the live list changes.
-	const Back = useCallback(
-		() => (
-			<IconButton aria-label={back} onClick={() => setPage("add")}>
-				<ArrowBackIcon />
-			</IconButton>
-		),
-		[back],
-	);
+	const [open, setOpen] = useState(false);
+	// New… asked: the add sheet opens once this sheet ended, so it takes the history entry this one leaves.
+	const making = useRef(false);
+	const ended = () => {
+		setOpen(false);
+		if (!making.current || make === undefined) return;
+		making.current = false;
+		make();
+	};
 	return (
 		<>
-			<IconButton aria-haspopup="dialog" aria-label={t("addView")} data-coding-add="" onClick={() => setPage("add")}>
+			<IconButton
+				aria-haspopup="dialog"
+				aria-label={t(hasUnopened(things) ? "addViewUnopened" : "addView")}
+				data-coding-add=""
+				onClick={() => setOpen(true)}
+			>
 				<AddIcon />
+				<UnopenedDot things={things} />
 			</IconButton>
-			{page && (
-				<RowSheet
-					Icon={list ? Back : AddIcon}
-					line={null}
-					onClose={() => setPage(undefined)}
-					title={list ? t("thingsHere") : t("add")}
-				>
+			{open && (
+				<RowSheet Icon={AddIcon} line={null} onClose={ended} title={t("add")}>
 					{({ close }) => (
 						<Choices
 							entries={entries}
-							list={list}
-							onList={things ? () => setPage("things") : undefined}
+							things={things}
 							choose={(pick) => {
 								// Between views the area replaces the entry under the sheet, so close it first.
 								close();
 								onAdd(pick);
 							}}
+							make={
+								make === undefined
+									? undefined
+									: () => {
+											making.current = true;
+											close();
+										}
+							}
 						/>
 					)}
 				</RowSheet>
@@ -73,57 +66,46 @@ export function StripPicker({
 	);
 }
 
-/** The two pages share the sheet. A fresh list starts at the top when changing pages. */
+/** Build the list only while the sheet is open. */
 function Choices({
 	entries,
-	list,
-	onList,
+	things,
+	make,
 	choose,
-}: {
-	readonly entries: readonly SessionTabEntry[];
-	readonly list: Inventory | undefined;
-	readonly onList: (() => void) | undefined;
+}: AddChoices & {
 	readonly choose: (pick: AddPick) => void;
 }) {
 	const { t } = useMessages(messages);
-	const choices = useThingChoices(list);
+	const iconOf = useKindIcon();
+	const choices = things.kind === "ready" ? things.rows : [];
 	return (
-		<div className={styles.choices} data-coding-add-menu="" key={list ? "things" : "add"}>
-			{list?.kind === "failed" ? (
-				<ErrorLine text={`${t("thingsFailed")} ${list.error}`} />
-			) : (
+		<div className={styles.choices} data-coding-add-menu="">
+			{(entries.length > 0 || choices.length > 0 || make !== undefined) && (
 				<RowList>
-					{!list &&
-						entries.map(({ part, title, icon }) => (
-							<ChoiceRow
-								data={{ "data-coding-add-item": part }}
-								Icon={icon}
-								key={part}
-								name={title}
-								onChoose={() => choose({ kind: "part", part })}
-							/>
-						))}
-					{!list && onList && (
+					{entries.map(({ part, title, icon }) => (
 						<ChoiceRow
-							data={{ "data-coding-things-here": "" }}
-							end={<ChevronRightIcon />}
-							Icon={LayersIcon}
-							name={t("thingsHere")}
-							onChoose={onList}
+							data={{ "data-coding-add-item": part }}
+							Icon={icon}
+							key={part}
+							name={title}
+							onChoose={() => choose({ kind: "part", part })}
 						/>
-					)}
-					{choices.map(({ thing, name, Icon, check }) => (
+					))}
+					{choices.map(({ thing, name, kind }) => (
 						<ChoiceRow
 							data={{ "data-coding-add-thing": thing }}
-							end={check}
-							Icon={Icon}
+							Icon={iconOf(kind)}
 							key={thing}
 							name={name}
 							onChoose={() => choose({ kind: "thing", thing })}
 						/>
 					))}
+					{make === undefined ? null : (
+						<ChoiceRow data={{ "data-coding-add-new": "" }} Icon={AddIcon} name={t("newThing")} onChoose={make} />
+					)}
 				</RowList>
 			)}
+			{things.kind === "failed" && <ErrorLine text={`${t("thingsFailed")} ${things.error}`} />}
 		</div>
 	);
 }

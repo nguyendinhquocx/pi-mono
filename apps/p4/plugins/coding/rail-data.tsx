@@ -35,6 +35,7 @@ import {
 	useWatch,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
+import { ThingPages } from "@earendil-works/p4/v1/web/kit";
 import { MentionTypes } from "@earendil-works/p4/v1/web/mentions";
 import {
 	createContext,
@@ -216,11 +217,7 @@ export function useRailModel(
 	const inPinned = useEffectEvent((workspace: WorkspaceId) => pins?.has(workspace));
 	useLayoutEffect(() => {
 		if (focus?.kind === "workspace" && inPinned(focus.workspace)) return;
-		reachLevels(
-			root,
-			path.map((row) => row.workspace),
-			host,
-		);
+		reachLevels(root, path, host);
 	}, [host, root, path, focus]);
 	const toggle = useCallback(
 		(workspace: WorkspaceId, open: boolean) => foldLevel(root, workspace, open, host),
@@ -233,17 +230,19 @@ export function useRailModel(
 	const apps = useRegistry(Apps);
 	const mentionTypes = useRegistry(MentionTypes);
 	const iconOf = useKindIcon();
+	const thingPages = useRegistry(ThingPages);
+	// One function while the registry stays: the model keeps a level's things on it.
+	const hasViews = useCallback((kind: KindName) => (thingPages?.get(kind)?.value.views.length ?? 0) > 0, [thingPages]);
 	const names = useNames();
 	const appTitle = useMessageText();
 	const links = useLinks();
 	const publicHref = usePublicHref();
-	// A drag carries a link at once: the page's own address until the public origin is known.
+	// A drag carries a link at once: the page's own address until the public base is known.
 	const address = useCallback((href: string) => publicHref?.(href) ?? new URL(href, location.href).href, [publicHref]);
 	const act = useMemo<RailActs>(
 		() => ({
 			setSwitches,
 			toggle,
-			copyLink: publicHref === undefined ? undefined : (href) => navigator.clipboard.writeText(publicHref(href)),
 			leave: (session, place) => {
 				if (frame.selected()?.workspace !== session) return;
 				// The drawer's sheet is an entry over the session's: closed first, the replace waits for its way back and
@@ -252,7 +251,7 @@ export function useRailModel(
 				links.replace({ kind: "workspace", workspace: place });
 			},
 		}),
-		[setSwitches, toggle, frame, links, publicHref, closeDrawer],
+		[setSwitches, toggle, frame, links, closeDrawer],
 	);
 	const rootPath = useSameIds(
 		useMemo(() => {
@@ -277,6 +276,7 @@ export function useRailModel(
 				mentionTypes,
 				thingName: names.thing,
 				kindTitle: names.kind,
+				hasViews,
 				appTitle,
 				switches,
 				state,
@@ -296,6 +296,7 @@ export function useRailModel(
 			apps,
 			mentionTypes,
 			names,
+			hasViews,
 			appTitle,
 			switches,
 			state,

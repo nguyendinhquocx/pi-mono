@@ -6,7 +6,7 @@
 // (`PolicyValuesView`, `PolicyReportView`): never a raw file value. Owners only: anyone else holds nothing and sees
 // nothing; the owner flag lost while it is open empties it. Also This Pi's "Policy" row, linking to it.
 
-import { Heading, Stack, Text } from "@earendil-works/elanor-react";
+import { Heading, Text } from "@earendil-works/elanor-react";
 import {
 	type ConfigLayer,
 	type MessageData,
@@ -20,6 +20,7 @@ import {
 	RowHeading,
 	RowList,
 	RowNote,
+	TextRow,
 	useHeld,
 	useLinkHref,
 	useMessages,
@@ -59,7 +60,6 @@ const LAYERS: readonly ConfigLayer[] = ["admin", "organization", "pi"];
 /** The page of `values` and `report` (see the file's head). */
 function Policy({ values, report }: { readonly values: PolicyValues; readonly report: PolicyReport }) {
 	const { t } = useMessages(messages);
-	const { notApplied, pending } = standingOf(values, report);
 	return (
 		<div className={styles.page} data-chrome-policy="">
 			<div className={styles.head}>
@@ -70,12 +70,8 @@ function Policy({ values, report }: { readonly values: PolicyValues; readonly re
 					<Heading className={styles.title} level={2}>
 						{t("policyTitle")}
 					</Heading>
-					<Text className={styles.status} data-chrome-policy-status="">
-						{notApplied > 0
-							? t("policyNotApplied", notApplied)
-							: pending > 0
-								? t("policyBeingApplied")
-								: t("policyAllApplied")}
+					<Text aria-live="polite" className={styles.status} data-chrome-policy-status="">
+						{policyStatus(values, report, t)}
 					</Text>
 				</div>
 			</div>
@@ -84,6 +80,16 @@ function Policy({ values, report }: { readonly values: PolicyValues; readonly re
 			))}
 		</div>
 	);
+}
+
+/** Only a readable policy with an actual field, lock or restriction can be fully applied. */
+function policyStatus(values: PolicyValues, report: PolicyReport, t: ChromeWords): string {
+	if (report.layers.some(({ read }) => read === "unreadable")) return t("policyReadFailed");
+	if (report.layers.some(({ read }) => read === "held")) return t("policyUsingPrevious");
+	const { notApplied, pending, configured } = standingOf(values, report);
+	if (notApplied > 0) return t("policyNotApplied", notApplied);
+	if (pending > 0) return t("policyBeingApplied");
+	return configured ? t("policyAllApplied") : t("policyEmpty");
 }
 
 /** One layer's part of the page: its file, its problems, its entries, its restrictions; nothing for a layer not read. */
@@ -110,14 +116,14 @@ function Layer({
 	return (
 		<>
 			<RowHeading>{t(LAYER_TITLE[layer])}</RowHeading>
-			<RowNote data={{ "data-chrome-policy-file": layer }}>
-				<Stack gap="xxSmall">
-					<Text>{t(READ_TEXT[read.read])}</Text>
-					{file.sources.map((source) => (
-						<Text key={source}>{source}</Text>
-					))}
-				</Stack>
-			</RowNote>
+			<RowList>
+				<TextRow
+					data={{ "data-chrome-policy-file": layer }}
+					empty=""
+					text={[t(READ_TEXT[read.read]), ...file.sources].join("\n")}
+					whole
+				/>
+			</RowList>
 			{problems.map((problem) => (
 				<RowNote data={{ "data-chrome-policy-problem": problem.at }} key={`${problem.at} ${problem.why.key}`}>
 					{text(problem.why)}
@@ -126,34 +132,39 @@ function Layer({
 			{entries.length === 0 && restricted.length === 0 ? null : (
 				<RowList data={{ "data-chrome-policy-layer": layer }}>
 					{entries.flatMap((entry) => [
-						...entry.fields.map((row) => (
-							<ValueRow
-								data={{ "data-chrome-policy-field": `${entry.key}/${row.field}` }}
-								description={row.effective === undefined ? undefined : JSON.stringify(row.effective)}
-								key={`${entry.key}/${row.field}`}
-								label={`${entry.key} › ${row.known ? row.field : t("policyUnknownField")}`}
-								value={fieldText(row.state, t, text)}
-							/>
-						)),
+						...entry.fields.map((row) => {
+							const field = row.known ? row.field : t("policyUnknownField");
+							const value = row.effective === undefined ? "" : `: ${JSON.stringify(row.effective)}`;
+							return (
+								<TextRow
+									data={{ "data-chrome-policy-field": `${entry.key}/${row.field}` }}
+									empty=""
+									key={`${entry.key}/${row.field}`}
+									text={`${entry.key} › ${field}${value}\n${fieldText(row.state, t, text)}`}
+									whole
+								/>
+							);
+						}),
 						...(entry.lock === null
 							? []
 							: [
-									<ValueRow
+									<TextRow
 										data={{ "data-chrome-policy-lock": entry.key }}
-										Icon={LockIcon}
+										empty=""
 										key={`${entry.key} lock`}
-										label={`${entry.key} › ${t("policyLock")}`}
-										value={lockText(entry.lock, t, text)}
+										text={`${entry.key} › ${t("policyLock")}\n${lockText(entry.lock, t, text)}`}
+										whole
 									/>,
 								]),
 					])}
 					{restricted.map(({ name, restriction }) =>
 						restriction === undefined ? null : (
-							<ValueRow
+							<TextRow
 								data={{ "data-chrome-policy-restriction": name }}
+								empty=""
 								key={`${name} restriction`}
-								label={name}
-								value={t("policyRestriction", restriction.make, restriction.allow, restriction.deny)}
+								text={`${name}\n${t("policyRestriction", restriction.make, restriction.allow, restriction.deny)}`}
+								whole
 							/>
 						),
 					)}
@@ -226,7 +237,7 @@ function lockText(lock: NonNullable<PolicyValues["entries"][number]["lock"]>, t:
 function standingOf(
 	values: PolicyValues,
 	report: PolicyReport,
-): { readonly notApplied: number; readonly pending: number } {
+): { readonly notApplied: number; readonly pending: number; readonly configured: boolean } {
 	let notApplied = 0;
 	let pending = 0;
 	// The values report's own entries, each counted there: the restrictions report names a left-out field or lock too.
@@ -244,7 +255,9 @@ function standingOf(
 	}
 	const problems = [...report.problems, ...report.kinds.flatMap(({ problems }) => problems)];
 	for (const { layer, at } of problems) if (!counted.has(`${layer} ${at}`)) notApplied++;
-	return { notApplied, pending };
+	// An empty value object still produces an entry, and a reported kind need not restrict anything.
+	const configured = counted.size > 0 || report.kinds.some(({ restriction }) => restriction !== undefined);
+	return { notApplied, pending, configured };
 }
 
 /** A JSON pointer of `segments`, each escaped (`~` as `~0`, `/` as `~1`), as the reports write theirs. */

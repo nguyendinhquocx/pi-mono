@@ -19,6 +19,7 @@ import {
 	type KeptFrom,
 	type ListOf,
 	Pi,
+	PluginError,
 	type PluginName,
 	type Watchable,
 } from "@earendil-works/p4/v1";
@@ -50,6 +51,8 @@ import {
 	type ProviderConfigView,
 	type RequestProblem,
 } from "../contract.ts";
+import { BUILT_IN_PROVIDERS, type BuiltInProvider, providerTypeOf } from "../kinds.ts";
+import { messages } from "../messages.ts";
 import { ModelRows } from "../model-rows.ts";
 import { ProviderKeys } from "../own.ts";
 import { own } from "./own-ids.ts";
@@ -79,6 +82,7 @@ const VIEW: ProviderConfigView = {
 // The view's records are JSON (`unknown` in its schema).
 const CONFIG = VIEW as ProviderConfigView & JsonValue;
 
+let refusal: string | undefined;
 const config = standInValue<ProviderConfigView & JsonValue>(CONFIG);
 const problem = standInValue<RequestProblem>(null);
 const source = standInValue<LoginSourceInfo>({ kind: "stored" });
@@ -135,6 +139,7 @@ let page: PageStandIns | undefined;
 afterEach(async () => {
 	await page?.close(context);
 	page = undefined;
+	refusal = undefined;
 	config.set(CONFIG);
 	problem.set(null);
 	source.set({ kind: "stored" });
@@ -164,6 +169,10 @@ const KEYS: StandIn = {
 				return {
 					values: async (args) => {
 						record("values", args);
+						if (refusal === "values")
+							throw new PluginError("pi.providers.config-stale", "providers: read refused", {
+								message: messages.message("changedMeanwhile"),
+							});
 						return { key: "$OLD_KEY", headers: { "x-token": "!cat token" } };
 					},
 					setKey: async (args) => {
@@ -215,14 +224,19 @@ async function opened(ticks: string[], kept: KeptFrom | null = null, owner = fal
 				standIn(CompatibleKind, ({ self, answer }) => members(watched(self), answer, "Compatible endpoint")),
 			],
 			// Every setter answers the configuration as it is.
-			answers: (call: StandInCall) =>
-				call.method === "signInAt"
+			answers: (call: StandInCall) => {
+				if (call.method === refusal)
+					throw new PluginError("pi.providers.config-stale", "providers: refused", {
+						message: messages.message("configStale"),
+					});
+				return call.method === "signInAt"
 					? null
 					: call.method === "model"
 						? viewOf(call.args)
 						: call.method.startsWith("set") || call.method === "replaceConfig"
 							? config.value
-							: undefined,
+							: undefined;
+			},
 		},
 		context,
 	);
@@ -289,15 +303,104 @@ const shown = (selector: string) =>
 		return found;
 	});
 
+describe("built-in Settings registrations", () => {
+	it("keeps Models above sign-in across the provider list and respects fixed gateway routes", async () => {
+		const providers: readonly BuiltInProvider[] = BUILT_IN_PROVIDERS;
+		const variants = providers.map((provider) => {
+			const kind = builtInKindOf(provider.providerType)!;
+			return { kind, provider, thing: ids.thing(provider.providerType, kind) };
+		});
+		page = await pageStandIns(
+			{
+				tree: {
+					workspace: pi,
+					kind: Pi.name,
+					name: "Root",
+					things: variants.map(({ kind, provider, thing }) => ({
+						thing,
+						kind: kind.name,
+						name: provider.name,
+						ticks: ["read", "manage", "configure", "signIn"],
+					})),
+				},
+				builtIns: ["things", "mentions", "transcript", "preferences", "providers"],
+				components: [componentOf(SignInForm, FinishedSignIn)],
+				serve: [
+					models,
+					NO_TIERS,
+					...variants.map(({ kind, provider }) =>
+						standIn(kind, ({ self, answer }) => ({
+							...members(watched(self), answer, provider.name),
+							info: constant<ModelProviderInfo>({
+								...info(provider.name),
+								providerType: providerTypeOf(provider),
+								method: provider.apiKey === undefined ? "oauth" : "api_key",
+								status: "signInAgain",
+							}),
+							modelsRefreshedAt: constant({
+								kind: provider.providerType === "radius" ? ("none" as const) : ("never" as const),
+							}),
+						})),
+					),
+				],
+			},
+			context,
+		);
+		page.render(
+			<div>
+				{variants.map(({ thing }) => (
+					<div key={thing} data-variant={thing}>
+						<Provider thing={thing} />
+					</div>
+				))}
+			</div>,
+		);
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-finished-sign-in]").length, variants.length));
+		for (const { thing, provider } of variants) {
+			const rows = await shown(`[data-variant="${thing}"]`);
+			assert.match(rows.textContent ?? "", /Sign-in required.*Models.*Sign in again/, provider.name);
+			assert.equal(
+				rows.querySelector("[data-providers-refresh-models]") !== null,
+				provider.providerType !== "radius",
+				provider.name,
+			);
+			assert.equal(
+				rows.querySelector("[data-providers-address-field]") !== null,
+				provider.providerType !== "radius",
+				provider.name,
+			);
+			assert.ok(rows.querySelector("[data-providers-api-pick]") === null);
+		}
+		assert.deepEqual(page.errors, []);
+	});
+});
+
 describe("a provider's configuration", () => {
+	it("opens the connection by default when a configuration problem arrives", async () => {
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={proxy} />);
+		const trigger = await shown("[data-providers-advanced]");
+		assert.equal(trigger.getAttribute("aria-expanded"), "false");
+		config.set({
+			...VIEW,
+			problems: [{ at: "baseUrl", message: messages.message("checkAddress") }],
+		} as ProviderConfigView & JsonValue);
+		await waitFor(() => assert.equal(trigger.getAttribute("aria-expanded"), "true"));
+		await p.user.click(trigger);
+		assert.equal(trigger.getAttribute("aria-expanded"), "false");
+	});
 	it("shows Configure its rows, each change one call of its setter", async () => {
 		const p = await opened(["read", "manage", "configure"]);
 		p.render(<Provider thing={proxy} />);
 		assert.equal((await shown("[data-providers-config]")).dataset.providersConfig, "configure");
-		await p.user.click(await shown("[data-providers-address]"));
+		await p.user.click(await shown("[data-providers-advanced]"));
 		const field = (await shown("[data-providers-address-field]")) as HTMLInputElement;
 		await p.user.clear(field);
 		await p.user.type(field, "https://other.example");
+		await p.user.click(await shown("[data-providers-advanced]"));
+		await p.user.click(await shown("[data-providers-advanced]"));
+		assert.equal(field.value, "https://other.example");
+		assert.deepEqual(callsOf("setConnection"), []);
 		await p.user.click(await shown("[data-providers-address-save]"));
 		await waitFor(() => assert.deepEqual(callsOf("setConnection"), [{ baseUrl: "https://other.example" }]));
 		await p.user.click(await shown("[data-providers-bearer]"));
@@ -318,7 +421,7 @@ describe("a provider's configuration", () => {
 		p.render(<Provider thing={proxy} />);
 		assert.equal((await shown("[data-providers-config]")).dataset.providersConfig, "read");
 		assert.ok(document.querySelector("[data-providers-json-open]") === null, "no JSON editor");
-		await p.user.click(await shown("[data-providers-address]"));
+		await p.user.click(await shown("[data-providers-advanced]"));
 		assert.ok(document.querySelector("[data-providers-address-field]") === null, "the address opens nothing");
 		assert.deepEqual(p.log.calls, []);
 		assert.deepEqual(p.errors, []);
@@ -326,16 +429,42 @@ describe("a provider's configuration", () => {
 });
 
 describe("the headers sheet", () => {
+	it("submits a name and value together and keeps both through refusal", async () => {
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-advanced]"));
+		await p.user.click(await shown("[data-providers-headers-open]"));
+		const name = await shown("[data-providers-header-name]");
+		const value = await shown("[data-providers-header-value]");
+		await p.user.type(name, "x-team");
+		await p.user.type(value, "build");
+		assert.deepEqual(callsOf("setHeader"), []);
+		refusal = "setHeader";
+		await p.user.keyboard("{Enter}");
+		await p.screen.findByText("This model's configuration changed meanwhile. Try again.");
+		assert.equal((name as HTMLInputElement).value, "x-team");
+		assert.equal((value as HTMLInputElement).value, "build");
+		refusal = undefined;
+		await p.user.click(await shown("[data-providers-header-save]"));
+		const pair = { name: "x-team", value: "build" };
+		await waitFor(() => assert.deepEqual(callsOf("setHeader"), [pair, pair]));
+		await waitFor(() => assert.equal((value as HTMLInputElement).value, ""));
+		assert.deepEqual(p.errors, []);
+	});
 	it("shows a plain header's value, an owner's variables and a file's Set, never a file's value", async () => {
 		const p = await opened(["read", "configure"]);
 		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-advanced]"));
 		await p.user.click(await shown("[data-providers-headers-open]"));
 		assert.match((await shown('[data-providers-header="x-team"]')).textContent ?? "", /core/);
 		assert.match((await shown('[data-providers-header="x-token"]')).textContent ?? "", /From \$PROXY_TOKEN/);
 		assert.match((await shown('[data-providers-header="x-file"]')).textContent ?? "", /Set$/);
 		assert.equal(document.body.textContent?.includes(SENTINEL), false);
 		await p.user.click(await shown('[data-providers-header="x-team"]'));
+		assert.ok((await shown("[data-providers-header-save]")).matches(":disabled"));
 		await p.user.click(await shown("[data-providers-header-remove]"));
+		assert.deepEqual(callsOf("setHeader"), []);
+		await p.user.click(await shown("[data-things-confirm-go]"));
 		await waitFor(() => assert.deepEqual(callsOf("setHeader"), [{ name: "x-team", value: null }]));
 		assert.deepEqual(p.errors, []);
 	});
@@ -345,9 +474,14 @@ describe("Edit as JSON", () => {
 	it("round-trips a custom model's plain headers and saves at the revision it opened at", async () => {
 		const p = await opened(["read", "configure"]);
 		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-advanced]"));
 		await p.user.click(await shown("[data-providers-json-open]"));
 		const field = (await shown("[data-providers-json]")) as HTMLTextAreaElement;
 		const entry = JSON.parse(field.value);
+		assert.ok((await shown("[data-providers-json-save]")).matches(":disabled"));
+		fireEvent.change(field, { target: { value: "{" } });
+		await shown("[data-providers-json-problem]");
+		assert.deepEqual(callsOf("replaceConfig"), []);
 		assert.deepEqual(entry.models, VIEW.models, "a model's plain headers are in the text");
 		assert.equal(entry.headers, undefined, "the provider's headers have rows of their own");
 		fireEvent.change(field, { target: { value: JSON.stringify({ ...entry, apiKey: SENTINEL }) } });
@@ -377,19 +511,91 @@ describe("the status line", () => {
 });
 
 describe("a compatible endpoint", () => {
-	it("shows its API beside its address", async () => {
+	it("follows remote changes after both parts of the connection were reverted", async () => {
+		const initial = { baseUrl: "http://localhost:11434/v1", api: "openai-completions" };
+		config.set({ ...VIEW, connection: initial } as ProviderConfigView & JsonValue);
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={local} />);
+		const field = (await shown("[data-providers-address-field]")) as HTMLInputElement;
+		await p.user.type(field, "test{Backspace}{Backspace}{Backspace}{Backspace}");
+		for (const api of ["openai-responses", initial.api]) {
+			await p.user.click(await shown("[data-providers-api-pick] [role=combobox]"));
+			await p.user.click(await shown(`[data-open] [data-pick-option="${api}"]`));
+		}
+		const save = await shown("[data-providers-address-save]");
+		assert.ok(save.matches(":disabled"));
+		const remote = { baseUrl: "https://other.example/v1", api: "anthropic-messages" };
+		config.set({ ...VIEW, connection: remote, revision: own.revision("r2") } as ProviderConfigView & JsonValue);
+		await waitFor(() => assert.equal(field.value, remote.baseUrl));
+		await shown('[data-providers-api-pick="anthropic-messages"]');
+		assert.ok(save.matches(":disabled"));
+		await p.user.type(field, "{Enter}");
+		assert.deepEqual(callsOf("setConnection"), []);
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("saves address and API together, only after validation, retrying a refused draft", async () => {
 		config.set({
 			...VIEW,
 			connection: { baseUrl: "http://localhost:11434/v1", api: "openai-completions" },
 		} as ProviderConfigView & JsonValue);
 		const p = await opened(["read", "configure"]);
 		p.render(<Provider thing={local} />);
-		assert.equal((await shown("[data-providers-api]")).dataset.providersApi, "openai-completions");
+		assert.equal((await shown("[data-providers-advanced]")).getAttribute("aria-expanded"), "true");
+		const save = await shown("[data-providers-address-save]");
+		assert.ok(save.matches(":disabled"));
+		const field = await shown("[data-providers-address-field]");
+		await p.user.clear(field);
+		await p.user.click(await shown("[data-providers-api-pick] [role=combobox]"));
+		await p.user.click(await shown('[data-open] [data-pick-option="openai-responses"]'));
+		assert.ok(save.matches(":disabled"));
+		assert.deepEqual(callsOf("setConnection"), []);
+		refusal = "setConnection";
+		await p.user.type(field, "http://localhost:8080/v1{Enter}");
+		await p.screen.findByText("This model's configuration changed meanwhile. Try again.");
+		assert.equal((field as HTMLInputElement).value, "http://localhost:8080/v1");
+		refusal = undefined;
+		await p.user.click(save);
+		const route = { api: "openai-responses", baseUrl: "http://localhost:8080/v1" };
+		await waitFor(() => assert.deepEqual(callsOf("setConnection"), [route, route]));
 		assert.deepEqual(p.errors, []);
 	});
 });
 
 describe("a model's sheet", () => {
+	it("returns from detail and Add to the same filtered list on browser Back", async () => {
+		models.set([
+			summary("sonnet", "Sonnet"),
+			...Array.from({ length: 12 }, (_, i) => summary(`other-${i}`, `Other ${i}`)),
+		]);
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={proxy} />);
+		const before = p.history.index;
+		await p.user.click(await shown("[data-providers-models-open]"));
+		const search = (await p.screen.findByLabelText("Search models")) as HTMLInputElement;
+		await p.user.type(search, "sonnet");
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-providers-model]").length, 1));
+		for (const [trigger, inside] of [
+			['[data-providers-model="sonnet"]', "[data-providers-model-sheet]"],
+			["[data-providers-add-model]", "[data-providers-new-model-id]"],
+		] as const) {
+			const opener = await shown(trigger);
+			await p.user.click(opener);
+			await shown(inside);
+			assert.equal(p.history.index, before + 1);
+			p.back();
+			await waitFor(() => assert.ok(document.querySelector("[data-providers-models-sheet]") === null));
+			await waitFor(() => assert.ok(document.activeElement === opener));
+			assert.ok(search.isConnected);
+			assert.equal(search.value, "sonnet");
+			assert.equal(document.querySelectorAll("[data-providers-model]").length, 1);
+			assert.equal(p.history.index, before);
+		}
+		await p.user.click(await shown("[data-providers-models-hide]"));
+		assert.ok(!search.isConnected);
+		assert.deepEqual(p.errors, []);
+	});
+
 	it("shows a model's effective values with the catalog's under an override, and resets one field", async () => {
 		models.set([summary("sonnet", "Sonnet"), summary("mine", "Mine")]);
 		const p = await opened(["read", "configure"]);
@@ -398,9 +604,47 @@ describe("a model's sheet", () => {
 		await p.user.click(await shown('[data-providers-model="sonnet"]'));
 		assert.equal((await shown("[data-providers-model-sheet]")).dataset.providersModelSheet, "catalog");
 		await p.screen.findByText("Default: 200000");
+		const field = await shown('[data-providers-model-field="contextWindow"]');
+		await p.user.clear(field);
+		await p.user.type(field, "200000{Enter}");
+		await waitFor(() => assert.equal(callsOf("setOverride").length, 1));
 		await p.user.click(await shown('[data-providers-model-reset="contextWindow"]'));
 		await waitFor(() =>
-			assert.deepEqual(callsOf("setOverride"), [{ model: "sonnet", patch: { contextWindow: null } }]),
+			assert.deepEqual(callsOf("setOverride"), [
+				{ model: "sonnet", patch: { contextWindow: null } },
+				{ model: "sonnet", patch: { contextWindow: null } },
+			]),
+		);
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("keeps an invalid or refused limit, saves on retry and still commits Name on Enter", async () => {
+		models.set([summary("sonnet", "Sonnet")]);
+		const p = await opened(["read", "configure"]);
+		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-models-open]"));
+		await p.user.click(await shown('[data-providers-model="sonnet"]'));
+		const limit = await shown('[data-providers-model-field="maxTokens"]');
+		await p.user.clear(limit);
+		await p.user.type(limit, "-3{Enter}");
+		await p.screen.findByText("Enter a whole number above 0.");
+		assert.deepEqual(callsOf("setOverride"), []);
+		await p.user.clear(limit);
+		refusal = "setOverride";
+		await p.user.type(limit, "100{Enter}");
+		await p.screen.findByText("This model's configuration changed meanwhile. Try again.");
+		assert.equal((limit as HTMLInputElement).value, "100");
+		refusal = undefined;
+		await p.user.click(await shown('[data-providers-model-save="maxTokens"]'));
+		const name = await shown('[data-providers-model-field="name"]');
+		await p.user.clear(name);
+		await p.user.keyboard("{Enter}");
+		await p.screen.findByText("Enter a name.");
+		assert.equal(callsOf("setOverride").length, 2);
+		await p.user.type(name, "S{Enter}");
+		const patch = { model: "sonnet", patch: { maxTokens: 100 } };
+		await waitFor(() =>
+			assert.deepEqual(callsOf("setOverride"), [patch, patch, { model: "sonnet", patch: { name: "S" } }]),
 		);
 		assert.deepEqual(p.errors, []);
 	});
@@ -413,8 +657,10 @@ describe("a model's sheet", () => {
 		await p.user.click(await shown('[data-providers-model="mine"]'));
 		await p.screen.findByText("Added here: not in the provider's catalog.");
 		await p.user.click(await shown("[data-providers-model-remove]"));
+		assert.deepEqual(callsOf("setModel"), []);
+		await p.user.click(await shown("[data-things-confirm-go]"));
 		await waitFor(() => assert.deepEqual(callsOf("setModel"), [{ model: "mine", definition: null }]));
-		await p.user.click(await shown("[data-providers-models-open]"));
+		await waitFor(() => assert.ok(document.querySelector("[data-providers-model-sheet]") === null));
 		await p.user.click(await shown("[data-providers-add-model]"));
 		await p.user.type(await shown("[data-providers-new-model-id]"), "qwen");
 		await p.user.click(await shown("[data-providers-new-model-add]"));
@@ -443,8 +689,9 @@ describe("Edit as JSON over a change made meanwhile", () => {
 	it("saves at the revision it opened at, so the server refuses it", async () => {
 		const p = await opened(["read", "configure"]);
 		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-advanced]"));
 		await p.user.click(await shown("[data-providers-json-open]"));
-		await shown("[data-providers-json]");
+		fireEvent.change(await shown("[data-providers-json]"), { target: { value: "{}" } });
 		config.set({
 			...VIEW,
 			connection: { baseUrl: "https://replacement.example" },
@@ -488,6 +735,45 @@ describe("the Key row", () => {
 		assert.deepEqual(p.errors, []);
 	});
 
+	it("retries a failed read after either committed write without resending it or adopting a remote revision", async () => {
+		const p = await opened(["read", "configure"], null, true);
+		p.render(<Provider thing={proxy} />);
+		await p.user.click(await shown("[data-providers-key-opens]"));
+		const key = await shown("[data-providers-key-value]");
+		const retry = async () => {
+			await p.screen.findByText("Saved, but the updated values couldn't be loaded.");
+			assert.ok(p.screen.queryByRole("button", { name: "Save" }) === null);
+			refusal = undefined;
+			await p.user.click(await p.screen.findByRole("button", { name: "Reload values" }));
+			await waitFor(() =>
+				assert.ok(p.screen.queryByText("Saved, but the updated values couldn't be loaded.") === null),
+			);
+			await waitFor(() => assert.ok(key.closest("[inert], [hidden]") === null));
+		};
+		refusal = "values";
+		await p.user.clear(key);
+		await p.user.type(key, "$NEW_KEY{Enter}");
+		config.set({ ...VIEW, revision: own.revision("elsewhere") } as ProviderConfigView & JsonValue);
+		await retry();
+		assert.deepEqual(callsOf("setKey"), [{ provider: "proxy", value: "$NEW_KEY", revision: "r1" }]);
+		refusal = "values";
+		await p.user.type(await shown("[data-providers-header-value-name]"), "x-other");
+		await p.user.type(await shown("[data-providers-header-value-text]"), "$TOKEN{Enter}");
+		await retry();
+		assert.deepEqual(callsOf("setHeader"), [
+			{ provider: "proxy", name: "x-other", value: "$TOKEN", revision: "r-key" },
+		]);
+		await p.user.clear(key);
+		await p.user.type(key, "$FINAL{Enter}");
+		await waitFor(() =>
+			assert.deepEqual(callsOf("setKey"), [
+				{ provider: "proxy", value: "$NEW_KEY", revision: "r1" },
+				{ provider: "proxy", value: "$FINAL", revision: "r-header" },
+			]),
+		);
+		assert.deepEqual(p.errors, []);
+	});
+
 	it("lets an owner set the key value and a header value at the revision they saw", async () => {
 		const p = await opened(["read", "configure"], null, true);
 		p.render(<Provider thing={proxy} />);
@@ -496,12 +782,13 @@ describe("the Key row", () => {
 		await waitFor(() => assert.equal(field.value, "$OLD_KEY"));
 		await p.user.clear(field);
 		await p.user.type(field, "!pass anthropic");
-		await p.user.click(await shown("[data-providers-key-save]"));
+		await p.user.keyboard("{Enter}");
 		await waitFor(() =>
 			assert.deepEqual(callsOf("setKey"), [{ provider: "proxy", value: "!pass anthropic", revision: "r1" }]),
 		);
 		await p.user.click(await shown('[data-providers-header-value-row="x-token"]'));
 		await p.user.click(await shown("[data-providers-header-value-remove]"));
+		await p.user.click(await shown("[data-things-confirm-go]"));
 		await waitFor(() =>
 			assert.deepEqual(callsOf("setHeader"), [
 				{ provider: "proxy", name: "x-token", value: null, revision: "r-key" },

@@ -7,6 +7,7 @@
 // authors import only `/v1`; the things layer's tests (`test/things/`) import `/v1` first (testing.md).
 
 import { thingsPlugin } from "./plugin.ts";
+import type { Rung } from "./rungs.ts";
 
 /** The things layer's messages, by key. */
 export const messages = thingsPlugin.messages({
@@ -40,18 +41,18 @@ export const messages = thingsPlugin.messages({
 		requestPlaceUnavailable: "The workspace is unavailable.",
 		requestAskerUnavailable: "The person asking is no longer available.",
 		requestTypeUnavailable: "The request type is unavailable.",
-		requestLifetime: "The request cannot stay open that long.",
+		requestLifetime: "The request can't stay open that long.",
 		requestRecipients: "One or more recipients may not answer this request.",
 		requestNobody: "Nobody may answer this request.",
 		requestQuorum: "This request needs more answers than there are recipients.",
 		requestSettled: "This request is already settled.",
 		requestExpired: "This request has expired.",
 		requestNotReadable: "This request is no longer available.",
-		requestInputInvalid: "The request input is not valid.",
-		requestAnswerInvalid: "The answer is not valid.",
+		requestInputInvalid: "The request input isn't valid.",
+		requestAnswerInvalid: "The answer isn't valid.",
 		requestChooseAnswer: "Choose one of the offered answers.",
 		notOffered: "This person can't be added here: give them a role in a place you share first, or invite them.",
-		groupNotOffered: "This roster group is not available for new access. Choose another recipient.",
+		groupNotOffered: "This roster group isn't available for new access. Choose another recipient.",
 		markBelow: "A newer value was already saved here.",
 		groupNotManaged: "This group's members are changed by its manager, not here.",
 		ownersOnly: "Only an owner can do this.",
@@ -64,24 +65,30 @@ export const messages = thingsPlugin.messages({
 		staysPrivate: "This stays Private while its agents have a role outside it.",
 		ownerRow: "An owner's role in Global comes with being an owner: it can't be changed here.",
 		roleUnknown: "This role isn't offered here.",
+		noRoleThere: "They have no role here: give them one first.",
+		linkNotOpen: "This link is no longer open, so whom it brought can't be shown: revoke it without removing people.",
 		leafHoldsNoWorkspaces: "This holds no workspaces.",
 		appliesOnlyBelow: "This only applies to workspaces made below it, and this place holds none.",
 		mayNotMake: "You may not make this here.",
 		makePeopleOnly: "Only people make this: ask a person.",
 		makeAgentsNoUse: "Agents can't use this kind, so they don't make it.",
-		makeNeedsViewer: "This needs Viewer here.",
-		makeNeedsParticipant: "This needs Participant here.",
-		makeNeedsEditor: "This needs Editor here.",
-		makeNeedsAdmin: "This needs Admin here.",
+		needsViewer: "This needs Viewer here.",
+		needsParticipant: "This needs Participant here.",
+		needsEditor: "This needs Editor here.",
+		needsAdmin: "This needs Admin here.",
+		// An agent making a Private workspace without Admin at its parent (target §11, "Making Private").
+		makePrivateNeedsAdmin: "Agents make this Private only where they are Admin.",
+		// An elevation approved with an end already past (target §11, "Elevations").
+		elevationEnded: "Pick an end that lies ahead.",
 		oneHere: "This place already has one: edit it.",
-		notWorkspaceBelow: "This is not a workspace below this one.",
+		notWorkspaceBelow: "This isn't a workspace below this one.",
 		stillMaking: "This is still being set up. Try again in a moment.",
 		restoreFromNearest: "Restore this from the nearest workspace above it that isn't archived.",
 		mayNotMove: "To move this you need Move here and where it is now, and to be its Admin.",
 		mayNotMoveWorkspace: "To move this you need Move where it is now and where it goes, and to be its Admin.",
 		notMovedHere: "This kind of workspace can't go here.",
 		moveIntoItself: "A workspace can't move into itself or a workspace below it.",
-		makeRefused: "This could not be made: something changed meanwhile. Try again.",
+		makeRefused: "This couldn't be made: something changed meanwhile. Try again.",
 		// A thing server code keeps with a key (`keyed-make.ts`) whose id an archived thing holds.
 		keptArchived: "This is archived. Restore it to use it again.",
 		fixedStays: "This belongs to its workspace: it can't be removed or moved.",
@@ -93,14 +100,14 @@ export const messages = thingsPlugin.messages({
 		staleConfig: "Its config file changed meanwhile: the newer state applies.",
 		keptOtherwise: "Another thing already has this id: it isn't kept from this file.",
 		keptChanged: "This is no longer kept from this file.",
-		requirementLost: "This could not be made: something it needs is no longer available to you. Try again.",
+		requirementLost: "This couldn't be made: something it needs is no longer available to you. Try again.",
 		aThing: "A thing",
 		workspaces: "Workspaces",
 		// The root workspace as people read it (its stored name is no one's to read, `names.ts` `place`).
 		root: "Global",
 		anAgent: "an agent",
 		groupOutsideSubtree: "This group belongs to another workspace: it can be used only there and below it.",
-		notHere: "This is not here.",
+		notHere: "This isn't here.",
 		close: "Close",
 		// Device policy (`policy.ts`): `by` is the layer that refuses ("admin", "organization", "pi"; "" none named).
 		policyNoMake: (by: string): string =>
@@ -180,11 +187,11 @@ export const messages = thingsPlugin.messages({
 		// A shared text's refusals (`thing-text.ts`).
 		textTooLong: "The text would be longer than it may be.",
 		// An agent's caret in a shared text (`TextEditor`): agents have no name of their own there.
-		textUnconfirmed: "Edits made while this page was away for long could not be confirmed and were not kept.",
+		textUnconfirmed: "Edits made while this page was away for long couldn't be confirmed and weren't kept.",
 		textSplitsCharacter: "A replacement would split a character.",
-		textMoved: "The text was reorganised meanwhile: try again.",
+		textMoved: "The text was reorganized meanwhile: try again.",
 		textAgent: "Agent",
-		textNotFound: "A replacement's text is not in the text.",
+		textNotFound: "A replacement's text isn't in the text.",
 		textNotUnique: "A replacement's text is in the text more than once.",
 	},
 });
@@ -195,3 +202,14 @@ export function refusalKey(error: unknown): unknown {
 	return (error as { readonly details?: { readonly message?: { readonly key?: unknown } } } | undefined)?.details
 		?.message?.key;
 }
+
+/**
+ * The message of a write below the rung it needs (a make, `make.ts`; a hide, move or removal a kind's `placeAtLeast`
+ * asks, `checks.ts`): one per rung, each worded whole (translations name the rung).
+ */
+export const NEEDS_RUNG = {
+	viewer: "needsViewer",
+	participant: "needsParticipant",
+	editor: "needsEditor",
+	admin: "needsAdmin",
+} as const satisfies Readonly<Record<Rung, string>>;

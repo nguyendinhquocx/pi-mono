@@ -62,6 +62,43 @@ describe("a machine's terminals in its Settings", () => {
 		await page.close(context);
 	});
 
+	it("names the terminal on Kill and in the question, following a rename but not a removed row", async () => {
+		page.render(<MachineTerminalsPart machine={machine} readOnly={false} workspace={pi} />);
+		const kill = await page.screen.findByRole("button", { name: "Kill Terminal 2" });
+		await page.user.click(kill);
+		await page.screen.findByText("Kill Terminal 2?");
+		rows.set([row("k1", 1), { ...row("k2", 2), name: "Build" }]);
+		await page.screen.findByText("Kill Build · 2?");
+		rows.set([row("k1", 1)]);
+		await waitFor(() => assert.ok(document.querySelector("[data-terminals-kept-confirm]") === null));
+		rows.set([row("k1", 1), row("k2", 2)]);
+		await page.screen.findByRole("button", { name: "Kill Terminal 2" });
+		assert.ok(document.querySelector("[data-terminals-kept-confirm]") === null);
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("asks beside the Kill button and returns focus there on Cancel", async () => {
+		page.render(<MachineTerminalsPart machine={machine} readOnly={false} workspace={pi} />);
+		const kill = await page.screen.findByRole("button", { name: "Kill Terminal 1" });
+		await page.user.click(kill);
+		await waitFor(() =>
+			assert.ok(document.querySelector('[data-things-confirm-popover][data-terminals-kept-confirm="k1"]')),
+		);
+		const cancel = await page.screen.findByRole("button", { name: "Cancel" });
+		await waitFor(() => assert.ok(document.activeElement === cancel));
+		await page.user.click(cancel);
+		await waitFor(() => assert.ok(document.activeElement === kill));
+		await waitFor(() => assert.ok(document.querySelector("[data-terminals-kept-confirm]") === null));
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("shows the inherited list without Kill", async () => {
+		page.render(<MachineTerminalsPart machine={machine} readOnly workspace={pi} />);
+		await page.screen.findByText("Terminal 1");
+		assert.ok(document.querySelector("[data-terminals-kept-kill]") === null);
+		assert.deepEqual(page.errors, []);
+	});
+
 	// Page audit (round 2): the question kept a copy of the row it was opened for, so it stayed (with its old name)
 	// after the row was gone.
 	it("closes Kill's question once its row is gone from the list", async () => {

@@ -14,7 +14,8 @@
 //
 // The relay names the Pi's addresses at Radius at each connect (its origin and where its invite links start); they are
 // kept with the registration they belong to, so they hold across reconnects and restarts and go with a new server id,
-// and are this Pi's public addresses (`PublicAddresses`) while remote access is on and the Pi signed in.
+// and are this Pi's relay address (`PublicAddresses`) while remote access is on and the Pi signed in: invite links at
+// the join URL, a copied address at the Pi's page in the Radius shell (`relayAddress`), the origin only without one.
 //
 // While the link is kept, who may reach the Pi through Radius is reported at every connect and change
 // (`access-report.ts`), the set computed by `ReportedAccess` held only while the link is kept; turning remote access
@@ -62,13 +63,13 @@ import { RadiusAccess, type RadiusAccessValue } from "./contract.server.ts";
 import { MAX_REMOTE_NAME_LENGTH, RadiusAccount, RadiusServerId, RemoteName, RemoteStatus } from "./contract.ts";
 import { deviceCarrier, forwardOf } from "./device-carrier.ts";
 import { DeviceForwardsStore, MAX_FORWARDS, type StoredForward } from "./device-forwards.ts";
-import { shellOf } from "./gateway.ts";
+import { shellOf, shellPageOf } from "./gateway.ts";
 import type { Principal } from "./identity.ts";
 import { messages } from "./messages.ts";
 import { radiusPlugin } from "./plugin.ts";
 import { problemOf, REMOTE_OFF_FIX, radiusError, SIGNED_OUT_FIX } from "./problems.ts";
 import { radiusRequest } from "./radius-api.ts";
-import { NO_ORIGINS, type RemoteOrigins } from "./relay-origins.ts";
+import { NO_ORIGINS, type RadiusAddresses, type RemoteOrigins } from "./relay-origins.ts";
 import { Admitted, RadiusSignIn, RemoteOwnerSignIn, remoteIdentities, rosterProvider } from "./remote-identities.ts";
 import { keepLink } from "./remote-link.ts";
 import { RemoteMark } from "./remote-mark.ts";
@@ -235,9 +236,12 @@ export function serveRemote(host: FacetHost<P4Principal>): void {
 		self.contribute(
 			PublicAddresses,
 			self.derive([remote, wanted], ([{ registration }, current]) =>
-				current !== undefined && registration !== null && sameOwner(registration, current)
-					? registration.addresses
-					: null,
+				current === undefined ||
+				registration === null ||
+				registration.addresses === null ||
+				!sameOwner(registration, current)
+					? null
+					: relayAddress(registration, registration.addresses),
 			),
 		);
 		/** The server id for `owner` at `gateway`: the one kept, or a new one when another account or gateway signs in. */
@@ -251,7 +255,7 @@ export function serveRemote(host: FacetHost<P4Principal>): void {
 			return registration.server;
 		};
 		/** Keeps `named` with the registration the link connected as, when they changed. */
-		const keepAddresses = async (named: PublicAddress, context: Context) => {
+		const keepAddresses = async (named: RadiusAddresses, context: Context) => {
 			const was = remote.value.registration?.addresses;
 			if (was?.origin === named.origin && was.joinUrl === named.joinUrl) return;
 			await remote
@@ -453,4 +457,16 @@ function sameProblem(a: Problem, b: Problem): boolean {
 		a.message.params.length === b.message.params.length &&
 		a.message.params.every((param, at) => Object.is(param, b.message.params[at]))
 	);
+}
+
+/**
+ * The Pi's relay address for `registration` with its `addresses` at Radius: a copied address starts at the Pi's page in
+ * the Radius shell, where Radius signs the reader in (its own origin at the relay signs no one in outside the shell),
+ * else, with no shell known for the gateway, at that origin.
+ */
+function relayAddress(registration: Registration, addresses: RadiusAddresses): PublicAddress {
+	const shell = shellOf(registration.gateway);
+	const base =
+		shell === undefined ? addresses.origin : shellPageOf(shell, registration.organization, registration.server);
+	return { kind: "relay", base, joinUrl: addresses.joinUrl };
 }

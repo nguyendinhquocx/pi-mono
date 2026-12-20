@@ -1,13 +1,12 @@
 // The rail's views (`rail-view.tsx`, `rail-sections.tsx`, `rail-row-view.tsx`, `rail-menu.tsx`) over its fixtures on
 // page stand-ins, with the things' real page facet (the rows' sheets) and the row token drawn by the test's own row
-// view, no Pi behind them: Inbox keeps focus while the root loads or fails; an open level refused says
+// view, no Pi behind them: Search keeps focus while the root loads or fails; an open level refused says
 // "Not available" and one failed its words, never nothing; an open
 // place with nothing to show says so where its rows would start (with things on once its things are in and none),
-// one with rows and the root never; a fixed thing's menu starts with saying so (target §20); a plugin action answering
+// one with rows and the root never; a place's content (things with a view) first, things on or off; a fixed thing's menu starts with saying so (target §20); a plugin action answering
 // after its menu was dismissed closes no menu opened since; a menu Back closed lets go of the levels it held; the start
 // opener changing with a move in the app renders no row. A row's menu over the model it is given (not the app frame's)
-// runs its item, at both widths; Copy link is offered only once the frame has the Pi's public origin (`RailActs`'
-// `copyLink`), in the menu open meanwhile too.
+// runs its item, at both widths.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -17,12 +16,10 @@ import { DESKTOP, PHONE, type Viewport } from "@earendil-works/p4/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/p4/v1/testing/page";
 import { componentOf, navigate, type WholeHold } from "@earendil-works/p4/v1/web";
 import { fireEvent, waitFor } from "@testing-library/dom";
-import { useState } from "react";
 import { piKeysStandIn } from "../../../test/command-menu-rows.ts";
 import { type CodingRailSection, type RailAction, RailRowView } from "../contract.web.ts";
 import { fixtureHref, RAIL, type RailFixture, railFixtures } from "../fixtures/rail.ts";
 import { messages } from "../messages.ts";
-import { InboxSection, RailInboxProvider } from "../rail-inbox.tsx";
 import { type LevelSource, type RailInputs, railMenusOf, railModelOf } from "../rail-model.ts";
 import { RailRowViewImpl } from "../rail-row-view.tsx";
 import { SearchSection } from "../rail-search.tsx";
@@ -88,32 +85,28 @@ const NO_THINGS: WholeHold<ManagedRow> = { kind: "ready", rows: [] };
 const below = (workspace: string) => document.querySelector(`[data-coding-item="${workspace}"]`)?.textContent ?? "";
 
 describe("the rail's levels", () => {
-	it("keeps the focused Inbox beside Search as the root loads or fails", async () => {
+	it("keeps the focused Search as the root loads or fails", async () => {
 		page = await railPage(DESKTOP);
 		const sections: CodingRailSection[] = [
 			{ slot: "header", part: "pi.coding.search", order: 2, component: SearchSection },
-			{ slot: "header", part: "pi.coding.inbox", order: 4, component: InboxSection },
 			{ slot: "body", part: "pi.coding.places", order: 50, component: PlacesSection },
 		];
 		const fixture = railFixtures.freshPi();
-		const view = (source: LevelSource) => (
-			<RailInboxProvider value={{ open: () => {}, count: 0, narrow: false, close: undefined }}>
-				<RailViewImpl model={modelOf(fixture, { sections, source })} />
-			</RailInboxProvider>
-		);
+		const view = (source: LevelSource) => <RailViewImpl model={modelOf(fixture, { sections, source })} />;
 		page.render(view(railFixtures.loading().inputs.source));
-		const inbox = await page.screen.findByRole("button", { name: /^Inbox/ });
-		inbox.focus();
+		const search = await waitFor(() => {
+			const found = document.querySelector<HTMLElement>("[data-command-menu-button]");
+			assert.ok(found !== null, "Search is drawn");
+			return found;
+		});
+		search.focus();
 		page.render(view(fixture.inputs.source));
 		await waitFor(() => assert.ok(document.querySelector(`[data-coding-row="${RAIL.loose}"]`) !== null));
-		assert.ok(document.querySelector("[data-coding-inbox-entry]") === inbox, "the same Inbox button");
-		assert.ok(document.activeElement === inbox, "Inbox keeps focus");
-		await page.user.keyboard("{Shift>}{Tab}{/Shift}");
-		assert.ok(document.activeElement?.matches("[data-command-menu-button]"), "Search precedes Inbox");
-		inbox.focus();
+		assert.ok(document.querySelector("[data-command-menu-button]") === search, "the same Search button");
+		assert.ok(document.activeElement === search, "Search keeps focus");
 		page.render(view({ ...fixture.inputs.source, useLevel: () => ({ kind: "failed", error: "Root failed" }) }));
 		await page.screen.findByText("Root failed");
-		assert.ok(document.activeElement === inbox, "a failure notice leaves Inbox focused");
+		assert.ok(document.activeElement === search, "a failure notice leaves Search focused");
 		assert.deepEqual(page.errors, []);
 	});
 
@@ -146,9 +139,29 @@ describe("the rail's levels", () => {
 		assert.equal(document.querySelector(note)?.textContent, "Nothing here yet.");
 	});
 
+	it("shows a place's content first with content or all things shown, once; its other things only with all; none with none", async () => {
+		const items = () =>
+			[...document.querySelectorAll(`[data-coding-level="${RAIL.project}"] [data-coding-item]`)].map((item) =>
+				item.getAttribute("data-coding-item"),
+			);
+		page = await rail(railFixtures.content());
+		await waitFor(() => assert.equal(items()[0], RAIL.plan, "its content first, content shown"));
+		assert.ok(!items().includes(RAIL.defaults) && !items().includes(RAIL.tools), "no other thing, content shown");
+		await page.close(context);
+		page = await rail(railFixtures.content(), { switches: { things: "all" } });
+		await waitFor(() => assert.ok(items().includes(RAIL.defaults), "the others, all shown"));
+		assert.equal(items()[0], RAIL.plan, "its content first, all shown");
+		assert.equal(items().filter((item) => item === RAIL.plan).length, 1, "drawn once");
+		await page.close(context);
+		page = await rail(railFixtures.content(), { switches: { things: "none" } });
+		await waitFor(() => assert.ok(items().length > 0, "the rows"));
+		assert.ok(!items().includes(RAIL.plan), "no content with none shown");
+		assert.deepEqual(page.errors, []);
+	});
+
 	it("with things on, says Nothing here yet only once the place's things are in and none", async () => {
 		const fixture = railFixtures.emptyPlace();
-		const on = { switches: { showThings: true } };
+		const on = { switches: { things: "all" } } as const;
 		const note = () => document.querySelector("[data-coding-empty-note]");
 		// Webshop's listing on its way (the fixture's): loading is no answer.
 		page = await rail(fixture, on);
@@ -226,46 +239,6 @@ describe("the rail's menu", () => {
 	});
 });
 
-describe("the rail's Copy link", () => {
-	// Astra, review 2: a link copied before `PublicOrigin` answered named the page's own address.
-	it("offers Copy link only once the public origin is known, in the menu open meanwhile", async () => {
-		const fixture = railFixtures.tree();
-		// The frame's acts while `usePublicHref` answers nothing, and once it answered.
-		const pending = modelOf(fixture, { act: { ...fixture.inputs.act, copyLink: undefined } });
-		const known = modelOf(fixture);
-		let answer: () => void = () => {};
-		function Answering() {
-			const [model, setModel] = useState(pending);
-			answer = () => setModel(known);
-			return <RailViewImpl model={model} />;
-		}
-		page = await railPage(DESKTOP);
-		page.render(<Answering />);
-		const more = await waitFor(() => {
-			const found = document.querySelector<HTMLElement>(`[data-coding-item="${RAIL.project}"] [data-coding-more]`);
-			assert.ok(found !== null, "the project's ⋯");
-			return found;
-		});
-		await page.user.click(more);
-		const copy = "[data-coding-action='pi.coding.copy-link']";
-		await waitFor(() => assert.ok(document.querySelector("[data-coding-action='pi.coding.settings']") !== null));
-		assert.ok(document.querySelector(copy) === null, "no Copy link before the public origin is known");
-		answer();
-		const offered = await waitFor(() => {
-			const found = document.querySelector<HTMLElement>(copy);
-			assert.ok(found !== null, "Copy link in the menu open meanwhile");
-			return found;
-		});
-		await page.user.click(offered);
-		await waitFor(() =>
-			assert.deepEqual(fixture.calls, [
-				{ act: "copyLink", arg: fixtureHref({ kind: "workspace", workspace: RAIL.project }) },
-			]),
-		);
-		assert.deepEqual(page.errors, []);
-	});
-});
-
 for (const viewport of [DESKTOP, PHONE]) {
 	const form = viewport.phone ? "phone" : "desktop";
 	// Opus and Astra, 4b round 1: the menu read the app frame's model, so a view over a fixture threw on its ⋯.
@@ -286,12 +259,10 @@ for (const viewport of [DESKTOP, PHONE]) {
 				fixtureHref({ kind: "workspace", workspace: RAIL.project }, { kind: "settings" }),
 			),
 		);
-		await page.user.click(document.querySelector<HTMLElement>("[data-coding-action='pi.coding.copy-link']")!);
-		// The menu read the levels of the model it was given (the fixture's source), the call through its act.
+		await page.user.click(document.querySelector<HTMLElement>("[data-coding-action='pi.coding.archive']")!);
+		// Archive runs through the parent level the fixture supplied.
 		await waitFor(() =>
-			assert.deepEqual(fixture.calls, [
-				{ act: "copyLink", arg: fixtureHref({ kind: "workspace", workspace: RAIL.project }) },
-			]),
+			assert.deepEqual(fixture.calls, [{ act: "archive", arg: { workspace: RAIL.project, archived: true } }]),
 		);
 		assert.deepEqual(page.errors, []);
 	});

@@ -148,19 +148,60 @@ export const PluginGroupSources = thingsPlugin.registry<
 >("plugin-group-sources", { version: 2 });
 
 /**
- * Where others reach this Pi through a plugin that relays it: `origin`, the Pi's own origin there (a copied address
- * starts with it); `joinUrl`, where its invite links start (`<joinUrl>/<invite>.<secret>`), no trailing `/`.
+ * Where others reach this Pi, as a plugin names it. `relay`: through a plugin that relays it, `base` where a copied
+ * address of a page starts, the page's path after it (the relay's page of the Pi, as a framing host's link base, or the
+ * Pi's origin there; no trailing `/`), `joinUrl` where its invite links start (`<joinUrl>/<invite>.<secret>`, no
+ * trailing `/`). `host`: a host name the Pi answers on itself, `origin` its address there (`https://<host>`), where the
+ * base's own addresses are (the invite page) and a copied address starts.
  */
-export type PublicAddress = { readonly origin: string; readonly joinUrl: string };
+export type PublicAddress =
+	| { readonly kind: "relay"; readonly base: string; readonly joinUrl: string }
+	| { readonly kind: "host"; readonly origin: string };
 
 /**
- * This Pi's public addresses (target §10): at most one contribution (`null` withdraws it; a second is reported, the
- * first kept), `undefined` with none. The invite links and the page's copied addresses are made from it.
+ * This Pi's public addresses (target §10), best first: a relay's, then a host name's; one of each kind (`null`
+ * withdraws a contribution; a second of a kind is reported, the first kept), empty with none. The invite links and the
+ * page's copied addresses take the first.
  */
-export const PublicAddresses = thingsPlugin.registry<PublicAddress | null, PublicAddress | undefined>(
+// 2: contributions tagged by `kind`, a relay's and a host name's both kept, best first; 3: a relay's `base`.
+export const PublicAddresses = thingsPlugin.registry<PublicAddress | null, readonly PublicAddress[]>(
 	"public-addresses",
-	{ version: 1 },
+	{ version: 3 },
 );
+
+/**
+ * What a relay says of a Pi id: `notClaimed`, no relay knows the id (or the route asked with it is no page's); else
+ * the answering relay (`relay`, the answering plugin's declared name: a plugin naming another relay is its own
+ * responsibility, plugins being the owner's code): `pi`, a Pi this Pi's sign-in at the relay lists, named in the
+ * relay's own terms (`pi`, each field a text the relay defines); `signedOut`, this Pi isn't signed in to the relay (or
+ * must sign in again); `unreachable`, the relay could not be asked.
+ */
+export type PiLookUp =
+	| { readonly kind: "notClaimed" }
+	| { readonly kind: "pi"; readonly relay: PluginName; readonly pi: { readonly [field: string]: string } }
+	| { readonly kind: "signedOut" | "unreachable"; readonly relay: PluginName };
+
+/**
+ * A relay plugin's side of the Pis reached through its relay. `lookUp`: what the relay says of Pi id `pi`,
+ * `undefined` when it doesn't know the id (another relay may). Opening a Pi and listing the relay's Pis join this
+ * object later.
+ */
+export type PiRelay = {
+	lookUp(pi: string, context: Context): Promise<Exclude<PiLookUp, { readonly kind: "notClaimed" }> | undefined>;
+};
+
+/**
+ * The relays Pis are reached through: each relay plugin's `PiRelay`, composed as Chord's `Authenticators` into one
+ * whose `lookUp` asks them in plugin order until one answers (a relay that throws reported and skipped, none started
+ * once the context is aborted), and answers `notClaimed` when none does or the route the Pi is opened at is no page's
+ * (a dot segment, or under the base's prefixes `/_pi-roam/` and `/_p4/`, its first segment decoded; then no relay is
+ * asked). Contributors: the relay plugins; consumer: the host bridge's command `pi-look-up`, which the desktop apps ask
+ * which Pi a deep link opens.
+ */
+export const PiRelays = thingsPlugin.registry<
+	PiRelay,
+	{ lookUp(pi: string, route: string, context: Context): Promise<PiLookUp> }
+>("pi-relays", { version: 1 });
 
 /** A verified group snapshot. Memberships name the subjects enrolled in the same scope. */
 export const PluginGroupSnapshot = obj({
@@ -283,6 +324,22 @@ export const RoleRow = obj({
 
 /** A role row (see `RoleRow`). */
 export type RoleRow = Static<typeof RoleRow>;
+
+/**
+ * An elevation (target §11, "Elevations"): `party`'s Admin at workspace `at`, given by `by` at `grantedAt`, until
+ * `until` (`NO_TIME`: until taken back), through request `request` (`""`: none).
+ */
+export const ElevationRow = obj({
+	at: WorkspaceId,
+	party: Party,
+	by: Source,
+	grantedAt: EpochMs,
+	until: EpochMs,
+	request: RequestId,
+});
+
+/** An elevation (see `ElevationRow`). */
+export type ElevationRow = Static<typeof ElevationRow>;
 
 /** A thing from above, shown or hidden in a workspace by hand. */
 export const SwitchRow = obj({ workspace: WorkspaceId, item: Item, shown: bool() });
@@ -514,7 +571,9 @@ export const ThingsStore = thingsPlugin.local("store", {
 	// and the two internal Role and Make raises (no stored changes).
 	// 32: `setPushed` takes every field a step answered at once. 33: `readRequest` can select an exact card. 34: a push
 	// step's claim is its caller's (`pushStep`, `endPushStep` by `claim`). 35: `inviteLink`. 36: its `caller`.
-	version: 36,
+	// 37: `setRung` and `setRoleExtra`, each changing one part of a role row. 38: elevations (`elevations`, `elevate`,
+	// `takeBack`). 39: `requestOutcomes`, a request's outcome by id (`RequestOutcomeOf`).
+	version: 39,
 	params: {},
 	members: {
 		...RUNS_MEMBERS,
@@ -539,6 +598,8 @@ export const ThingsStore = thingsPlugin.local("store", {
 		places: queries(PlaceRow, { one: obj({ thing: ThingId }), here: obj({ workspace: WorkspaceId }) }),
 		records: queries(ThingRecordRow, RECORD_QUERIES),
 		roles: queries(RoleRow, { at: obj({ at: ThingOrWorkspaceId }), ofParty: obj({ partyKey: PartyKey }) }),
+		/** The elevations at a place (live and archived), and a party's. */
+		elevations: queries(ElevationRow, { at: obj({ at: WorkspaceId }), ofParty: obj({ partyKey: PartyKey }) }),
 		switches: queries(SwitchRow, { here: obj({ workspace: WorkspaceId }) }),
 		// `all`: every person in key order (the owner's picker).
 		persons: queries(PersonRow, { one: obj({ person: PersonId }), owners: obj({}), all: obj({}) }),
@@ -559,21 +620,21 @@ export const ThingsStore = thingsPlugin.local("store", {
 		/**
 		 * Makes a thing of thing kind `kind` living in `workspace`, as `makeThing` asks (target §4, §8): `input` checked
 		 * against the registered kind's input, a new id, the pending make, its `making` (a throw makes nothing), then one
-		 * commit: the thing (with its interface), its place, and its maker's row (`(T, maker, Admin)`); then `made`,
+		 * commit: the thing (with its interface), its place, and a person maker's row (`(T, maker, Admin)`); then `made`,
 		 * retried until it succeeds. A commit refused after `making` runs its `deleted`. With `caller`
 		 * (`Workspace.makeThing`'s, not the server), only a kind the caller's `makes` offers in `workspace` at the commit
-		 * (`mayNotMake`), the caller's own rung read there. With `key` (server code only, no `caller`), its id derives from
-		 * the key (`keyed-make.ts`): a live thing of that id is answered and nothing made. With `fixed: true`, only
+		 * (`mayNotMake`), the caller's own rung read there. With `key` (server code only, no `caller`), its id derives
+		 * from the key (`keyed-make.ts`): a live thing of that id is answered and nothing made. With `fixed: true`, only
 		 * server code, in Pi and without a key: a fresh thing fixed from its first commit. With `kept` (server code only,
 		 * in Pi, with a key, not fixed): a thing kept from a config file (see `Things.make`). Answers its id.
 		 */
 		make: method(obj({ ...MAKE_FIELDS, ...SERVER_MAKE_OPTIONS, caller: opt(Caller) }), ThingId),
 		/**
 		 * Makes a workspace of workspace kind `kind` right below `workspace` (see `make`): its `making`, then one commit:
-		 * its line, its maker's row (`(W, maker, Admin)`), its own agents' row for a kind with a session's agents, Private
-		 * when `making` says so, and the things its `making` names, checked against its requirements; then its `made`,
-		 * retried until it succeeds. With `caller` (`Workspace.makeWorkspace`'s), only a kind its `makes` offers there.
-		 * Answers its id.
+		 * its line, a person maker's row (`(W, maker, Admin)`), its own agents' row for a kind with a session's agents,
+		 * Private when `making` says so, and the things its `making` names, checked against its requirements; then its
+		 * `made`, retried until it succeeds. With `caller` (`Workspace.makeWorkspace`'s), only a kind its `makes` offers
+		 * there. Answers its id.
 		 */
 		makeWorkspace: method(obj({ ...MAKE_FIELDS, caller: opt(Caller) }), WorkspaceId),
 		/**
@@ -684,8 +745,8 @@ export const ThingsStore = thingsPlugin.local("store", {
 		/**
 		 * Sets `party`'s role row at `workspace`, or on `thing` (living or coming down there): `role` a rung or `none`,
 		 * `extras` plugin roles; written by `source` (`manual` by hand, the system, an invite) and set by `by` (Share's
-		 * "Why?"). One row per party and place or thing, replaced. A row for a session's agents outside their session makes
-		 * that session Private in the same commit (target §11, "A setup agent"). With `caller` (`Workspace.setRole`),
+		 * "Why?"). One row per party and place or thing, replaced: server code's. A row for a session's agents outside
+		 * their session makes that session Private in the same commit (target §11, "A setup agent"). With `caller`,
 		 * checked at the write's turn: Share there (Admin, and Admin on the thing for a thing's row), a party the pickers
 		 * offer, a workspace-managed group only in its subtree, never the owner's row at Pi.
 		 */
@@ -701,8 +762,56 @@ export const ThingsStore = thingsPlugin.local("store", {
 				caller: opt(Caller),
 			}),
 		),
+		/**
+		 * Sets `party`'s rung at `workspace`, or on `thing` there, keeping the rest of its row (`RoleWrites.held`; no plugin
+		 * role with `none`): `Workspace.setRole`, checked as `setRole`.
+		 */
+		setRung: method(
+			obj({
+				workspace: WorkspaceId,
+				thing: opt(ThingId),
+				party: Party,
+				role: Role,
+				source: Source,
+				by: Source,
+				caller: opt(Caller),
+			}),
+		),
+		/**
+		 * Adds plugin role `extra` to `party`'s row at `workspace`, or on `thing` there (`on`), or takes it off, keeping the
+		 * rest (`RoleWrites.held`): a party with no row of its own there gets one with its role there
+		 * (`Workspace.setRoleExtra`, checked as `setRole`), and none is written for a role already as asked; refused for a
+		 * party with no role there, and for an `extra`, on or off, neither offered there nor held by its row there.
+		 */
+		setRoleExtra: method(
+			obj({
+				workspace: WorkspaceId,
+				thing: opt(ThingId),
+				party: Party,
+				extra: str({ max: 200 }),
+				on: bool(),
+				source: Source,
+				by: Source,
+				caller: opt(Caller),
+			}),
+		),
 		/** Removes `party`'s role row at `workspace`, or on `thing` there (`Workspace.unsetRole`, checked as `setRole`). */
 		unsetRole: method(obj({ workspace: WorkspaceId, thing: opt(ThingId), party: Party, caller: opt(Caller) })),
+		/**
+		 * Elevates `party` to Admin at live `workspace` (target §11, "Elevations"), on top of its role row there, until
+		 * `until` (`NO_TIME`: until taken back), given by `by` through `request` (none: `""`); replaces the party's one
+		 * there. One for a session's agents outside their session makes that session Private in the same commit. Server
+		 * code's (a request's approval writes it in its own commit): a workspace-managed group only in its subtree.
+		 */
+		elevate: method(
+			obj({ workspace: WorkspaceId, party: Party, until: EpochMs, by: Source, request: opt(RequestId) }),
+		),
+		/**
+		 * Takes back `party`'s elevation at `workspace`: only it goes, the role row there stays as it is; none there takes
+		 * nothing. With `caller`, checked at the write's turn: Share there (which the elevated agents hold there by it, so
+		 * their own Take back passes).
+		 */
+		takeBack: method(obj({ workspace: WorkspaceId, party: Party, caller: opt(Caller) })),
 		/** Makes a person (no owner flag), made by `madeBy` (the cleanup of that source takes them). */
 		createPerson: method(obj({ name: str({ min: 1, max: 200 }), madeBy: Source }), PersonId),
 		/** Renames a person (`Person.renamePerson`, their own; target §10); refused for none. */
@@ -868,6 +977,7 @@ export const ThingsStore = thingsPlugin.local("store", {
 		requestAccessRevision: str(),
 		requestRecipients: queries(bool(), { one: obj({ request: RequestId, person: PersonId }) }),
 		requestHeads: queries(RequestHead, { one: obj({ request: RequestId }) }),
+		requestOutcomes: queries(union([RequestOutcome, nul()]), { one: obj({ request: RequestId }) }),
 		raise: method(obj({ ...ServerRequestFields, caller: opt(Caller) }), RaisedRequest),
 		readRequest: method(obj({ request: RequestId, person: PersonId, at: opt(RequestReadAt) }), StoredRequestView),
 		answerRequest: method(
@@ -1046,6 +1156,18 @@ export const WorkspaceKindOf = thingsPlugin.local("workspace-kind", {
 	version: 1,
 	params: { workspace: WorkspaceId },
 	members: { kind: union([KindName, nul()]) },
+});
+
+/**
+ * Request `request`'s outcome, live: `open` while it is open, its `RequestOutcome` as stored once settled, `gone` for no
+ * such request or a settled one purged. A value, not an event: a holder that comes after the settlement (its server
+ * restarted) reads it at once, so server code that raised a request (`raiseAsServer`, with a `key` to find it again)
+ * follows its outcome by holding this. Server code only.
+ */
+export const RequestOutcomeOf = thingsPlugin.local("request-outcome", {
+	version: 1,
+	params: { request: RequestId },
+	members: { outcome: union([obj({ kind: lit("open") }), obj({ kind: lit("gone") }), RequestOutcome]) },
 });
 
 /**
@@ -1505,6 +1627,11 @@ type SessionDelivery = {
 		delivery: SessionRequestDelivery,
 		context: Ctx<P4Principal>,
 	): Promise<SessionRequestDeliveryResult>;
+	/** The session's main conversation now (`DurableIdText`), where an elevation's end goes; gone for a session that isn't. */
+	main(
+		session: SessionId,
+		context: Ctx<P4Principal>,
+	): Promise<{ readonly kind: "main"; readonly conversation: string } | { readonly kind: "gone" }>;
 };
 
 /** The sessions plugin's bridge for persisted request delivery. */

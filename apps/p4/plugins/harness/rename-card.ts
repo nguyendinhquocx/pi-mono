@@ -2,28 +2,26 @@
 // The name comes from the call's whole arguments: a settled script's cut text names none.
 
 import { agentTool, Workspace } from "@earendil-works/p4/v1";
-import type { CardCall, ToolCard } from "@earendil-works/p4/v1/web/transcript";
+import type { ToolCard } from "@earendil-works/p4/v1/web/transcript";
+import { textArgument } from "./card-args.ts";
 import { messages } from "./messages.ts";
 
 /** The `rename` tool's installed name (`pi__things__workspace__rename`), the name its calls carry. */
 export const RENAME_TOOL = agentTool(Workspace.name, "rename");
 
-/** The `rename` tool's card. */
+/** The `rename` tool's card: "Renamed to “Release plan”", "Renamed" when the arguments name none. */
 export const RENAME_CARD: ToolCard = {
-	describe: (call) => ({ kind: "edit", verb: messages.message("cardRenamed"), object: quoted(call) }),
-	running: (call) => ({ kind: "edit", verb: messages.message("cardRenaming"), object: quoted(call) }),
-	summary: (count) => ({ message: messages.message("cardRenamedTimes", count), count }),
+	describe: (call) => {
+		const name = textArgument(call, "name");
+		return name === undefined
+			? { kind: "edit", verb: messages.message("cardRenamedNameless") }
+			: { kind: "edit", verb: messages.message("cardRenamed", name), object: name };
+	},
+	running: (call) => {
+		const name = textArgument(call, "name");
+		return name === undefined
+			? { kind: "edit", verb: messages.message("cardRenamingNameless") }
+			: { kind: "edit", verb: messages.message("cardRenaming", name), object: name };
+	},
+	summary: (count, place) => ({ message: messages.message("cardRenamedTimes", count, place), count }),
 };
-
-/** The call's new name in quotes, if its arguments show it. */
-function quoted(call: CardCall): string | undefined {
-	const name = nameOf(call);
-	return name === undefined ? undefined : `“${name}”`;
-}
-
-/** The name a call's whole arguments give (a model's: a trust boundary); a cut text gives none. */
-function nameOf(call: CardCall): string | undefined {
-	if (call.args.kind === "cut") return undefined;
-	const { name } = call.args.value;
-	return typeof name === "string" ? name : undefined;
-}

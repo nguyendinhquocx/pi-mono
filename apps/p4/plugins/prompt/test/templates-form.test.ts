@@ -1,6 +1,6 @@
 // The prompt templates' Settings part in a browser (`templates-form.tsx`), in the coding app on a phone, Pi's prompt
-// templates opened from a session's Settings: the templates offered where it works, under the switches, under "This
-// session offers:", each its name, description, argument hint and file's full path, project ones first; a template
+// templates opened from a session's Settings: the templates offered where it works, under the switches, under
+// "Templates for this session", each with its command, source, description, argument hint and path; a template
 // file whose name a project template has listed as left out, naming that template's file, and offered once the
 // project switch is off; as the real server finds them, the session working on This device in a folder of the case's
 // own, the user's templates in This device's home. The desktop's runs and the project's and Global's lists are
@@ -185,19 +185,19 @@ describe("the prompt templates a place's Settings list", { skip: BROWSER_SKIP },
 			try {
 				await openFromSettings(w, 2);
 				assert.deepEqual(await rowLines(w, `[data-templates-template="review"]`), [
-					"review",
+					"/review · Project templates",
 					"Reviews code.",
 					"Arguments: [focus]",
 					w.review,
 				]);
 				assert.deepEqual(await rowLines(w, `[data-templates-template="commit"]`), [
-					"commit",
+					"/commit · Home folder templates",
 					"Writes commits.",
 					w.commit,
 				]);
-				assert.equal(await heading(w), "This session offers:");
+				assert.equal(await heading(w), "Templates for this session");
 				assert.deepEqual(await rowLines(w, `[data-templates-skipped="${w.taken}"]`), [
-					w.taken,
+					`Home folder templates · ${w.taken}`,
 					`Its name is taken by ${w.review}.`,
 				]);
 				const order = await w.page.browser.evaluate<string[]>(
@@ -223,7 +223,7 @@ describe("the prompt templates a place's Settings list", { skip: BROWSER_SKIP },
 				);
 				await w.page.browser.wait(`document.querySelector("[data-templates-skipped]") === null`);
 				assert.deepEqual(await rowLines(w, `[data-templates-template="review"]`), [
-					"review",
+					"/review · Home folder templates",
 					"The user's review.",
 					w.taken,
 				]);

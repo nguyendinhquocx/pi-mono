@@ -37,7 +37,8 @@ start. Its `making` resolves the input and names the agent thing as its **fixed 
 - **`requires`** is checked again just before the commit: a model the new session's agents are offered there, and the
   maker's Use (an agent's Work) on the start machine.
 - **Private** (`shared: false`): `making` answers `private`, so the session is Private from its make's one commit: rows
-  from above stop at it (an Admin's pass), and its maker (Admin) and its own agents (Editor) are in it from that commit.
+  from above stop at it (an Admin's pass), and its maker (Admin, a person; agents making one Private need Admin where
+  they make it) and its own agents (Editor) are in it from that commit.
 - **Its name** (target §9, "A session's name"): a make with `nameFromFirstMessage` (the add sheet's form, which asks
   no name; the coding app's start) keeps the make's name as a stand-in on A's row; the worker finds the main
   conversation's first input in Durable and hands its name to `OwnAgent.name`, which renames the session, as the
@@ -66,11 +67,12 @@ ticks are the per-session rights over the agents, each at the lowest rung that h
 
 A session's own agents are Editor of it (written with the session), so an agent may switch its own model; its maker is
 Admin of it; whoever has a role at or above it has the ticks of their rung (target §11): `(P, G, Editor)` on a project
-gives G Send, Stop and Configure on every session's agent below P. A session's own agents make, move, remove and
-rename in it, but hiding what comes down and editing or overriding Defaults are agents' only at Admin: a setup agent's
-(`(P, agent:Setup, Admin)`, which makes Setup Private). Agents sending to other sessions is not built yet
-([ERNDL-726 Agent-to-agent](https://linear.app/earendil/issue/ERNDL-726)). Archiving the session needs Move on its
-parent (`archiveWorkspace`), never a tick on A.
+gives G Send, Stop and Configure on every session's agent below P. A session's own agents make, move, remove and rename
+in it, but hiding what comes down and editing or overriding Defaults are agents' only at Admin: a setup agent's
+(`(P, agent:Setup, Admin)`, which makes Setup Private). Send and Stop stay people's ticks: another session's agent
+reaches a session through the agent to agent plugin (`pi.agent-to-agent`), whose server code places its message as
+`{ kind: "agent", session, name }` and stops through `SessionControl`. Archiving the session needs Move on its parent
+(`archiveWorkspace`), never a tick on A.
 
 - **A is served on the server** (`thingServer` over the plugin's own store). Reading it never starts a worker: a header
   shows the model and run state of dozens of sessions for free.
@@ -250,9 +252,15 @@ and access store are separate, so the response is not a single snapshot over con
 The `/v1/search` contract is proposed under [ERNDL-1634 Session search](https://linear.app/earendil/issue/ERNDL-1634/session-search)
 and pending Mario's decision.
 
-Coding's live search links pass their conversation and committed entry to the transcript. `Transcript`'s optional
-`revealEntry` uses that conversation's ordinary Read hold. `ConversationModel.reveal` confirms the ID on a descending
-page and gets context on an ascending page, with at most 34 and 33 records requested respectively. It uses the actual
+The Search plugin registers **Search messages…** at page level. Only choosing it opens the results page and
+starts searching. The command is available across apps when a plugin supplies `TranscriptEntryLink`
+(`/v1/web/transcript`) through `Components`. Coding supplies the default. Search and the Inbox pass the session,
+conversation and committed entry IDs and render their own links with the returned URL. The worker's history
+search works independently of the page.
+
+The optional `revealEntry` prop on `Transcript` uses the conversation's ordinary Read hold.
+`ConversationModel.reveal` confirms the ID on a descending page and gets context on an ascending page,
+with at most 34 and 33 records requested respectively. It uses the actual
 preceding ID as the page boundary and merges the window into the live transcript. When the current Read hold already
 has the ID, it can position the list without those reads. Opened at a message, the transcript offers controls to load
 earlier and intervening history. The list positions and marks the rendered entry once per activation, opens a collapsed
@@ -313,8 +321,9 @@ built against an older version gets `contract_mismatch` and reloads.
 **Only its sender takes a queued input back** (`withdraw` checks the queued item's author against the caller, by
 person: any of their sign-ins), never a holder of Stop: Stop withdraws every person's typed queued message at once,
 each kept in the conversation's `ReturnsDoc` (`stop.ts`) until a composer of its sender's takes it back into the draft,
-in queue order, on any device (`transcript/taken-back.ts`); agents' and plugins' inputs and a widget's send stay queued
-for the next run (Durable's `onAbort: "keep"`). A person's own message is theirs alone. The session's own worker and
+in queue order, on any device (`transcript/taken-back.ts`); the session's own agents' messages, plugins' inputs and a
+widget's send stay queued for the next run (Durable's `onAbort: "keep"`); another session's agent's message is dropped
+(its sender can send again). A person's own message is theirs alone. The session's own worker and
 the server are refused, as for `submit`.
 
 **Entries** are Durable's: committed entries never change, so the page merges each view into Durable's
@@ -428,43 +437,58 @@ its last letter. The list holds no room at its end: a row that gets shorter brin
 line's thought keeps its room while the run goes on (it only grows, within its own few lines:
 `rows/activity-row.tsx`, `onlyGrows`), so a shorter thought after a longer one moves nothing below; the room goes with
 the thought once the run is over. Room held at the list's end for every row that shrank (a call's output folding, a
-card settling) would stand as blank below the rows for the rest of the turn. The estimator learns from a
-row's first measurement only (`list/virtual-list.tsx`, `take`). A turn's answer with nothing before it (`alone`, the key of the line it replaces:
+card settling) would stand as blank below the rows for the rest of the turn. A turn's answer with nothing before it (`alone`, the key of the line it replaces:
 `tailRows`, `inPlaceOf` in `committedRows`) stands where its "Working…" line waited, at least its 40 px with its first
 line in their middle; arriving while that line was on screen it fades in over a copy of the line fading out
 (`in-place.ts`, `WaitingLines`: the line shows itself there, the answer copies its element as it mounts).
 
-**The list** (`list/virtual-list.tsx`, Max's [Transcript](https://radius.earendil.com/artifact/01m987bf1afxj88zqbbexn6k25)
+**The list** (`list/plain-list.tsx`, Max's [Transcript](https://radius.earendil.com/artifact/01m987bf1afxj88zqbbexn6k25)
 spec): a fade at its top (rows scrolling up fade out under it; the column starts its height lower), its rows 16px
-apart (8px above and below each, not yet the spec's 24px: a new row's estimate can be a line off, and a 24px gap put
-a drawn row within that of the overscan's edge, redrawing it) in the conversation's column (`column.module.css`: at
-most 832px with its padding, 32px at each side in a view wider than 42rem, 12px in a narrower one), and over its lower
-edge the to-end button, an Elanor `IconButton` (secondary, "Scroll to the end"), always mounted so it fades and scales
-in and out (`[data-transcript-to-end][data-shown]` while it shows, out of the tab order while hidden). It shows while
-the reader scrolled away from the end; a press glides to the end (`list/glide.ts`: from at most one height before it,
-in `movement.scroll`'s time, at once under reduced motion), keeps the focus where it was, and the button stays for a
-press and a release once there. Rows changing above the reader keep the first visible row in place, by the list's own hand in every browser
-(`overflow-anchor: none`: Chromium's anchoring keeps no row after a jump into rows not drawn yet). Under the reader's
-gesture (a finger or the mouse down, a fling's, wheel's or key's scroll still going) nothing writes the position: Safari
-scrolls on its own thread, and a position written meanwhile is undone by the scroll's next step (the rows jump by it and
-back). While earlier entries may still come, the list keeps a reserve above its first row (`RESERVE`): a row growing
-above the reader (an earlier page arriving among them) takes from it and a row shrinking adds to it, so the rows on
-screen stay with no write; once the gesture settled one write puts the reserve back to its size and keeps the view (a
-view resting in it goes to the first row), and with the conversation's start loaded it goes. A correction the reserve
-can't take is a transform of the rows, written once the scroll settles. The gesture settles once no scroll came for
-150 ms and two frames after that; a timer or frame a long task held back waits again (`list/gesture.ts`), since the
-input held back by the task comes after it. The first row (the edge)
-is never the anchor: it stays first as an earlier page arrives below it, and a reader kept by it at the top would be
-carried page by page to the conversation's start. The rows kept are known by their `data-scroll-anchor` (a message by
-its entry, a run's row by its last step), never by their element alone: a run's row is keyed after the row before it, so
-once an earlier page arrives above the run right below the edge, the run before it takes its key and its element. The
-first visible row's next two rows are kept as fallbacks, for a row that leaves (a gap filled).
+apart (8px above and below each) in the conversation's column (`column.module.css`: at most 832px with its padding,
+32px at each side in a view wider than 42rem, 12px in a narrower one), and over its lower edge the to-end button, an
+Elanor `IconButton` (secondary, "Scroll to the end"), always mounted so it fades and scales in and out
+(`[data-transcript-to-end][data-shown]` while it shows, out of the tab order while hidden). It shows while the reader
+scrolled away from the end; a press glides to the end (`list/glide.ts`: from at most one height before it, in
+`movement.scroll`'s time, at once under reduced motion), keeps the focus where it was, and the button stays for a press
+and a release once there.
+Every row drawn is plain DOM, laid out by the browser; no row is placed by hand, and no height is estimated. A row is
+laid out whole as it is drawn; from the next frame on (`data-seen`) it is skipped while off screen
+(`content-visibility: auto`) at the height the browser remembered from that layout (`contain-intrinsic-block-size: auto
+0px`), and the browser's scroll anchoring keeps the reader's row where rows come above it. A selection, find in page and
+copy see every row drawn: a selection dragged past the list's edge keeps every row it spans. The list writes the scroll
+position only to follow the end, for the to-end glide, a revealed message and Back, never under the reader's gesture (a
+finger or the mouse down, a fling's, wheel's or key's scroll still going). What is drawn: a conversation opens with its
+newest 30 rows (`KEEP_ROWS`), however many its model holds; within three viewports of the top the list draws 10 more
+rows above (`STEP_ROWS`: one row can be screens high, and each step moves the scroll bar), from the model, and once every
+row it holds is drawn asks for an earlier page, which is drawn 10 rows at a time too. Back at the end and at rest, a
+conversation drawn past 100 rows (`TRIM_PAST`) goes back to its newest 30, never cutting a row a selection holds (the
+rows' data stays in the model). A gap loads once it is within a viewport of the viewport (`list/near.ts`). The first
+row (the edge) is never the row kept (`overflow-anchor: none` on it, and on a run's or compaction's row right after it
+or after a gap, whose key follows the row before it, so it is drawn anew as a page arrives there): it stays first as an earlier page arrives below it, and a reader kept by it would be
+carried page by page to the conversation's start. Chromium keeps no row at the scroller's first pixel, so there nothing
+is asked for: the list steps a pixel down first, once no finger is down. The next earlier page is asked for once fewer
+than 30 rows are left above the drawn ones, so a fast flick finds it there. Safari before 27 has no scroll anchoring,
+and drops a scroll position written while its scroll moves (iOS stops the fling; macOS draws it for a frame and goes on
+from where it was): there no row is skipped (nor in Safari 27, which has no `overflow-clip-margin`), and the scroller
+stands on the side that doesn't change (`list/edges.ts`): on its end (`flex-direction: column-reverse`, its scroll
+position 0 at the end and negative above) while nothing grows there, so rows coming or changing above the reader (an
+earlier page, rows drawn again, a message folding) move nothing, with no write, also during a flick; on its top while a
+run goes on (`growing`), so an answer growing below the reader moves nothing, rows above then drawn only at rest. It
+turns at rest, with one write, and what still moves the reader is put back at rest with one write (`list/keep-row.ts`). Back draws from 10 rows above the row the chrome asks for to the end,
+each laid out whole as it is drawn, before the frame paints. A row is marked seen two frames after it mounts (the
+browser remembers a height only from a frame it laid out), and not in a pane hidden from its start until it shows. A
+seen row is skipped only where the browser anchors and widens a row's clip (`overflow-clip-margin`, not in Safari):
+skipping contains its paint, on screen too, so it is the containing block of a `position: fixed` inside it and clips
+what it paints more than the clip margin outside its box (a finger target hanging past the row stays inside it), which
+a tool card drawn in a row has to keep in mind. The top edge is always drawn: while rows above the drawn ones wait, it
+says there is more (`list/rows-above.ts`), and its going would move a reader at the top, where no scroll position is
+left to keep them by.
 
 **Components** (the transcript's tokens, `/v1/web/transcript`, swappable one by one):
 - `Transcript { session, conversation, revealEntry?, onShown?, onQuote? }`: the rows only. No Read: it says so. The reader's own
-  queued messages (with Send) have Edit and Cancel (`rows/live-rows.tsx` `OwnQueued`): on a desktop quiet icons beside
-  the bubble (Elanor's `Message.Actions`, Max's Message spec), on a phone a tap on the bubble opens them as a menu
-  below it. Both call `withdraw`; Edit then puts the message's words and mentions back into the composer's draft
+  queued messages (with Send) have Edit and Cancel (`rows/live-rows.tsx` `OwnQueued`): small dimmed icons under the
+  bubble at the footer line's start (Elanor's `Message.Actions` in `Message.Footer`), as an answer's Copy and Quote, at
+  every width. Both call `withdraw`; Edit then puts the message's words and mentions back into the composer's draft
   (`DraftStore.takenBack`: before what is written there, the focus in the field), Cancel drops it. One the run
   already took (`gone`) stays as it is, and the composer says so above the field.
 - `SessionComposer { session, conversation, ref? }`: the field wired to `submit` and `abort`, `ModelPicker` over its
@@ -589,8 +613,10 @@ the location page, the one Change location… and Change default location… ans
 field (`useCommandMenuChip`; Backspace in the empty field takes it away and the page lists the machines), its home,
 Recent, Browse… and the other machines below an empty query; words search the machine's folders below the base
 folder (`Files.search` with `only: "folders"`), a path typed (`~/code/`, a full one, a relative one read in the base)
-lists that folder's subfolders (`Files.complete`) under "Use <path>", and Tab on a folder (`onContinue`) types its
-path to go into it, as Browse… does for the current folder. The base is the folder the location works in on the
+lists that folder's subfolders (`Files.complete`) under "Use <path>" (a path the machine says isn't there,
+`Files.nearestFolder`, asked only for a person with Use on it: after them "Create <path>", its hint how many folders
+it makes past one, its pick making them, `Files.makeFolder`), and Tab on a folder (`onContinue`) types its path to go
+into it, as Browse… does for the current folder. The base is the folder the location works in on the
 machine shown (a worktree, a folder picked at Global), or the preset's folder where it lies below that or is a scratch
 folder (below the machine's scratch root, `Files`' `home` read's `scratch`); a second chip after the machine's
 (Backspace takes it away first), the folders below it said by their path there (`apps/p4`); none at the home, or once
@@ -658,6 +684,13 @@ With more than one person in a session, people talk to each other in its transcr
 ([ERNDL-952 Chat mode](https://linear.app/earendil/issue/ERNDL-952)). Whom a message goes to is the sender's own
 choice, not the session's: two people may be in different modes at once.
 
+- **When chat is available** (`useOtherSender` in `transcript/chat-mode.tsx`): only in the main conversation when
+  another person has Send on the session's agent thing. An offline participant counts; a viewer, an agent or an empty
+  group does not. `ChatMember` checks the actual grants of the people listed in Share and of group members,
+  starting with one per group and checking further only where needed. Without another sender the switch and alternate
+  send actions disappear and sends go to Pi. Sharing again restores the person's choice. If that choice is chat,
+  the field stays editable while access loads, but Send and its shortcuts wait for a known recipient. Nothing is
+  queued: the person presses Send once the check finishes.
 - **The choice** (`transcript/chat-mode.tsx`): per person, session and device, a stored page slot. It is decided once,
   the first time the person's composer shows the session's main conversation: on when someone else is here then
   (`SessionPresence`, waiting until it counts the reader), off when they are alone. From then on only the person
@@ -803,8 +836,7 @@ Paths under `apps/p4/plugins/`.
 ## Don't copy
 
 - `sessions/reporter.ts` (`modelOf`): `pi.agent` read through a structural cast; use Durable's `AgentDoc`.
-- `sessions/holding.ts`, `transcript/list/virtual-list.tsx`: correct but dense; read to
-  understand, don't imitate.
+- `sessions/holding.ts`: correct but dense; read to understand, don't imitate.
 
 ## Planned (target-api §9, §20)
 

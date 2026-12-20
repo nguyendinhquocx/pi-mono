@@ -331,7 +331,15 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "if (picked !== undefined) return openPicked({ ...grid, views, unseen }, pane, picked, options);",
 		replace: "",
 		tests: AREA_GRID,
-		fails: "the picked group split",
+		fails: "placed below: a tab of the picked group",
+	},
+	{
+		rule: "a view picked from the + menu of a group without the transcript is a tab of that group",
+		file: `${C}/area-grid.ts`,
+		find: "if (!picked.tabs.includes(TRANSCRIPT))",
+		replace: "if (picked.tabs.length < 0)",
+		tests: AREA_GRID,
+		fails: "placed below: a tab of the picked group",
 	},
 	{
 		rule: "the + menu offers an entry with one tab only while it isn't open",
@@ -516,7 +524,7 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an open place with nothing to show says so; one with rows never",
 		file: `${C}/rail-sections.tsx`,
-		find: " && level.sessions.length + level.places.length === 0",
+		find: " &&\n\t\tlevel.sessions.length + level.places.length + content === 0",
 		replace: "",
 		tests: [`${C}/test/rail-states.test.tsx`],
 		fails: "no note where there are rows",
@@ -524,8 +532,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a click on a session's mark opens its row: only a failed mark (its tooltip) is above the link",
 		file: `${C}/rail.module.css`,
-		find: '.status:has([data-session-mark="failed"]), .end a)',
-		replace: ".status, .end a)",
+		find: '.status:has([data-session-mark="failed"]), .end a, .access)',
+		replace: ".status, .end a, .access)",
 		tests: [`${C}/test/rail-view.test.ts`],
 		fails: "only a failed mark is under the pointer",
 	},
@@ -554,9 +562,9 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1592 a level's things come after its sessions and places",
 		file: `${C}/rail-sections.tsx`,
-		find: "\t\t\t<SideNavigation.List>\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n\t\t\t{children}\n\t\t\t{model.showThings && held.present ? (\n\t\t\t\t<LevelThingsGroup model={model} none={none} path={held.path} workspace={level.workspace} />\n\t\t\t) : (\n\t\t\t\tnone\n\t\t\t)}\n",
+		find: "\t\t\t<SideNavigation.List>\n\t\t\t\t{things ? <ContentItems held={held} model={model} /> : null}\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n\t\t\t{children}\n\t\t\t{things ? (\n\t\t\t\t<LevelFoot held={held} inPinned={inPinned} level={level} model={model} />\n\t\t\t) : held.present ? (\n\t\t\t\temptyNote(held, level, model, inPinned, 0)\n\t\t\t) : null}\n",
 		replace:
-			"\t\t\t{model.showThings && held.present ? (\n\t\t\t\t<LevelThingsGroup model={model} none={none} path={held.path} workspace={level.workspace} />\n\t\t\t) : (\n\t\t\t\tnone\n\t\t\t)}\n\t\t\t<SideNavigation.List>\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n\t\t\t{children}\n",
+			"\t\t\t{things ? (\n\t\t\t\t<LevelFoot held={held} inPinned={inPinned} level={level} model={model} />\n\t\t\t) : held.present ? (\n\t\t\t\temptyNote(held, level, model, inPinned, 0)\n\t\t\t) : null}\n\t\t\t<SideNavigation.List>\n\t\t\t\t{things ? <ContentItems held={held} model={model} /> : null}\n\t\t\t\t{level.sessions.map(item)}\n\t\t\t\t{level.places.map(item)}\n\t\t\t</SideNavigation.List>\n\t\t\t{children}\n",
 		tests: [`${C}/test/rail-view.stand-ins.test.tsx`],
 	},
 
@@ -604,8 +612,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b a thing the reader only manages opens its Settings face",
 		file: `${C}/rail-model.ts`,
-		find: 'linkOf: (row) => inputs.links.href(targetOf(row), row.kind === "thing" && !row.letIn ? SETTINGS_FACE : undefined),',
-		replace: "linkOf: (row) => inputs.links.href(targetOf(row)),",
+		find: "return links.href(targetOf(row), row.letIn ? undefined : SETTINGS_FACE);",
+		replace: "return links.href(targetOf(row));",
 		tests: MODEL,
 	},
 
@@ -719,8 +727,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "4b a thing the reader isn't let in on is never moved",
 		file: `${C}/rail-model.ts`,
-		find: "if (here && move !== undefined && !row.fixed && !row.kept && row.letIn && row.shares)",
-		replace: "if (here && move !== undefined && !row.fixed && !row.kept && row.shares)",
+		find: "if (here && move !== undefined && !row.fixed && !row.kept && row.letIn && row.shares && row.places)",
+		replace: "if (here && move !== undefined && !row.fixed && !row.kept && row.shares && row.places)",
 		tests: MODEL,
 	},
 
@@ -784,26 +792,42 @@ const MUTATIONS: readonly Mutation[] = [
 		tests: APP_STAND_INS,
 	},
 	{
-		rule: "4b a session never folds: its things are its header's, not the rail's",
+		rule: "4b a session folds only with all things shown: its own things",
 		file: `${C}/rail-model.ts`,
-		find: "\t\tfolds: holdsOwn,\n",
-		replace: '\t\tfolds: (row) => row.kind === "workspace" && row.presence.kind === "present",\n',
+		find: 'folds: (row) => holdsOwn(row) || (shown === "all" && isPresentSession(row)),',
+		replace: "folds: (row) => holdsOwn(row) || isPresentSession(row),",
 		tests: MODEL,
-		fails: "a session row has no fold",
+		fails: "a session row has no fold with things off",
+	},
+	{
+		rule: "4b a session's things leave out its fixed parts and what comes from above",
+		file: `${C}/rail-model.ts`,
+		find: 'level === "session" ? all.filter((row) => row.from === null && !row.fixed) : all;',
+		replace: 'level === "session" ? all.filter((row) => row.from === null) : all;',
+		tests: MODEL,
+		fails: "no fixed part, nothing from above",
+	},
+	{
+		rule: "4b a session's thing opens in the session's area",
+		file: `${C}/rail-model.ts`,
+		find: "if (row.inSession === true)\n",
+		replace: "if (row.inSession === false)\n",
+		tests: MODEL,
+		fails: "opens in the session's area",
 	},
 	{
 		rule: "4b a row whose kind gives a mark has no lead: a session starts with its name",
 		file: `${C}/rail-model.ts`,
-		find: 'lead: holdsOwn(row) ? "fold" : entry?.mark === undefined ? "icon" : "none",',
-		replace: 'lead: holdsOwn(row) ? "fold" : "icon",',
+		find: ': entry?.mark === undefined\n\t\t\t\t\t? "icon"\n\t\t\t\t\t: "none",',
+		replace: ': "icon",',
 		tests: MODEL,
 		fails: "a session row has no lead",
 	},
 	{
 		rule: "4b a place that folds keeps its fold as its lead, its kind giving a mark or not",
 		file: `${C}/rail-model.ts`,
-		find: 'lead: holdsOwn(row) ? "fold" : entry?.mark === undefined ? "icon" : "none",',
-		replace: 'lead: entry?.mark !== undefined ? "none" : holdsOwn(row) ? "fold" : "icon",',
+		find: 'lead: holdsOwn(row)\n\t\t\t? "fold"',
+		replace: 'lead: holdsOwn(row) && entry?.mark === undefined\n\t\t\t? "fold"',
 		tests: MODEL,
 		fails: "a place given a mark keeps its fold",
 	},
@@ -921,8 +945,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "things-decisions 235: Hide on every thing from above, an override kind's too",
 		file: `${C}/rail-model.ts`,
-		find: "if (!here && hide !== undefined)",
-		replace: "if (!here && hide !== undefined && row.hidden)",
+		find: "if (!here && hide !== undefined && row.places)",
+		replace: "if (!here && hide !== undefined && row.places && row.hidden)",
 		tests: MODEL,
 	},
 	{
@@ -1133,6 +1157,14 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "the Pinned section draws nothing without pins",
 	},
 	{
+		rule: "only the reader's reply closes the session request sheet",
+		file: "plugins/things/request-card.tsx",
+		find: 'view?.youAnswered ? "answered" : undefined',
+		replace: 'view?.youAnswered || view?.outcome ? "answered" : undefined',
+		tests: [`${C}/test/requests-inbox.stand-ins.test.tsx`],
+		fails: "another person's reply leaves the request sheet open",
+	},
+	{
 		rule: "a Make request keeps its kind's draft mounted during a reread",
 		file: "plugins/things/request-actions.tsx",
 		find: "if (!form.canAnswer && !form.refreshing) return null;",
@@ -1158,9 +1190,31 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "the security review: a thing's Move only where the reader may share it",
 		file: `${C}/rail-model.ts`,
-		find: "&& row.letIn && row.shares)",
-		replace: "&& row.letIn)",
+		find: "&& row.letIn && row.shares && row.places)",
+		replace: "&& row.letIn && row.places)",
 		tests: MODEL,
+	},
+	{
+		rule: "placeAtLeast: no Hide on a thing below the rung its kind asks at the level",
+		file: `${C}/rail-model.ts`,
+		find: "if (!here && hide !== undefined && row.places)",
+		replace: "if (!here && hide !== undefined)",
+		tests: MODEL,
+	},
+	{
+		rule: "placeAtLeast: no Remove on a thing below the rung its kind asks at the level",
+		file: `${C}/rail-model.ts`,
+		find: "const removes = here && move !== undefined && !row.fixed && !row.kept && row.places;",
+		replace: "const removes = here && move !== undefined && !row.fixed && !row.kept;",
+		tests: MODEL,
+	},
+	{
+		rule: "a rail dialog closes when its item goes",
+		file: `${C}/rail-menu.tsx`,
+		find: "\t\tif (!offered) setDialog(undefined);\n",
+		replace: "",
+		tests: RAIL_STAND_INS,
+		fails: "the confirmation closed",
 	},
 ];
 

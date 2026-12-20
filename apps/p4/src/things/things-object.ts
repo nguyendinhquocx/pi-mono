@@ -1,4 +1,5 @@
-// The things layer's promised server objects (target §2, §4, §10, §21): `Things`, `People`, `HasWorkspaceOfKind`.
+// The things layer's promised server objects (target §2, §4, §10, §13, §21): `Things`, `People`, `WorkspaceKindOf`,
+// `HasWorkspaceOfKind`, `RequestOutcomeOf`.
 // All trusted, server code only: the store they forward to checks no caller.
 
 import {
@@ -22,6 +23,7 @@ import {
 	HasWorkspaceOfKind,
 	OneThing,
 	People,
+	RequestOutcomeOf,
 	type RowFactsArgs,
 	Things,
 	ThingsStore,
@@ -37,7 +39,11 @@ import { type NamedThing, namedThing, type ThingByKey } from "./thing-by-key.ts"
 import { isNotHere } from "./tree.ts";
 import type { WorkspaceKind } from "./workspace.ts";
 
-/** Serves `Things`, `People`, `WorkspaceKindOf` and `HasWorkspaceOfKind` on `host`. */
+/** `RequestOutcomeOf`'s values with no outcome: one object each, so an unchanged one keeps its identity. */
+const OPEN = { kind: "open" } as const;
+const GONE = { kind: "gone" } as const;
+
+/** Serves `Things`, `People`, `WorkspaceKindOf`, `RequestOutcomeOf` and `HasWorkspaceOfKind` on `host`. */
 export function serveThingsObjects(host: FacetHost<P4Principal>): void {
 	host.serve(Things, (_params, self) => {
 		const store = self.get(ThingsStore, {});
@@ -96,6 +102,11 @@ export function serveThingsObjects(host: FacetHost<P4Principal>): void {
 		const line = self.liveQuery(self.get(ThingsStore, {}).workspaces.one, { workspace }, { first: 1 });
 		return { kind: self.derive([line], ([{ rows }]) => rows[0]?.kind ?? null) };
 	});
+	host.serve(RequestOutcomeOf, ({ request }, self) => {
+		const row = self.liveQuery(self.get(ThingsStore, {}).requestOutcomes.one, { request }, { first: 1 });
+		// No row: gone; a row's `null` outcome: open.
+		return { outcome: self.derive([row], ([{ rows }]) => (rows.length === 0 ? GONE : (rows[0] ?? OPEN))) };
+	});
 	host.serve(HasWorkspaceOfKind, ({ kind }, self) => {
 		const handles = self.registry(AccessHandles);
 		// As a list's source: a store object that ended ends the attachment, the next store's handle attaches again.
@@ -147,13 +158,14 @@ type MakeArgs<I> = {
 
 /**
  * Makes a thing of kind `Kind` as trusted server code (target §8): in `workspace`, named `name`, with `input` typed by
- * the kind, made by `by` (Admin of it). Answers its id. The input is checked against the
- * kind's schema in the store too (`checkValue`): the types serve the author, the check the wire. With `key`, a thing
- * the code keeps: its id derives from the key (`thingIdFor`), the same after a delete and a make again; a live one of
- * that id is answered and nothing made. With `fixed: true`, a new thing fixed from its first commit, only in Pi and
- * without a key. With `kept` (with a key, in Pi), a thing kept from a config file (see `Things.make`): its kind's
- * `making` gets it. With `prepared`, for a kind whose things run something, its input as already prepared elsewhere (a
- * keeper's placed entry): checked against the kind's `prepared` schema, used instead of its `prepare`.
+ * the kind, made by `by` (Admin of it when a person; a session's agents get no row on it). Answers its id. The input is
+ * checked against the kind's schema in the store too (`checkValue`): the types serve the author, the check the wire.
+ * With `key`, a thing the code keeps: its id derives from the key (`thingIdFor`), the same after a delete and a make
+ * again; a live one of that id is answered and nothing made. With `fixed: true`, a new thing fixed from its first
+ * commit, only in Pi and without a key. With `kept` (with a key, in Pi), a thing kept from a config file (see
+ * `Things.make`): its kind's `making` gets it. With `prepared`, for a kind whose things run something, its input as
+ * already prepared elsewhere (a keeper's placed entry): checked against the kind's `prepared` schema, used instead of
+ * its `prepare`.
  */
 export async function makeThing<C extends Contract, I, F>(
 	things: Reference<typeof Things>,
@@ -215,7 +227,8 @@ export async function thingNamed(byKey: ThingByKey, ctx: Ctx<P4Principal>): Prom
 
 /**
  * Makes a workspace of workspace kind `Kind` as trusted server code (target §8): right below `workspace`, named `name`,
- * with `input` typed by the kind, made by `by` (Admin of it). Answers its id.
+ * with `input` typed by the kind, made by `by` (Admin of it when a person; a session's agents get no row on it).
+ * Answers its id.
  */
 export async function makeWorkspace<I>(
 	things: Reference<typeof Things>,

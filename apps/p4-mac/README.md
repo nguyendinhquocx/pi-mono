@@ -10,7 +10,7 @@ only.
 
 ## Build and run
 
-Start a Pi from this checkout (in `apps/p4`, with Node 26.3.1 or newer: `node --conditions=source
+Start a Pi from this checkout (in `apps/p4`, with Node 26.15.1 or newer: `node --conditions=source
 --disable-warning=ExperimentalWarning src/bin.ts`), then:
 
 ```sh
@@ -89,7 +89,7 @@ The checks of the sources, which CI's test job runs too:
   `scripts/test/*.sh`, whose `$scratch`, `$feed`, `$key` and `$dl` are `test/lib.sh`'s, which `test-scripts.sh` sources
   first; ShellCheck checks each file alone.
 - **Swift:** swift-format (Xcode's, `.swift-format`: its defaults, tabs, 120 columns, the documentation rules on), over
-  `PiKit`, `App`, `UITests`, `AppTests` and `scripts` (its Swift programs, until they move into `p4mac`).
+  `PiKit`, `App`, `UITests`, `AppTests` and `scripts` (its one Swift program, `copy-runtime.swift`).
   `test-pikit.sh` lints with `--strict` before the tests and fails on any finding, as on a lint that cannot run.
   swift-format breaks no comment or string literal: those stay within 120 columns by hand (a comment reflowed, a
   literal split with `+` or a multi-line literal's line continuation), except a string catalog's key, which stays
@@ -157,8 +157,10 @@ scripts/nightly-daemons.sh ../../packages/env  # the nightly's pi-env daemons in
 ```
 
 It needs the checkout installed (at the root: `npm ci --ignore-scripts`, then `npm run hydrate:model-data`), Node 26 on
-the `PATH`, Xcode, perl, jq, nodejs.org (the official Node archives of the four platforms with a Node piece) and the npm
-registry (esbuild's packages of those platforms), downloads kept in `$TMPDIR/p4-pieces-cache/`, and every system's
+the `PATH`, Xcode (including `ar` and `c++`), perl, jq, nodejs.org (the official Node archives), the npm registry
+(esbuild's packages), GitHub (PatchELF source) and deb.debian.org (libatomic for the Linux Node pieces only;
+if the pinned package has left the pool, snapshot.debian.org).
+Downloads are kept in `$TMPDIR/p4-pieces-cache/`. It also needs every system's
 pi-env daemon in `packages/env/bin/` (`pi-env-<system>/pi-env`, mode 0755): `scripts/nightly-daemons.sh
 ../../packages/env` puts the latest nightly's there, each piece checked against its manifest. The app ships the pi-env
 pieces `pieces:p4:local` makes of them, and `sign-app.sh` refuses any other daemon than those of the folder it is given
@@ -167,9 +169,9 @@ version `<version>-build.<build>`), and checks the app's against those artifacts
 by hand, and no npm release of pi-env is needed for the app or dl's pieces.
 
 Signed ad hoc by default. A release signature (ERNDL-1326) comes from two settings with Xcode's names, the Team ID and
-the kind of certificate, which `p4-mac-release.yml` sets from its `RELEASE_TEAM` and `RELEASE_IDENTITY` (ERNDL-1089)
-and a developer puts into `apps/p4-mac/.env` (git ignores it; the environment wins over it, and both set empty sign
-ad hoc), exactly so:
+the kind of certificate, which `pi-roam-mac-release.yml` sets from its `RELEASE_TEAM` and `RELEASE_IDENTITY`
+(ERNDL-1089) and a developer puts into `apps/p4-mac/.env` (git ignores it; the environment wins over it, and both set
+empty sign ad hoc), exactly so:
 
 ```sh
 DEVELOPMENT_TEAM=6R72WLY85S
@@ -192,12 +194,13 @@ The app carries its own Node and this commit's Pi Roam (ERNDL-1375) in `Contents
 builds this commit's Pi Roam, then runs four scripts, one per step of CI's jobs (ERNDL-1089), then the `PackagedApp`
 test plan ("Starting the Pi", below):
 
-- `npm run pieces:p4:local` (`apps/p4/scripts/install-pieces.ts`) builds Pi Roam as CI's `p4-build` job does, into a
-  temporary folder: the pieces of the command-line install and their manifest (`apps/p4/docs/install.md`, "The
-  pieces"), the Pi Roam piece from `release:p4:local` built by the pinned Node. Not its trial nor the release test: the
-  smoke test runs that against the app. It makes every platform's pieces, about 272 MB, where the app takes three kinds.
+- `npm run pieces:p4:local` (`apps/p4/scripts/install-pieces.ts`) builds Pi Roam as CI's `build-pi-roam` job does, into
+  a temporary folder: the pieces of the command-line install and their manifest (`apps/p4/docs/install.md`, "The
+  pieces"), the Pi Roam piece from `release:p4:local` built by the pinned Node. Not its trial, which runs Pi Roam's
+  release test against the pieces (`npm run pieces:p4:trial`, CI's `build-pi-roam`). It makes every platform's pieces,
+  about 272 MB, where the app takes three kinds.
 - `scripts/payload.sh <build>` assembles the payload from it, each piece checked against the manifest first: Node
-  v26.13.1 of the darwin-arm64 Node piece (the official build, checked against `scripts/pins/pins.env`); the Pi Roam
+  v26.15.1 of the darwin-arm64 Node piece (the official build, checked against `scripts/pins/pins.env`); the Pi Roam
   piece's `node_modules` (Pi Roam, its dependencies, esbuild) with its links replaced by what they name, every pi-env
   piece's daemon and the Node piece's esbuild; and `build.json`, which build this is.
 - `scripts/build-app.sh` makes the Release app without signing it and puts the payload in. `PI_FEED_URL` and
@@ -212,9 +215,10 @@ test plan ("Starting the Pi", below):
   the payload's `MANIFEST` (each file's sha256 and size) before it seals the app. Its header lists every check and step.
 - `scripts/smoke-app.sh <app>` checks that the app runs its own Pi: each signature and its entitlements (with
   `DEVELOPMENT_TEAM`, CI's, that they are that team's Developer ID with the hardened runtime and a secure timestamp),
-  the payload copied with the app's own code and checked against every hash, that Pi Roam started in a bare environment
-  and Pi Roam's release test run against it. It runs the checkout's probe and release test, so the checkout must be the
-  app's commit (checked). Its header lists every step.
+  the payload copied with the app's own code and checked against every hash, that Pi Roam starts in a bare environment
+  and signs in, and that a session's worker runs the shipped worker bundle with its WebAssembly. It runs the checkout's
+  copy code, test probe and socket client (installed, not built), so the checkout must be the app's commit (checked).
+  Its header lists every step.
 
 The Pi never runs from the bundle: `copyRuntime` (`Runtime.swift`) clones the payload into a folder named by its
 manifest's sha256 and checks it there. So the payload's Mach-O files stay in `Contents/Resources/runtime/`, against
@@ -295,100 +299,90 @@ page, as WebKit draws nothing there: the wait fails, with the app's log, the Pi'
 
 ## CI
 
-Four workflows (ERNDL-1089) run these scripts in jobs of their own, each job on a fresh runner: the Mac jobs on macOS
-27 (`xcode-27`), `pick`, `p4-build` and `publish-roam` on Ubuntu.
+One workflow, `.github/workflows/pi-roam-mac-release.yml` (ERNDL-1089), tests, builds and checks the app for the run's
+own commit, and on main signs and publishes it. Its jobs, in order, each on a fresh runner (the Mac jobs on macOS 27,
+`xcode-27`; `check`, `model-data`, `build-pi-roam` and `publish-cli` on Ubuntu):
 
-- `.github/workflows/p4-mac-ci.yml` checks its run's own commit, without any key, environment or secret. `test` lints
-  the scripts, runs PiKit's tests, compiles the app, its UI tests and the packaged app's tests without running them,
-  checks `contents.ts` (`check-ts.sh`) and runs the release scripts' tests. `p4-build` (`p4-build.yml`, below) builds
-  the commit's Pi Roam beside it; `build` waits for `p4-build`; `smoke` waits for `build`, signs that app ad hoc,
-  smoke-tests it without a team and packs it (`dmg.sh`).
-- `.github/workflows/p4-build.yml` builds Pi Roam for a commit: a run's one build, which the app and Pi Roam's
-  command-line install both ship (`apps/p4/docs/install.md`, "The build"; `p4-release.yml` still builds its own for its
-  release test): the pieces and their manifest, tried as installed, as one tar, `p4-build.tar`. No key, no environment.
-- `.github/workflows/p4-mac-build.yml` is the app's build both others call (`workflow_call`) on a commit's SHA and that
-  commit's Pi Roam build: `scripts/unpack-build.sh` checks the tar by its sha256 and its names, `payload.sh` assembles
-  the payload from it, then `build-app.sh`, the contents report, and the unsigned app as `scripts/app-zip.sh`'s zip.
-  With a channel's feed and public Sparkle key (`PI_FEED_URL`, `PI_SPARKLE_PUBLIC_KEY`) the app has an updater, without
-  them none. No secret, no environment.
-- `.github/workflows/p4-mac-release.yml` signs and publishes, on main only. After `pick` (below), `p4-build` builds the
-  commit's Pi Roam and `p4-release` (`p4-release.yml`, Pi Roam's release test on the same commit, on its own runners)
-  runs beside it; `build` makes the app of `p4-build`'s tar with the channel's feed and public Sparkle key (the
-  nightly's `nightly`, a dispatch's `channel`: `nightly` or `test`). `release` waits for `build` and `p4-release`: it
-  signs the app (`sign-app.sh`), notarizes and staples it (`notarize.sh`), and packs it into a DMG that is signed
-  (`dmg.sh`), notarized and stapled in turn. `verify` waits for `release`: it checks both as Gatekeeper sees them
-  (`verify-release.sh`) and runs the smoke test with the expected team. `publish` waits for `verify` and puts the DMG
-  on its channel ("Publishing an update"). For `nightly`, `publish-roam` publishes the same build's pieces to dl's
-  `pi-roam` (`apps/p4/docs/install.md`, "The build"): neither publish waits for the other. `p4-build` and `p4-release`
-  run side by side, so the app's build does not wait for the release test, but nothing is signed or published unless
-  `p4-release` passed. A `test` dispatch publishes none of the pieces; the tar stays an artifact of about 272 MB for 30
-  days. A run that fails after the app published (`publish-roam`, say) is red, and the next contents diff skips it as
-  its baseline (`previous-contents.sh` takes only successful runs).
+- `check` decides whether the run publishes: only main's schedule or a dispatch on main, only once `ci.yml` passed for
+  the commit (it waits for that run, up to 45 minutes), and only a commit newer than the channel's, in git's history and
+  by its version (`scripts/channel.sh`). Otherwise the run publishes nothing and says why in a notice; it never signs an
+  older commit in its place (owner, 2026-12-08). A scheduled run that publishes nothing builds nothing.
+- `model-data` fetches pi-ai's gitignored model data (`npm run hydrate:model-data`, from the model catalogs upstream)
+  once for the run, tried up to 3 times, as the artifact `pi-roam-model-data`: `test-app` and `build-pi-roam` build
+  with that data, so one run builds and tests one snapshot of it, and one refused request upstream costs a retry, not
+  the run.
+- `test-app` tests the app's code: swift-format and PiKit's tests (`test-pikit.sh`), and the app, its UI tests and the
+  packaged app's tests compiled without running them.
+- `test-scripts` tests the release scripts: ShellCheck and shfmt, `contents.ts` (`check-ts.sh`) and the release
+  scripts' tests (`test-scripts.sh`).
+- `build-daemons` builds every system's pi-env daemon (`env-daemons.yml`).
+- `build-pi-roam` builds Pi Roam: a run's one build, which the app and Pi Roam's command-line install both ship
+  (`apps/p4/docs/install.md`, "The build"), tried as installed with Pi Roam's release test, as one tar,
+  `pi-roam-build.tar`. That trial is the one run of the release test: against the pieces this run ships. The npm form
+  is tested where it is published (`build-binaries.yml`).
+- `build-app` makes the unsigned app: `scripts/unpack-build.sh` checks the tar by its sha256
+  and its names, `payload.sh` assembles the payload from it, then `build-app.sh`, the contents report, and the app as
+  `scripts/app-zip.sh`'s zip. When the run publishes, the app carries the channel's feed and public Sparkle key
+  (`PI_FEED_URL`, `PI_SPARKLE_PUBLIC_KEY`: the nightly's `nightly`, a dispatch's `channel`, `nightly` or `test`) and
+  has an updater; otherwise it has none.
+- `sign`, when the run publishes and `test-app`, `test-scripts` and `build-app` passed: signs the app (`sign-app.sh`),
+  notarizes and staples it (`notarize.sh`), and packs it into a DMG that is signed (`dmg.sh`), notarized and stapled in
+  turn.
+- `verify` checks both as Gatekeeper sees them (`verify-release.sh`), runs the smoke test with the expected team and
+  writes the signed app's contents report.
+- `verify-ad-hoc`, when the run does not publish: signs the app ad hoc, smoke-tests it without a team and packs it
+  (`dmg.sh`). A job of its own rather than a mode of `verify`, so each reads straight through.
+- `publish-app` puts the DMG on its channel ("Publishing an update").
+- `publish-cli`, for `nightly` only and once `test-app`, `test-scripts` and `build-pi-roam` passed, publishes the same
+  build's pieces to dl's `pi-roam` (`apps/p4/docs/install.md`, "The build"); neither publish waits for the other.
 
-Pull requests, pushes and the nightly schedule are paused; `p4-mac-ci.yml` and `p4-mac-release.yml` run only when
-dispatched.
+A `test` dispatch publishes none of the pieces; the tar stays an artifact of about 272 MB for 30 days. A run that fails
+after the app published (`publish-cli`, say) is red, and the next contents diff skips it as its baseline
+(`previous-contents.sh` takes only successful runs).
 
-`pick` takes the newest commit that meets all of these, so a signed build has passed the Mac app's tests, which the
-release does not run:
-
-- main holds it (its tip or behind it);
-- its `ci.yml` run for a push to main succeeded;
-- its `p4-mac-ci.yml` run for a push or a dispatch, from any branch, succeeded (a pull request's run does not count).
-
-It fails when no commit meets them. A dispatch's `sha`, a full commit SHA (40 lowercase hex digits), names the commit
-instead, which must meet the same. Each query reads at most 100 runs: with a `sha`, that commit's runs; without one,
-`ci.yml`'s newest 100 successful push runs on main and `p4-mac-ci.yml`'s newest 100 successful runs, whose pull-request
-runs are left out only after that limit. Then only a commit newer than the channel's, in git's history and by its
-version (`scripts/channel.sh`), goes on: a night with nothing newer builds nothing, a dispatch of a commit not newer
-fails at once. `publish` asks `channel.sh` again under the channel's lock ("Publishing an update"), so a notarized
-build is not always published.
-
-With the triggers paused, a signed build of one commit is two dispatches: the release signs the commit the
-`p4-mac-ci.yml` run tested, which main may have moved past by then. The commit's `ci.yml` run for its push to main must
-have passed too:
+The nightly schedule, pull requests and pushes are paused; the workflow runs only when dispatched:
 
 ```sh
-url=$(gh workflow run p4-mac-ci.yml --ref main) && run=${url##*/} && [ -n "$run" ] &&
-  gh run watch "$run" --exit-status &&
-  sha=$(gh run view "$run" --json headSha -q .headSha) && [ -n "$sha" ] &&
-  gh workflow run p4-mac-release.yml --ref main -f sha="$sha" -f channel=test
+gh workflow run pi-roam-mac-release.yml --ref main -f channel=test       # publishes main's tip to the test channel
+gh workflow run pi-roam-mac-release.yml --ref <branch or tag>             # builds and checks that ref, signed ad hoc
 ```
 
-Each step stops the chain when it fails or finds nothing: a release dispatched without `sha` would pick a commit on its
-own. `gh workflow run` prints the run's URL only when GitHub returns the run; if it prints none, find your run in the
-repository's Actions tab (or `gh run list -w p4-mac-ci.yml -e workflow_dispatch`), set `run` to its id, and continue
-from `gh run watch`.
+Only main signs and publishes. When `check` publishes nothing because `ci.yml` failed for the commit, make `ci.yml`
+green for it first (`gh run rerun <id> --failed` for a flaky test, a fix for a real failure); then rerun the run if it
+is the same commit, or start a new run if it is a newer one. `channel=test` is no dry run: it signs, notarizes and
+publishes to the `test` channel; `channel=nightly` ships to the installed nightlies.
 
-`channel=test` is no dry run: it signs, notarizes and publishes to the `test` channel; `channel=nightly` ships to the
-installed nightlies.
-
-Only `release` and `publish` hold keys, both in the environment `p2-mac-release`: `release` the certificate and the
-notary key, `publish` the channel's Sparkle key and GitHub's OIDC tokens for dl. `publish-roam` runs in that environment
-too, as dl requires the token's `environment` claim, but names none of its secrets, so it gets none. They run only Apple's and Sparkle's
-tools and the checkout's scripts, nothing of the app, and refuse a commit whose `scripts/` differ from the workflow's
-own revision. The team and the kind of certificate are the workflow's (`RELEASE_TEAM`, `RELEASE_IDENTITY`), so changing
-the environment alone cannot change what is signed. dl.earendil.com takes the channels of `pi-mac-dev` only from a run
-of `p4-mac-release.yml` on main in that environment (earendil-pkg's `src/dl/config.ts`): GitHub's token names the run's
-top-level workflow, so a publish reached from any other workflow is refused.
+Only `sign`, `publish-app` and `publish-cli` hold keys, all in the environment `p2-mac-release`, which deploys from main
+only, and only when `check` says the run publishes: `sign` the certificate and the notary key, `publish-app` the
+channel's Sparkle key and GitHub's OIDC tokens for dl, `publish-cli` those tokens alone (dl requires the token's
+`environment` claim). They run only Apple's and Sparkle's tools and the checkout's scripts, nothing of the app; the
+workflow, the scripts and the code they sign are one commit. The team and the kind of certificate are the workflow's
+(`RELEASE_TEAM`, `RELEASE_IDENTITY`), so changing the environment alone cannot change what is signed. dl.earendil.com
+takes the channels of `pi-mac-dev` and `pi-roam` only from a run of `pi-roam-mac-release.yml` on main in that
+environment (earendil-pkg's `src/dl/config.ts`; it still takes the file's former name, `p4-mac-release.yml`, until a
+run under the new one has published): GitHub's token names the run's top-level workflow, so a publish reached from any
+other workflow is refused, and the file keeps its name.
 
 The app moves between the jobs as `scripts/app-zip.sh`'s zip, checked by its sha256 and its names (all inside
-`Pi Roam.app/`) before it is unpacked into a fresh folder; Pi Roam's build as `p4-build.tar`, which `build` and
-`publish-roam` check the same way with `scripts/unpack-build.sh` (only the manifest and its pieces, no link); the
-signing keychain is `scripts/keychain.sh`'s. A build leaves `p4-build.tar` (7 days in Mac CI, 30 in a signed run),
-`Pi-Roam-unsigned.zip` (7 days) and `Pi-contents-build` (90 days); a signed run also `Pi-Roam.zip` (the stapled app)
-and `Pi-Roam.dmg` (30 days), `Pi-contents` (90 days) and the `daemons` job's `pi-env-*` daemons (the repository's
-default retention), which `p4-build`, the release test and `release` take. The files have no space in their names, unlike the app: dl takes none (earendil-pkg's `src/dl/names.ts`),
-and one name serves the build, CI and dl.
+`Pi Roam.app/`) before it is unpacked into a fresh folder; Pi Roam's build as `pi-roam-build.tar`, which `build-app`
+and `publish-cli` check the same way with `scripts/unpack-build.sh` (only the manifest and its pieces, no link); the
+signing keychain is `scripts/keychain.sh`'s. A run leaves `pi-roam-build.tar` (30 days when it publishes, else 7),
+`Pi-Roam-unsigned.zip` (7 days), `pi-roam-model-data` (3 days) and `Pi-contents-build` (90 days); a run that signs
+also `Pi-Roam.zip` (the stapled app) and `Pi-Roam.dmg` (30 days), `Pi-contents` (90 days); every run `build-daemons`'
+`pi-env-*` daemons (the repository's default retention), which `build-pi-roam`, `sign` and `verify-ad-hoc` take. The
+files have no space in their names, unlike the app: dl takes none (earendil-pkg's `src/dl/names.ts`), and one name
+serves the build, CI and dl.
 
 ### The contents report
 
 The signing checks say the app is ours, intact and accepted by Gatekeeper, not what it holds. The contents report
-says that, file by file, and what changed since the last signed build (`scripts/contents.sh`, ERNDL-1089). The build
-job writes it for the unsigned app before uploading anything (`Pi-contents-build`), verify for the signed app
+says that, file by file, and what changed since the last signed build (`scripts/contents.sh`, ERNDL-1089).
+`build-app` writes it for the unsigned app before uploading anything (`Pi-contents-build`), `verify` for the signed app
 (`Pi-contents`); both keep it 90 days and show it in the job's summary. Each is compared with the report of its own
 kind (signing alone adds the app's code seal and the payload's MANIFEST) from the newest successful run of
-`p4-mac-release.yml` on main created before this run whose report has not expired, of either channel
-(`scripts/previous-contents.sh`). Without such a run there is no diff.
+`pi-roam-mac-release.yml` on main created before this run that signed (it holds `Pi-contents`) and whose reports have
+not expired, of either channel (`scripts/previous-contents.sh`), or of the file's former name, `p4-mac-release.yml`,
+whose runs GitHub keeps under it. Without such a run there is no diff.
 
 - `files.tsv`, `packages.tsv`, `native.tsv`, `report.json` and `summary.md`, as `scripts/contents.ts`'s header
   describes them.
@@ -450,10 +444,11 @@ where Sparkle cannot replace the app, yet a failed check counts as its last).
 
 ### Publishing an update
 
-CI's publish job (ERNDL-1384) puts a verified DMG on its channel on dl.earendil.com (ERNDL-1608), the app `pi-mac-dev`:
-`nightly`, which installed nightlies follow, and `test`, to try a change to publishing, or an update end to end, first.
-A channel holds its feed (`<channel>/appcast.xml`) and its files (`<channel>/files/`), and answers its current build
-as JSON (`<channel>`). The job holds the channel's Sparkle key and its OIDC tokens for dl, nothing else, and runs:
+CI's publish-app job (ERNDL-1384) puts a verified DMG on its channel on dl.earendil.com (ERNDL-1608), the app
+`pi-mac-dev`: `nightly`, which installed nightlies follow, and `test`, to try a change to publishing, or an update end
+to end, first. A channel holds its feed (`<channel>/appcast.xml`) and its files (`<channel>/files/`), and answers its
+current build as JSON (`<channel>`). The job holds the channel's Sparkle key and its OIDC tokens for dl, nothing else,
+and runs:
 
 - `scripts/sparkle-tools.sh`: Sparkle's command-line tools of the version the app embeds, from Sparkle's Swift package
   artifact checked against the sha256 in `scripts/pins/pins.env` (one version with `PiKit/Package.swift` and
@@ -478,8 +473,8 @@ as JSON (`<channel>`). The job holds the channel's Sparkle key and its OIDC toke
   it.
 
 Whether a run publishes is `scripts/channel.sh`'s answer: only a commit ahead of the channel's in git's history whose
-version is higher too. The pick job asks before anything is built (only a newer commit is built and signed), the
-publish job again once it holds the channel's lock (one publish per channel at a time), and hands the channel's
+version is higher too. The check job asks before anything is built (only a newer commit is signed), the
+publish-app job again once it holds the channel's lock (one publish per channel at a time), and hands the channel's
 version to `appcast.sh`, whose feed must be in that state: a run that another run's publish overtook publishes nothing,
 and a re-run of this run after it published fails, for a person to look.
 
@@ -488,7 +483,7 @@ extended attribute holding a code signature makes no delta at all (only Mach-O f
 `sign-app.sh`). `scripts/test/appcast.sh` runs `appcast.sh` against a stand-in of dl on the loopback
 (`scripts/test/stand-in-dl.py`) with the Sparkle tools of PiKit's resolved package; `scripts/test/publish.sh` runs
 `publish.sh` against it, and `scripts/test/publish-pieces.sh` runs `publish-pieces.sh`, which publishes Pi Roam's pieces
-(`publish-roam`), against it too.
+(`publish-cli`), against it too.
 
 ## Several Pis
 
@@ -605,6 +600,102 @@ Each window shows one Pi and can be switched to another in place:
   its status, or that it isn't in the Radius account (the account answered without it, or no longer has Pi). The default
   Pi's cover says where the app's start of it is, and so does a named Pi's once a start of it was asked; before, a
   stopped named Pi's has Start Pi (a Debug build: the command that starts it, `pi-roam --pi dev`, and Copy).
+
+## Links
+
+A shared Pi's page opens in the browser; the person may choose to open it in the app instead, through a deep link
+naming the Pi's id and the page's route. The app is a host: it never resolves the id, it asks the default Pi which Pi
+the id names and opens a fresh page of that Pi at the route (design:
+https://radius.earendil.com/artifact/01ma7cvk06epqb5yvrparh4jsq). A link either opens its Pi or nothing happens
+(owner).
+
+- **What the person sees**: a link that names a Pi brings forward the window already showing that Pi, its page made
+  anew at the link's route, or opens a new window at it. Anything else opens no window and shows nothing (no alert, no
+  notice), as the link stays open in the browser's tab: Apple's HIG ("Alerts", "Best practices") asks to use alerts
+  sparingly and to avoid ones that only inform, and macOS brings the app forward before it sees the URL (Apple's
+  "Defining a custom URL scheme for your app": "the system launches your app, if necessary, and brings it to the
+  foreground"). With none of the app's windows on screen the app steps back (`NSApp.hide`: macOS activates the app
+  before it, the browser); with one on screen, Pi stays in front. What happened is logged (`pis`, "link: ").
+- **The costs accepted** (owner): a link to a Pi a window shows reloads that window's page, as a switch to another Pi
+  makes a page anew, so the page's unsaved state (a draft not sent, a scroll position) is lost; the app opens a Pi on
+  the default Pi's answer with no check of its own, so a link to a p2 Pi opens a window that cannot show its page; with
+  Pi's windows on screen, a link that opens nothing leaves Pi in front, not the browser; a launch by a link that opens
+  nothing leaves the app running with no window, in the Dock (a click there opens the default window, SwiftUI's own
+  reopen).
+- **The scheme** is the app's bundle identifier (`com.earendil.pi.dev`), declared in `App/Info.plist`'s
+  `CFBundleURLTypes` as `$(PRODUCT_BUNDLE_IDENTIFIER)` (role Editor; Xcode has no `INFOPLIST_KEY_` setting for it).
+  `sign-app.sh` checks the bundle id and Sparkle's keys only, so the key passes it as it is.
+- **The offer** (planned, not built yet): "Open in Pi" beside a shared Pi's link, made by the Radius shell or by the
+  radius plugin's page; either may offer the release's scheme and the dev build's.
+- **The deep link**, the one URL form: `<bundle id>://open/<pi id>/<route>?<query>#<fragment>` (`DeepLink.swift`).
+  For example `com.earendil.pi.dev://open/01a27dfb-bc79-7167-abde-65baaf6a6e4f/at/w/ws?app=pi.coding.app` names the
+  Pi `01a27dfb-…` (a Radius server id) and the route `/at/w/ws?app=pi.coding.app`; `…://open/<id>` alone is the route
+  `/`, `…://open/<id>?app=x` the route `/?app=x`; a fragment is the route's. It names the Pi by its id, not by a link
+  to it (owner): the offer knows the Pi's id, while an address for it is a relay's own (a tunnel's host, which another
+  relay or a later address replaces), so the app reads no link and the default Pi needs no relay's address book to
+  answer. Read as a trust boundary, since any page or app may open it, its components as written (encoded): the scheme
+  the bundle id (in any case), the host `open`, no user and no port (the path right after the host, also no empty or
+  overflowing port), the first path segment the Pi's id (letters, digits, `.`, `_`, `-`, 1 to 128 characters, so
+  nothing percent-encoded), the rest of the path with the query and the fragment the route, as written, the whole URL
+  at most 8192 characters. The route must be a page's, its path's segments decoded as the default Pi's router decodes
+  them (`%2e` is `.`, `%5Fp4` is `_p4`): none starting `//`, no segment that does not decode (`%FF`) or decodes to a
+  `/`, `\` or NUL (which the router refuses), no `.` or `..` segment, and no first segment `_pi-roam` or `_p4` (p4's
+  own); the query and the fragment are the page's. The default Pi refuses the same, and the app checks them at its own
+  boundary. Anything else opens nothing.
+- **How it comes**: to the app's delegate, not to a window. SwiftUI routes an external URL only to a scene's window
+  and makes one when none takes it, which a link that opens nothing must not; so the window group takes no external
+  event (`handlesExternalEvents(matching: [])`, `App/PiApp.swift`), and the delegate's `application(_:open:)` (the
+  app's `@NSApplicationDelegateAdaptor`, for the app-level events SwiftUI does not cover) hands the URLs to the link
+  opener (`LinkOpener.swift`). It opens a Pi through SwiftUI's `openWindow`, as the menu bar item does
+  (`OpenPiAction`, `existingOrNew`, the background told first: back into the Dock and forward).
+- **When**: one queue, an `AsyncStream` of the URLs that one task drains, so links are handled one at a time in arrival
+  order and the latest wins; a link that failed once a later one had come is superseded and leaves the rest to that
+  one. A burst of links costs one wake-up per link. Each link waits on state the app has, never on a timer
+  (Observation's `Observations` over the models): the launch's end (the directory's table leaves `waiting` exactly
+  then), before which nothing acts, a URL that is no deep link neither; while the app's start of the default Pi checks,
+  copies, warms or starts (`LocalPiState`), the link waits; then the default Pi is asked on its socket, whatever the
+  start's end (`pi-look-up` with `{"pi": <the id>, "route": <the route>}` on its command channel, `PiLookUp.swift`,
+  as `radius-open` is run): one started in Terminal meanwhile answers, and the app never starts it for a link.
+- **The answers** (wire input; what each means: `apps/p4/docs/radius-sharing.md`, "Which Pi a link opens"): `pi`
+  (Radius listed that Pi for the account just now; the answer names the Pi only) opens that Pi at once at the link's
+  route, by the identity the Radius source lists (`Pi.ID.radius`), or the Pi of This Mac that registered as it where
+  the directory knows it so; a Pi that does not answer, its window says so (its cover). Every other answer
+  (`notClaimed`, also for a route that is no page's, another relay's, `unreachable`, `signedOut`), a default Pi that
+  does not run, still starts or has no such command, and an answer the app cannot read open nothing: their reason
+  (`LinkFailure.swift`, with the relay that answered or why the answer is unreadable) is logged, in one place.
+- **The route to the window**: `openWindow` takes only the window's value, a stored format (state restoration keeps
+  it), which a route should not enter: it would come back at every relaunch. So the link's page, its Pi and its
+  route, waits in the app's open windows under the window's id (`OpenWindows.link(of:)`, a `WindowLink` only that
+  window observes, gone with a window that closed first), and the window takes it once (`PiWindow.swift`), only while
+  it shows that Pi (or the local identity the Pi's Radius identity resolves to): one for a Pi the window switched away
+  from before taking it is dropped. A page not made yet loads the route first; a page there is made anew at it, as for
+  a switch to another Pi, the route handed to the new page as it is made (its identity: the Pi and the link's page),
+  never read from the window's remembered routes, which the page before writes as it goes. Switching back to that Pi
+  later loads the route the window last showed of it, not the link's. A window that then takes the same Pi's local
+  identity (the directory found it late) carries the route its page shows, else the one it remembers, to the page it
+  makes anew.
+- **Never** does a link start, stop, sign in or sign out anything by itself: it opens a window or nothing.
+
+Measured on macOS 27.2.1 (a spike, then the UI tests): a plain `WindowGroup` opens a new window for every URL, also
+with one open. With `handlesExternalEvents(matching: [])` on it, a URL with a window open opens no second window, with
+none open makes none, and a launch by a URL opens none; the delegate gets each URL, at a launch before
+`applicationDidFinishLaunching`. An accessory app activated for a URL became a regular one (its Dock icon shown).
+
+Tested in PiKit: the deep link's form and its route checks (`DeepLinkTests`), the request and the answer's reading
+(`PiLookUpTests`), the flow over a stand-in default Pi with the app's side recorded (`LinkOpenerTests`: nothing acts
+before the launch's end, a resolved link opens its page at its route, every other opens nothing for its reason, a burst
+in arrival order, the superseded ones so said, an opener no one holds gone, each wait driven by the state it waits for),
+the link's page waiting for its window and taken only for its Pi (`OpenWindowsTests`), and in a real window
+(`PiWindowTests`), a new one loading the route first, one showing the page making it anew at the route (the route loaded
+first, the page before freed), switching back later loading the route last shown, one switched away before taking it
+dropping it, one taking its Pi's local identity late carrying the route. In the UI tests, a deep link of the built app's
+scheme naming a Pi id no relay knows, opened with Finder in front: with a window open it opens none and Pi stays in
+front; with none, and launching the app, it opens none and Pi steps back, Finder in front again, the launched app
+running on (`testALinkOfNoPi…`, `testALaunchByALinkOfNoPi…`); a link that resolves needs a Pi of a Radius account, which
+the UI tests' p4 has not. They open the URL with the app under test's bundle (`NSWorkspace.open(_:withApplicationAt:)`):
+by the scheme alone (`XCUIApplication.open`), Launch Services started a second instance of the app, in the person's home
+(measured); the launch's test then finds the app by its bundle (`XCUIApplication(url:)`), as an installed copy of the
+dev app may run beside it with the same bundle id.
 
 ## The menu bar item
 
@@ -889,6 +980,7 @@ to an address of the Pi that answers a file to save (`Content-Disposition: attac
   and scrolls on to the page, but neither the pointer's moves (WebKit drops a move made for its window while another
   window is under the pointer), so the page's top bar shows no hover, tooltip or cursor of its own there, nor gestures
   (a pinch, a rotation, a swipe), which AppKit makes for no window of the app's choosing.
+- A link received while the app moves itself to Applications is lost with the relaunch.
 
 ## How it is built
 
@@ -902,18 +994,18 @@ to an address of the Pi that answers a file to save (`Content-Disposition: attac
   `BridgeOutbox.swift`, `PagePointer.swift`, `PageRoute.swift`, `PageSignIn.swift`, `ChildProcess.swift`,
   `CommandChannel.swift`, `LocalSocket.swift`, `LocalPiState.swift`, `RadiusAccountSignInState.swift`,
   `BackgroundState.swift`, `LoginEnvironment.swift`, `Pi.swift`, `PiConnection.swift`, `PiDataStore.swift`,
-  `PiDirectoryState.swift`, `Quarantine.swift`, `RadiusCommands.swift`, `RadiusConnection.swift`, `Runtime.swift`,
-  `AppLocation.swift`, `Relaunch.swift`, `UpdateMachine.swift`, `Logger+Pi.swift`) import no AppKit, WebKit, SwiftUI or
-  Sparkle and stay nonisolated, a rule reviews hold. Two import no UI either but are `@MainActor`, the window's actor:
-  `PageModel.swift` (the window's table run over a `PageView`: what the window does, testable without WebKit) and
-  `SignInGroup.swift` (a Pi's windows signing in); their run's tasks call back into them, which a nonisolated class
-  could not. `PageHost.swift` is the WebKit side of the page (the `WebPage`, its navigations mapped to `PageModel`'s
-  events), and `PiWindowModel.swift` composes the two and follows the window. The window's states (`WindowState.swift`)
-  are ERNDL-1474's "The window's states" with ERNDL-1185's recovery, shared with the Windows app and checked against the
-  traces of `apps/p4/plugins/host-bridge/spec/reference-window.ts`; the bridge's wire format is
-  `apps/p4/plugins/host-bridge/spec/schemas.ts`, and the unit tests load its conformance cases from
-  `apps/p4/plugins/host-bridge/spec/fixture/`, run through `PageModel`. Each file says what it is for in its first
-  comment.
+  `PiDirectoryState.swift`, `Quarantine.swift`, `RadiusCommands.swift`, `RadiusConnection.swift`, `DeepLink.swift`,
+  `LinkFailure.swift`, `PiLookUp.swift`, `Runtime.swift`, `AppLocation.swift`, `Relaunch.swift`, `UpdateMachine.swift`,
+  `Logger+Pi.swift`) import no AppKit, WebKit, SwiftUI or Sparkle and stay nonisolated, a rule reviews hold. Two import
+  no UI either but are `@MainActor`, the window's actor: `PageModel.swift` (the window's table run over a `PageView`:
+  what the window does, testable without WebKit) and `SignInGroup.swift` (a Pi's windows signing in); their run's tasks
+  call back into them, which a nonisolated class could not. `PageHost.swift` is the WebKit side of the page (the
+  `WebPage`, its navigations mapped to `PageModel`'s events), and `PiWindowModel.swift` composes the two and follows the
+  window. The window's states (`WindowState.swift`) are ERNDL-1474's "The window's states" with ERNDL-1185's recovery,
+  shared with the Windows app and checked against the traces of `apps/p4/plugins/host-bridge/spec/reference-window.ts`;
+  the bridge's wire format is `apps/p4/plugins/host-bridge/spec/schemas.ts`, and the unit tests load its conformance
+  cases from `apps/p4/plugins/host-bridge/spec/fixture/`, run through `PageModel`. Each file says what it is for in its
+  first comment.
 - `Pi.xcodeproj`: a thin project with the app target (`App/`: the entry point, the icon and the asset catalog), the
   UI tests (`UITests/`) and the packaged app's tests (`AppTests/`). Swift Package Manager alone builds no app bundle
   and runs no UI tests. Its build settings are all in `Config/*.xcconfig`, its folders are synchronized with the disk,

@@ -219,7 +219,9 @@ function Face({
 				<RowHeading>{t("things")}</RowHeading>
 				<RowList data={{ "data-things-list": "" }}>
 					{things}
-					{hidden.length === 0 ? null : <HiddenHere appearance="flat" rows={hidden} workspace={workspace} />}
+					{hidden.length === 0 ? null : (
+						<HiddenHere appearance="flat" origins={origins} rows={hidden} workspace={workspace} />
+					)}
 					{face.share ? (
 						<ValueRow
 							data={{ "data-things-pane-share": "" }}
@@ -258,7 +260,7 @@ function Face({
 						{newHere}
 					</RowList>
 					{inherit}
-					{hidden.length === 0 ? null : <HiddenHere rows={hidden} workspace={workspace} />}
+					{hidden.length === 0 ? null : <HiddenHere origins={origins} rows={hidden} workspace={workspace} />}
 				</>
 			)}
 			{/* The things' listing or the kinds' data refused: their words where the list would be. */}
@@ -669,14 +671,19 @@ function kindOfRow(row: ManagedRow): KindName {
 	return row.kind;
 }
 
-/** Disabled here, folded: each thing hidden from above, with Enable for a Hide holder. */
+/**
+ * Disabled here, folded: each thing hidden from above, with Enable for a Hide holder (one at the rung its kind asks
+ * here: its row's `places`).
+ */
 const HiddenHere = memo(function HiddenHere({
 	workspace,
+	origins,
 	rows,
 	appearance = "group",
 }: {
 	readonly workspace: WorkspaceId;
 	readonly rows: readonly ManagedRow[];
+	readonly origins: ReadonlyMap<WorkspaceId, string> | undefined;
 	readonly appearance?: "flat" | "group";
 }) {
 	const { t } = useMessages(page);
@@ -717,29 +724,36 @@ const HiddenHere = memo(function HiddenHere({
 					{() => (
 						<>
 							<RowList>
-								{[...rows].sort(compareNames).map((row) => (
-									<ValueRow
-										control={
-											hide === undefined ? undefined : (
-												<Button
-													className={styles.quiet}
-													data-things-show={row.thing}
-													density="compact"
-													disabled={action.pending}
-													hierarchy="tertiary"
-													onClick={() =>
-														action.run((ctx) => hide.hideThing({ thing: row.thing, shown: true }, ctx))
-													}
-												>
-													{t("showHere")}
-												</Button>
-											)
-										}
-										Icon={icon(row.kind)}
-										key={row.thing}
-										label={names.thing(row.kind, row.name)}
-									/>
-								))}
+								{[...rows].sort(compareNames).map((row) => {
+									const name = names.thing(row.kind, row.name);
+									const from = row.from === null ? undefined : origins?.get(row.from);
+									const source = from === undefined ? t("fromAbove") : t("fromNamed", from);
+									return (
+										<ValueRow
+											control={
+												hide === undefined || !row.places ? undefined : (
+													<Button
+														aria-label={t("showHereNamed", name, source)}
+														className={styles.quiet}
+														data-things-show={row.thing}
+														density="compact"
+														disabled={action.pending}
+														hierarchy="tertiary"
+														onClick={() =>
+															action.run((ctx) => hide.hideThing({ thing: row.thing, shown: true }, ctx))
+														}
+													>
+														{t("showHere")}
+													</Button>
+												)
+											}
+											Icon={icon(row.kind)}
+											key={row.thing}
+											label={name}
+											description={source}
+										/>
+									);
+								})}
 							</RowList>
 							<ErrorLine text={action.error} />
 						</>
@@ -762,7 +776,7 @@ function ThisPi({ pi }: { readonly pi: WorkspaceId }) {
 				<PiSettingsRows slot="this-pi" />
 				<AllPeopleRow />
 				<AllGroupsRow pi={pi} />
-				<AllLinksRow />
+				<AllLinksRow pi={pi} />
 			</RowList>
 		</>
 	);

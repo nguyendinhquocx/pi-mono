@@ -24,6 +24,7 @@ const TREE = [`${F}/test/files-tree.test.ts`];
 const SPOT = [`${F}/test/spot.test.ts`];
 const UPLOAD = [`${F}/test/upload.test.ts`];
 const TRANSFER = [`${F}/test/transfer.test.ts`];
+const PLACE_FOLDERS = [`${F}/test/place-folders.test.ts`];
 // The pickers' rules on page stand-ins (ERNDL-1768: `picker-stand-ins.test.tsx`; their phone sheet in a browser).
 const PICKER = [`${F}/test/picker-stand-ins.test.tsx`];
 // The Files pane's rules on page stand-ins (ERNDL-1768: `pane-stand-ins.test.tsx`; what only a browser has stays in
@@ -109,18 +110,34 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "~side/pi.files.file",
 	},
 	{
-		rule: "Files admits a person only with Use on the machine",
-		file: `${F}/files-object.ts`,
-		find: "return denial === undefined ? ADMITTED : deny(denial.text, denial.message);",
-		replace: "return ADMITTED;",
+		rule: "Read reaches only the place's folders, links followed",
+		file: `${F}/contract.server.ts`,
+		find: "if (!inFolders(folders, real.value)) throw outsideFolders(path);",
+		replace: "",
 		tests: SERVER,
-		fails: "a person without Use is refused",
+		fails: "a member is refused outside the session's folder",
+	},
+	{
+		rule: "Files admits a person let in on nothing of the machine never",
+		file: `${F}/files-admission.ts`,
+		find: "return deny(access.denial.text, access.denial.message);",
+		replace: "return USE;",
+		tests: SERVER,
+		fails: "a person without Use or Read is refused",
+	},
+	{
+		rule: "a source that fails counts as none for Read, never failing the place's folders",
+		file: `${F}/place-folders.ts`,
+		find: 'this.#set(call.kind === "value" ? { kind: "folders", folders: call.value } : FAILED);',
+		replace: 'if (call.kind === "value") this.#set({ kind: "folders", folders: call.value });',
+		tests: PLACE_FOLDERS,
+		fails: "none while it failed",
 	},
 	{
 		rule: "Files is for people only",
-		file: `${F}/files-object.ts`,
+		file: `${F}/files-admission.ts`,
 		find: 'if (caller.kind !== "person") return constant(NOT_A_PERSON);',
-		replace: 'if (caller.kind === "agent") return constant(NOT_A_PERSON);',
+		replace: "",
 		tests: SERVER,
 		fails: "the server is refused",
 	},
@@ -157,17 +174,25 @@ const MUTATIONS: readonly Mutation[] = [
 		fails: "a file with NUL is downloaded",
 	},
 	{
-		rule: "a running download ends when Use is withdrawn",
+		rule: "a running download ends when Use is taken back to Read",
 		file: `${F}/transfer.ts`,
-		find: 'abortWhenLost(files, "read", ended, ctx);',
+		find: 'if (call.kind !== "value" || !sameReach(call.value, access)) ended.abort();',
 		replace: "",
 		tests: SERVER,
 		fails: "the download ends",
 	},
 	{
+		rule: "Read lands only at the address attach answered",
+		file: `${F}/upload.ts`,
+		find: 'if (access.kind === "read" && !(await slotTaken(machine, target.path, secret, ctx))) {',
+		replace: "if (false) {",
+		tests: SERVER,
+		fails: "not into the folder",
+	},
+	{
 		rule: "an upload ends when Use is withdrawn, landing nothing",
 		file: `${F}/transfer.ts`,
-		find: 'abortWhenLost(files, "read", ended, ctx);',
+		find: 'if (call.kind !== "value" || !sameReach(call.value, access)) ended.abort();',
 		replace: "",
 		tests: UPLOAD,
 		fails: "the upload goes on after Use was withdrawn",

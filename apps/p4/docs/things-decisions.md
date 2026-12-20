@@ -61,10 +61,12 @@ not yet agreed; OPEN = undecided. Supersedes the overnight story ((scratch notes
 14. DECIDED: most per-session features are **things from above** the session can hide or replace (AGENTS.md from the
     location, instructions, MCP servers, the coding tools, voice, session defaults); what the session makes lives in
     its leaf; the conversation, branches, model choice, drafts are the session's own.
-15. DECIDED: **agent to agent across sessions** is a **conversations node**, a thing: every session that sees it gets a
-    `conversations` tool (list, send, read another session's latest answer; flags per row). Reach is where the node is
-    linked; seeing the same node is the consent; hiding it cuts a session off both ways. OPEN: `create` (needs a
-    configured target workspace) and stop/archive (left out). Inside a session: subagents, untouched.
+15. SUPERSEDED by the agent to agent brief as built ([ERNDL-726
+    Agent-to-agent](https://linear.app/earendil/issue/ERNDL-726): the `pi.agent-to-agent` plugin, target-api §9 "Agent
+    to agent"). DECIDED: **agent to agent across sessions** is a **conversations node**, a thing: every session that
+    sees it gets a `conversations` tool (list, send, read another session's latest answer; flags per row). Reach is
+    where the node is linked; seeing the same node is the consent; hiding it cuts a session off both ways. OPEN:
+    `create` (needs a configured target workspace) and stop/archive (left out). Inside a session: subagents, untouched.
 16. DECIDED (as a worked example): **Discord** is a thing (`discord.bot`) linked into a plain workspace; its server code
     makes one session workspace per channel under it, sends messages in as the server with the Discord author as
     context, posts answers back; threads are subagents starting from the channel conversation. Who may wake it is a
@@ -2177,7 +2179,8 @@ builds it.
        blocks are lexed again as text arrives: the last, and the one before it while the last one's first line is
        incomplete (`#` alone is a heading, `#12959` continues the paragraph above). A reference link whose definition
        comes later resolves once the answer is committed.
-     - **Only rows near the viewport:** those within 1.5 viewports each way, between two spacers; a row's height
+     - **Only rows near the viewport** (superseded 2026-12-20, Mario: a plain list, no estimates; `sessions.md`, "The
+       list"): those within 1.5 viewports each way, between two spacers; a row's height
        measured in the commit that draws it, before the rows are placed again (a row far taller than its estimate
        drawn above the viewport moves the scroll position by the difference, the browser's anchoring: placed against
        the estimate, the range dropped the row and took it back within one commit until React gave up), its changes
@@ -2649,7 +2652,9 @@ builds it.
        agent gets a named role above its session, which makes that session Private in the same commit. Agents holding
        Send and Stop on other sessions, and the submit and route rules that go with it: [ERNDL-726
        Agent-to-agent](https://linear.app/earendil/issue/ERNDL-726); in this build Send and Stop are people's ticks
-       (Participant). Talking without power is the conversations thing (item 15).
+       (Participant). Talking without power is the conversations thing (item 15). (Built as the agent to agent
+       plugin: Send and Stop stay people's ticks, the plugin's server code places the messages and Stops; target-api
+       §9.)
      - **Features are the thing's state, not ticks:** which coding tools are on is the coding tools thing's `disabled`
        (tool names), switched with Edit (people at Editor, agents at Admin); "different here" is Override here (make
        your own nearer one, which replaces the one from above whole). The harness follows the switch with the part's

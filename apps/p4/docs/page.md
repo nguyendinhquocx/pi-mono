@@ -139,10 +139,15 @@ shows "Not available" on a Settings face, it draws nothing there). Where the ord
 changed) declares `keepMounted: true` among its `views`. A pane grid unmounts a pane's view while another pane of its
 group (on a phone, another view) shows, and mounts it anew when it is back; a kept view is drawn hidden instead, as long
 as its pane is open, and comes back as it was (a hidden frame keeps its document). It costs what the view costs while
-hidden: its holds, its effects, its frame's document and scripts, per open pane. Leave it out for every other view:
-state worth keeping across a switch is a page slot or the view's piece of the address. A session's side entry declares
-it the same way (`sidePart`'s `keepMounted`) where drawing it again costs a round of reads (the Changes pane: the
-repository and its patches). A known limit: moving the pane to
+hidden: its holds, its effects, its frame's document and scripts, per open pane. A view declares it where drawing it
+again costs a round of reads or loses what the person was at: an HTML widget (its frame's document), a Markdown document
+(its scroll, an edit's place), a Canvas board (the board loaded anew, its pan and zoom). A session's side entry declares
+it the same way (`sidePart`'s `keepMounted`): Changes (the repository and its patches read anew), Files (every open
+folder listed anew, the scroll), Steps (the steps read anew, what is open, the scroll), Terminals (attached anew, the
+scrollback on the page). Leave it out for a view cheap to draw again (a Settings face): state worth keeping across a
+switch is a page slot or the view's piece of the address. A kept view reads whether its pane shows with
+`usePaneShown()` (`/v1/web/layout`, `true` outside a grid) and does only while shown what a person must see happen:
+count itself seen, act on an answer that came in for a press (a lookup, an open), hold a run shown. A known limit: moving the pane to
 another group (a drag, a split's collapse) moves its element, and a browser reloads an iframe that moves, so a kept
 frame starts over then.
 
@@ -321,7 +326,7 @@ list of places is counted separately: nothing drawn waits for its answer.
 
 - Page-wide data (the person, Pi, the owner's plugins) is a `pageHold(self, Hold)`: a component that holds through
   `useHeld` and renders nothing, rendered by the frame from the page's start. It goes out in the first wave.
-  The things plugin holds `PublicOrigin` this way: Copy link in a view or the coding rail reads the same live
+  The things plugin holds `PublicBase` this way: Copy link in a view and drags from the coding rail read the same live
   reference through `usePublicHref()` without fetching it on each open. The hook answers `undefined` until that
   answer is in, and Copy link is offered only then (the command menu, open meanwhile, offers it once it is); a drag
   carrying a link (a rail row, a sent chip) uses the page's own address until then, never held back.
@@ -391,7 +396,8 @@ with `run` shows at its first refusal. Tests fail on it unless they allow the pa
 ([testing.md](testing.md)).
 
 - **`run`, for a deliberate single write:** Save, Delete, Archive, Make, Remove, Sign out, Test. Pressed twice, it
-  writes once.
+  writes once. A tool limit is also a single write: `configure` commits one field without a request order. The row
+  keeps showing the saved limit and holds the next pick until this one settles, without blocking other limits.
 - **`overlap`, where each call counts or the latest wins:** a send while the one before is out (the composer), picks
   (a model, an order, Opens with, a location: the latest pick wins, as the person expects over a slow link), a search
   as the person types, a save as the person types, a mark that only rises, and an optimistic removal whose row hides
@@ -655,7 +661,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
 - **Select all takes a pane's region** (`data-selectable`): Cmd+A (Ctrl+A) outside a field selects the focused pane's
   selectable content alone, never the whole page, through the layout's Select all (`pi.layout.select-all`, target
   §21). A view marks the element holding what Select all should take with `data-selectable` (the transcript's rows,
-  `list/virtual-list.tsx`, the rows drawn; a document's version; a file viewer's text), the one region of its content a
+  `list/plain-list.tsx`, the rows drawn; a document's version; a file viewer's text), the one region of its content a
   person would copy whole, its selection opted in as above. Each pane handles the command in its own scope while it
   holds a region (`SelectAllCommand`, `plugins/layout/pane-commands.tsx`), taking the region around the focus, else its
   first (a pane's body takes the focus from a press on nothing focusable); in a pane without one, and in a field, the
@@ -694,9 +700,9 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   names itself with `TitleBarTitle { title, subtitle?, icon? }` after the items. The title truncates in the room the
   items leave. On a standalone phone the bar shows `subtitle / title` on one line. The subtitle takes at most a third
   of that room. At 11rem or less it disappears with the slash. Below 4rem only the icon remains, so an active session
-  keeps its status mark. Other separate bars put the subtitle below the title, drop the icon below 8rem and hide the
-  whole title below 4rem. In a shared desktop row the title takes its content's width up to eight large control heights
-  (20rem) and truncates without either cutoff. Below one large control's height (2.5rem) it omits the subtitle. The latest
+  keeps its status mark. Other bars show no subtitle, the title alone centred on the bar; a separate one drops the icon
+  below 8rem and hides the whole title below 4rem. In a shared desktop row the title takes its content's width up to
+  eight large control heights (20rem) and truncates without either cutoff. The latest
   mounted title shows; with none the bar has no title. Both items and titles render where you declare them, so they
   keep your context. The bar shows the items in tree order, your frame's before
   your screen's; what doesn't fit folds into ⋯ from the end, the deepest and last declared first, at both widths: no
@@ -824,10 +830,10 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   classes, on a scroller's ancestors. A scroller left at its content's end is put at its end, where it is then; one that follows its end itself (a transcript) marks itself `data-follows-end`, and is only told so for a frame (`data-restoring="end"`): it owns its position and puts itself there, unless a message it reveals for this visit takes the place (followed by the chrome as its content grows, a running turn would keep it restoring). A
   scroller in a sheet or a popup (a portal outside the main area) is not kept: Back closes it.
 - **A list keeps its reader's row, not the pixel**: rows whose heights may come out otherwise when the list is drawn
-  again (a virtual list's rows, estimated until drawn; rows loaded anew) carry `data-scroll-anchor="<a key stable for
+  again (a list's rows drawn anew, or loaded anew) carry `data-scroll-anchor="<a key stable for
   the row>"`. The chrome keeps the rows the scroller showed with their offsets, and on Back puts the first of them drawn
   at its offset again, however the rows above it measure now. A list that places itself must do two more things (the
-  transcript's list, `plugins/transcript/list/virtual-list.tsx`, does both). First, yield while the chrome puts it back:
+  transcript's list, `plugins/transcript/list/plain-list.tsx`, does both). First, yield while the chrome puts it back:
   the scroller carries `data-restoring` meanwhile (`"end"` while it goes to its end, which such a list follows anyway);
   otherwise it neither follows its end nor keeps its rows in place by hand, and a scroll then is the reader's place, not
   one to undo. Second, bring in the row it is put back by: while none of the rows is drawn, the scroller carries
@@ -837,9 +843,9 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   `data-scroll-wanted` goes. The chrome scrolls there, so the list draws the row, and then places the row at its offset.
   Without an answer the chrome scrolls to the pixel position on the way, and a row not loaded leaves the list there.
 - Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, full-screen drawer below); every
-  dismissal calls `onClose`, which is your `sheet.close()`, and its close button is `[data-sheet-close]`
-  (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's `Drawer` with
-  `Drawer.Backdrop`, never a fixed panel of its own. Use `useSheet` for Back and let the drawer handle outside presses,
+  dismissal calls `onClose`, which is your `sheet.close()`. The full-screen phone frame's `[data-sheet-close]` is a
+  labeled Close button (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's
+  `Drawer` with `Drawer.Backdrop` and a drag handle. Use `useSheet` for Back and let the drawer handle outside presses,
   swipes, Escape and focus (`plugins/things/row-sheet.tsx`). For form fields wrap the portal in
   `Drawer.VirtualKeyboardProvider` and keep the drawer above the keyboard (`plugins/home/act.tsx`).
 - **A question before an act**: a row's act asks in place, `ConfirmPopover {
@@ -859,11 +865,16 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
 - The standalone phone bar's account link centres a 28 px initial (`PersonInitial` with `size="small"`) in a
   44 px minimum target.
 - Elanor's `Dropdown` and `SearchableDropdown` keep their 32 px trigger and row heights.
+- For short, fixed choices that should stay in the current surface (a tool's limit inside a Settings drawer),
+  use `<PickRow presentation="dropdown" … />`. Its checked list opens beside the value at both widths, without
+  another phone sheet. For a single write, `pending` prevents another pick without unmounting the focused
+  trigger. Omit `onPick` for a plain value.
+  Without `presentation`, the row still opens a desktop menu or a phone sheet.
 - The coding app's phone session strip matches the desktop tab height of 36 px by default.
   Each view tab fits its label up to the strip's width limit. It reserves the close button's space even when
   inactive, so a second tap cannot land on a neighbouring tab. Its × and + buttons keep Elanor's own sizes.
-  The + drawer uses the same `RowSheet` as New's ⋯ menu, with `RowList` and `ChoiceRow` on both pages.
-  On the second page, Back takes the place of the + icon beside the title.
+  The + drawer uses the same `RowSheet` as New's ⋯ menu. Side entries and unopened session things share one
+  scrolling `RowList` of `ChoiceRow`s.
   The ⋯ opens `PaneTabMenu` in the same `RowSheet`. Its `ChoiceRow` list scrolls independently so the header and
   `ActionRow` close commands stay in reach. The current choice opens in view.
 - A sheet shown at one width only (a phone drawer) is closed with `sheet.close()` when the viewport crosses, so no
@@ -874,7 +885,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   section beside it under a one-line head, one size whatever the section: as wide as Elanor's sidebar beside a medium
   content column (`--semantic-dimension-size-sidebar` and `-max-width-content-medium`, 48rem, with the section's
   insets: about 66rem) and 44rem tall, never wider than the viewport's padding leaves nor taller than the window less
-  its margins, so a section's rows of four columns and the keys editor's commands have room; the section scrolls with
+  its margins, so a section's rows and the keys editor's commands have room; the section scrolls with
   its foot fading out (Elanor's scroll-area fade depth, as much room at its end), so a row the edge cuts reads as more
   to scroll to; the chosen section's link is the popup's `initialFocus`; a nested sheet's `[data-nested-dialog-open]` dims it with
   `--semantic-color-background-scrim`) and a sheet at the window's height below (`Drawer`, in pages: the head, the
@@ -882,18 +893,14 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   button at the end, both 48 px targets, the bar clear of the window's controls as a `SheetFrame`'s drawer). A width
   crossing 48rem swaps one for the other: its piece (the section) is in the address and stays; what it drew inside
   goes with the frame it drew it in (a sign-in's open question closes, a section's scroll starts at the top).
-- **The person's settings draw rows of their own** (`plugins/chrome/setting-row.tsx`), not the kit's: each group of a
-  section is one Elanor `Grid` of four columns, a row a `Grid.Subgrid` (its label, the line under it, over the first
-  two; a column of room; its control or value in the last, at the end), so every row's end starts at one line; below
-  40rem of the grid's own width (a phone's sheet) a control stacks under its label at the row's whole width, a value
-  (a role) stays beside its label at the row's end. A row about one thing with an act on it (`SettingActRow`: a
-  sign-in, its name and facts over the first three columns, its Sign out at the end) keeps the act beside them at every
-  width. The window
-  owns the row and names what stands at its end: a preference's component draws only its control, given the ids of
-  the row's label and line (`PreferenceControlProps`: `aria-labelledby`, `aria-describedby`), and a choice among values
-  is `PreferenceChoice` (Elanor's `Dropdown`, `/v1/web/preferences`); the profile's name is an Elanor `Input` there,
-  saved as it is left; a row a plugin adds to the profile (`profileRow`, `/v1/web/preferences`: a linked account's)
-  draws itself with `ProfileValueRow`, the profile's own read-only row, or nothing. An editor too big for a row is a section of its own (`preferenceSection`, the keys editor's):
+- **The person's settings draw the kit's rows**, as a Settings face does (Mario, 2026-12-20: one look for both): each
+  group of a section is a `RowList` under its `RowHeading`. A preference's component draws its whole row from the
+  row's title and line (`PreferenceControlProps`: `label`, `description`); a choice among values is `PreferenceChoice`
+  (a `PickRow`: a menu on a wide viewport, a small sheet on a phone, `/v1/web/preferences`), its refusal under the row.
+  The profile's role and groups are `ValueRow`s, its name an Elanor `Input` at a `ValueRow`'s end (`control`), saved
+  as it is left; a row a plugin adds to the profile (`profileRow`, `/v1/web/preferences`: a linked account's) draws
+  itself as a `ValueRow` or nothing. A sign-in is a `ValueRow` with its facts as its line and its
+  Sign out at its end. An editor too big for a row is a section of its own (`preferenceSection`, the keys editor's):
   target §16.
 - Panes: `PaneLayout` (splits and tabs on a desktop, chips on a phone), a host's grid in a stored page slot of its own
   (`parsePaneTree` reads it back). Hand the layout your whole tree and the panes you have (it hides the rest, never
@@ -1242,7 +1249,7 @@ type PlaceEntry = {
 };
 ```
 
-`order` is on a registry only where its owner's entries sit among the plugins' (the coding rail's Search 2, Inbox 4,
+`order` is on a registry only where its owner's entries sit among the plugins' (the coding rail's Search 2,
 Pinned 10, Places 50; This Pi's Plugins 10, Policy 11: each owner documents its numbers with the registry, so a plugin
 places itself between them); everywhere else entries come in plugin order. The place registries: `CodingRailSections`
 (`/v1/web/coding`: the rail's `header` and `body`), `SessionParts` (`/v1/web/transcript`: a session frame's `header`, a
@@ -1250,8 +1257,13 @@ view of its area, `side`), `ComposerParts` (`/v1/web/transcript`: buttons at `co
 files upload at `attach`; completions at `suggestions` with fields of their own instead of a `component`), `HomeParts`
 (`/v1/web/home`: the `tile` beside Coding), `ProfileRows` (`/v1/web/preferences`: a row of the person's `profile`),
 `PiSettings` (`/v1/web`: a row of Pi's Settings face in `this-pi`, its owners' This Pi, the chrome's Plugins 10 and
-Policy 11 among them, or in `things`, after Pi's things) and `MachineSettingsParts` (`/v1/web/environments`: the `end`
-of every machine's Settings part).
+Policy 11 among them, or in `things`, after Pi's things), `MachineSettingsParts` (`/v1/web/environments`: the `end`
+of every machine's Settings part) and `PublicAddressParts` (`/v1/web/things`: where a link would work only on this
+device, under an invite link at `invite`, drawn by the things plugin's invite sheet, and in "Sign in another device" at
+`device`, drawn by the sign-in plugin's panel; by `order`, though no entry is the drawer's own, so that Radius's way,
+10, comes before Public address's, 20, whatever the folders' order) and `ShareParts` (`/v1/web/things`: what access
+given here lets people do through a plugin, atop Share at `share` and in an invite link's sheet at `invite`, each part
+given `{ workspace, thing? }`; by `order`).
 
 ```tsx
 self.contribute(CodingRailSections, [{ slot: "body", part: "acme.boards.recent", order: 30, component: Recent }]);
@@ -1261,7 +1273,7 @@ composerPart(self, { slot: "controls", part: "acme.voice.dictate", component: Di
 
 A registry that describes a kind or an action rather than a place in a layout is no place registry and keeps a shape
 keyed by what it describes, drawn wherever that shows: `CodingRailRows` (how a kind's rows look), `CodingRailActions`
-(an item of a row's menu), `PreferenceViews` (a preference's control), `ToolCards` (a tool call's card),
+(an item of a row's menu), `PreferenceViews` (a preference's row), `ToolCards` (a tool call's card),
 `EntryRenderers` (an entry kind's look), `FileViewers` (how a file type shows), `MentionTypes` (what `@` names).
 Nor are registries whose entry's key is a piece of the address: `ModalRoutes` keeps its `id` (`?modal=<id>`) and
 `PreferenceSections` its `name` (`?modal=pi.chrome.me/<name>`, a section of the person's own modal route).
@@ -1477,8 +1489,8 @@ useCommand(MoveSession, () => ({ page: <MoveToPage session={workspace} /> })); /
 | A menu from `/v1/web`'s wrapper on the caller's `usePopup`; a context menu noting its change in the same event (a copy of the answer, its link kept) | `plugins/chrome/corner-button.tsx` (`DesktopCorner`), `plugins/things/rows.tsx` (`PickMenuRow`), `plugins/transcript/send-menu.tsx` |
 | A sheet's frame as a modal command scope on its popup's element | `plugins/things/sheet-frame.tsx` (`FramedSheet`: `useOverlayCommandScope`) |
 | A modal route: its registration and piece, its two frames by the viewport, each popup a modal command scope (`useOverlayCommandScope`), sections chosen in place; its host in the frame | `plugins/chrome/contract.web.ts` (`MeModalRoute`, `meRoute`), `plugins/chrome/me-modal-route.tsx` (`MeModalRoutePart`, `DesktopMe`, `PhoneMe`), `plugins/chrome/modal-route-host.tsx` (`ModalRouteHost`, `Hosted`); the base's `src/things/modal-route-view.ts`, `src/api/v1/web/route.ts` (`navigate`, `modalRoutePath`, `replaceModalRoute`, `closeModalRoute`) |
-| A preference's control in the person's own modal route, named by the row the window draws: a choice, saved at once, its failure under it | `plugins/chrome/theme.tsx` (`ThemePicker`), `plugins/transcript/detail-picker.tsx` (`DetailPicker`); `plugins/preferences/contract.web.ts` (`PreferenceView`: `group`, `description`; `PreferenceControlProps`, `PreferenceChoice`), `plugins/preferences/choice.tsx` |
-| The window's rows on Elanor's grid of four columns, the window owning the row and naming its end; a field saved as it is left, Escape taking the edit back | `plugins/chrome/setting-row.tsx` (`SettingRow`, `SettingActRow`), `plugins/chrome/me-profile.tsx` (`NameField`), `plugins/chrome/me-preferences.tsx` (`PreferenceRow`) |
+| A preference's row in the person's own modal route, drawn from its title and line: a choice, saved at once, its failure under the row | `plugins/chrome/theme.tsx` (`ThemePicker`), `plugins/transcript/detail-picker.tsx` (`DetailPicker`); `plugins/preferences/contract.web.ts` (`PreferenceView`: `group`, `description`; `PreferenceControlProps`, `PreferenceChoice`), `plugins/preferences/choice.tsx` |
+| A field at a kit row's end, saved as it is left, Escape taking the edit back | `plugins/chrome/me-profile.tsx` (`NameRow`), `plugins/chrome/me-preferences.tsx` (`PreferenceRow`) |
 | A section of its own in the person's settings, its own segments in the modal route's piece, opened from a command | `plugins/commands/keys-section.tsx` (`KeysSection`, `openKeysFor`); `plugins/preferences/contract.web.ts` (`preferenceSection`) |
 | A link: each entry a plain `href` | `plugins/chrome/corner-button.tsx` (`DesktopCorner`), `plugins/chrome/app-tiles.tsx` |
 | A view's piece: `useHostedRoute`; a host mapping pieces to history | `src/things/hosted-route.ts` (`useHostedRoute`), `plugins/things/page-view.tsx` (`Shown`, `usePageStep`) |

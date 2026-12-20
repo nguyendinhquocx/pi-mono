@@ -1,6 +1,6 @@
 // Home's Global things (`global-things.ts`) on page stand-ins: the public address is in effect while others reach the
-// Pi somewhere, at a public origin (Radius's remote access, on) or a host name of its own; with neither it is muted,
-// only on this device.
+// Pi somewhere, at a public base (`PublicBase`: Radius's remote access, on, or a host name of its own); with
+// neither it is muted, only on this device.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -14,8 +14,11 @@ import { useGlobalThings } from "../global-things.ts";
 const pi = ids.workspace("pi");
 const address = ids.thing("address", PublicAddressKind);
 
-/** The page: Pi with the public address and its host names `hosts`, the Pi's public origin `publicOrigin`. */
-function addressPage(hosts: readonly string[], publicOrigin?: string) {
+/**
+ * The page: Pi with the public address and its host names `hosts`, the Pi's public base `publicBase` (by default
+ * its first host name's, as the server answers it).
+ */
+function addressPage(hosts: readonly string[], publicBase?: string) {
 	return pageStandIns(
 		{
 			builtIns: ["things"],
@@ -27,7 +30,8 @@ function addressPage(hosts: readonly string[], publicOrigin?: string) {
 				things: [{ thing: address, kind: PublicAddressKind.name, name: "Public address", ticks: ["edit"] }],
 			},
 			kinds: [PublicAddressKind],
-			...(publicOrigin === undefined ? {} : { publicOrigin }),
+			...(publicBase === undefined ? {} : { publicBase }),
+			...(hosts[0] === undefined ? {} : { publicHost: `https://${hosts[0]}` }),
 			serve: [
 				standIn(PublicAddressKind, ({ answer }) => ({
 					hosts: () => constant([...hosts]),
@@ -53,14 +57,14 @@ describe("Home's public address square", () => {
 	let page: PageStandIns | undefined;
 	afterEach(() => page?.close(context));
 
-	it("is muted, only on this device, with no public origin and no host name", async () => {
+	it("is muted, only on this device, with no public base and no host name", async () => {
 		page = await addressPage([]);
 		page.render(<Effect />);
 		await waitFor(() => assert.equal(effect(), "Only on this device"));
 		assert.deepEqual(page.errors, []);
 	});
 
-	it("is in effect at a public origin (remote access on)", async () => {
+	it("is in effect at a public base (remote access on)", async () => {
 		page = await addressPage([], "https://pi.radius.example");
 		page.render(<Effect />);
 		await waitFor(() => assert.equal(effect(), "on"));

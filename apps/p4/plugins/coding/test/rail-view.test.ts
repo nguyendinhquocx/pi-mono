@@ -145,7 +145,8 @@ describe("the rail", { skip: BROWSER_SKIP }, () => {
 				true,
 			);
 			assert.equal(await browser.evaluate(`document.querySelector("[data-coding-new]") === null`), true);
-			await browser.wait(seen("[data-command-menu-button] + [data-coding-inbox-entry]"));
+			await browser.wait(seen("[data-coding-rail-actions] [data-command-menu-button]"));
+			await browser.wait(seen("[data-coding-rail-foot] [data-coding-inbox-entry]"));
 			assert.deepEqual(browser.errors, []);
 			assert.deepEqual(w.page.server.errors, []);
 		} finally {
@@ -322,8 +323,8 @@ describe("a session's row", { skip: BROWSER_SKIP }, () => {
 				const more = `[data-coding-item='${session}'] [data-coding-more]`;
 				await browser.wait(`getComputedStyle(document.querySelector("${more}").parentElement).opacity === "1"`);
 				const menu = await browser.box(more);
-				const inbox = await browser.box("[data-coding-inbox-entry]");
-				assert.equal(menu.x + menu.width / 2, inbox.x + inbox.width / 2, "⋯ aligns with Inbox");
+				const settings = await browser.box("[data-coding-pi-settings]");
+				assert.equal(menu.x + menu.width / 2, settings.x + settings.width / 2, "⋯ aligns with Settings");
 				assert.equal(
 					await browser.evaluate(
 						`getComputedStyle(document.querySelector("${shown}")${session === idle ? ".parentElement" : ""}).opacity`,
@@ -887,7 +888,6 @@ describe("the rail's row menu", { skip: BROWSER_SKIP }, () => {
 					"pi.coding.new",
 					"pi.coding.rename",
 					"pi.coding.move",
-					"pi.coding.copy-link",
 					"pi.coding.share",
 					"pi.coding.settings",
 					"pi.coding.archive",

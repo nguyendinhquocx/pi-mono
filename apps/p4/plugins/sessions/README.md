@@ -7,7 +7,8 @@ location, and gives places Session defaults, what new sessions made below them s
 ## What it adds
 
 - **Session** (workspace kind `pi.sessions.session`): a leaf place (no workspaces below it) with agents of its own and
-  its own worker. Made by an Editor of the place it's made in (Make); its maker is Admin of it, its own agents Editor.
+  its own worker. Made by an Editor of the place it's made in (Make); a person maker is Admin of it (a session's
+  agents making one get no role on it; one made Private needs their Admin there), its own agents Editor.
   Shared, or Private (`shared: false`: rows from above stop at it, an Admin's still pass). A field its make leaves
   out comes from the nearest Session defaults.
 - **Agent** (thing kind `pi.sessions.agent`): one per session, made with it and fixed there (it can't be removed or
@@ -32,8 +33,10 @@ location, and gives places Session defaults, what new sessions made below them s
   message a person sends the agent carries what was said since it last heard (a `<chat>` block after the sender
   block). Whom a message goes to is each person's own choice in their composer (the transcript plugin's).
 - **Page parts** other plugins place: the folder picker (`LocationPicker`), where a session runs (`SessionLocation`), a
-  session row's status mark (`SessionMark`), the first-login ask (`FirstLogin`), and the move dialog's line "Work in
-  the new place's folder".
+  session row's status mark (`SessionMark`), the first-login ask (`FirstLogin`), a side pane's conversation picker
+  (`ConversationPicker`: the Files and Changes panes choose whose folder or repository they show), and the move
+  dialog's line "Work in the new place's folder". The conversations such a pane can show (`usePaneConversations`): the
+  main one, then each subagent not archived, by name.
 
 ## For agents
 
@@ -105,6 +108,10 @@ await tools.pi__sessions__session__configure({ thinking: "high" });
   session (`archive`).
 - A model is chosen only from those the session's providers offer it; a move needs the machine rule (a person's Use, an
   agent's Work) and a folder the machine can place.
+- What people with Read alone on a machine (a session's Participants and Viewers) reach of it in Files, the Changes
+  pane and the prompt lists: the folders where the session's main conversation and each subagent not archived work (a
+  conversation's own location, else the session's), on that machine, live (`place-folders.ts`, the session's source
+  for `pi.files`' `PlaceFolders`): a move takes them along, an archived subagent's folder drops out.
 - Where a session starts: an asked location (refused if the maker may not use its machine); else a usable preset;
   else a scratch folder on This device; else nowhere. A scratch folder is `<scratch root>/<session id>` on the
   machine; nothing removes it, and a forked or duplicated session works in the same one.

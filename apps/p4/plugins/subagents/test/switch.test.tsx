@@ -12,6 +12,7 @@ import { DESKTOP, ids, PHONE, Place, type Viewport } from "@earendil-works/p4/v1
 import { type PageStandIns, pageStandIns, standIn, standInValue } from "@earendil-works/p4/v1/testing/page";
 import { AddThing, ThingPart } from "@earendil-works/p4/v1/web";
 import { waitFor } from "@testing-library/dom";
+import { piKeysStandIn } from "../../../test/pi-keys-stand-in.ts";
 import { SubagentToolsKind } from "../contract.ts";
 
 const pi = ids.workspace("pi");
@@ -34,6 +35,7 @@ async function open(
 	enabled: boolean,
 	ticks: readonly string[],
 	manage = true,
+	beforeManage?: () => Promise<void>,
 ): Promise<PageStandIns> {
 	const value = standInValue<boolean>(enabled);
 	const off = standInValue<"manage"[]>(manage ? [] : ["manage"]);
@@ -52,6 +54,7 @@ async function open(
 				children: [{ workspace: team, kind: Place.name, name: "Team", makes: [SubagentToolsKind.name] }],
 			},
 			serve: [
+				piKeysStandIn(),
 				standIn(SubagentToolsKind, ({ self }) => ({
 					enabled: () => value.watch(self),
 					disabled: () => off.watch(self),
@@ -60,6 +63,7 @@ async function open(
 						return null;
 					},
 					switchTool: async ({ on }) => {
+						await beforeManage?.();
 						const now: "manage"[] = on ? [] : ["manage"];
 						off.set(now);
 						return now;
@@ -125,7 +129,18 @@ function Override() {
 /** Makes from the open make form, once its Make is drawn: the `makeThing` call's input. */
 async function make(p: PageStandIns): Promise<unknown> {
 	await waitFor(() => assert.ok(document.querySelector("[data-things-make-go]") !== null, "Make"));
-	await p.user.click(document.querySelector<HTMLElement>("[data-things-make-go]")!);
+	p.frames.gate("");
+	try {
+		await p.user.click(await p.screen.findByRole("button", { name: "Make" }));
+		await waitFor(() => assert.ok(p.frames.held().length > 0));
+		const choices = p.screen.getAllByRole("checkbox");
+		assert.ok(
+			choices.every((box) => box.hasAttribute("data-disabled")),
+			"the submitted choices stay fixed",
+		);
+	} finally {
+		p.frames.release();
+	}
 	await waitFor(() => assert.equal(calls(p, "makeThing").length, 1, "made"));
 	return (calls(p, "makeThing")[0] as { readonly input: unknown }).input;
 }
@@ -162,6 +177,26 @@ describe("the subagent tools' page side on stand-ins", () => {
 		});
 	}
 
+	it("keeps the management switch available while a change to subagents is pending", async () => {
+		const p = await open(DESKTOP, true, ["read", "edit"]);
+		p.render(<Part readOnly={false} />);
+		const start = await p.screen.findByRole("switch", { name: "Start and message subagents" });
+		p.frames.gate("");
+		try {
+			await p.user.click(start);
+			await switchShows(true, false);
+			assert.deepEqual(manageShown(), [true, false]);
+			assert.ok(start.matches(":disabled, [aria-disabled=true]"));
+			assert.equal(start.getAttribute("aria-checked"), "true");
+			await p.user.click(p.screen.getByRole("switch", { name: /Agents pick/ }));
+		} finally {
+			p.frames.release();
+		}
+		await switchShows(false, true);
+		await manageShows(false, true);
+		assert.deepEqual(p.errors, []);
+	});
+
 	it("shown read-only, an Editor sees the switches and can't switch them", async () => {
 		const p = await open(DESKTOP, false, ["read", "edit"], false);
 		p.render(<Part readOnly />);
@@ -175,6 +210,32 @@ describe("the subagent tools' page side on stand-ins", () => {
 		p.render(<Part readOnly={false} />);
 		await switchShows(false, false);
 		await manageShows(true, false);
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("shows a refused management change under its switch and clears it on retry", async () => {
+		const first = Promise.withResolvers<void>();
+		let attempts = 0;
+		const p = await open(DESKTOP, true, ["read", "edit"], true, async () => {
+			if (++attempts === 1) await first.promise;
+		});
+		p.render(<Part readOnly={false} />);
+		const manage = await p.screen.findByRole("switch", { name: /Agents pick/ });
+		await p.user.click(manage);
+		try {
+			await waitFor(() => assert.ok(manage.matches(":disabled, [aria-disabled=true]")));
+			assert.equal(document.querySelectorAll("[role=switch][data-disabled]").length, 1);
+			assert.equal(manage.getAttribute("aria-checked"), "true");
+		} finally {
+			first.reject(new Error("Refused"));
+		}
+		await waitFor(() => assert.ok(manage.closest("li")?.nextElementSibling?.querySelector("[data-error-line]")));
+		assert.ok(manage.hasAttribute("data-checked"));
+		assert.equal(manage.matches(":disabled, [aria-disabled=true]"), false);
+		assert.ok(p.screen.getByRole("alert").closest("li") === manage.closest("li")?.nextElementSibling);
+		await p.user.click(manage);
+		await waitFor(() => assert.ok(manage.hasAttribute("data-unchecked")));
+		assert.ok(document.querySelector("[data-error-line]") === null);
 		assert.deepEqual(p.errors, []);
 	});
 

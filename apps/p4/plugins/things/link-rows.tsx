@@ -32,7 +32,6 @@ import { memo, useCallback, useEffect, useMemo, useState } from "react";
 import { ErrorLine } from "./error-line.tsx";
 import { HoldError } from "./hold-error.tsx";
 import { LinkToCopy } from "./invite-dialog.tsx";
-import styles from "./link-rows.module.css";
 import { page, RUNG_WORD } from "./page-messages.ts";
 import { PersonRow } from "./person-row.tsx";
 import { ConfirmSheet } from "./row-sheet.tsx";
@@ -151,29 +150,24 @@ export const LinkRowView = memo(function LinkRowView({
 	const { t } = useMessages(page);
 	const name = useLinkName();
 	const line = useLinkLine();
-	const data = { "data-things-link": link.invite };
-	const label = (
-		<span className={styles.lines}>
-			<span className={styles.name} data-things-link-note="">
-				{name(link)}
-			</span>
-			<span className={styles.line}>{line(link)}</span>
-		</span>
-	);
-	const choose = () => onOpen(link.invite);
-	if (onRevoke === undefined) return <ValueRow data={data} Icon={LinkIcon} label={label} onChoose={choose} />;
+	const title = name(link);
+	const row = {
+		data: { "data-things-link": link.invite },
+		Icon: LinkIcon,
+		label: <span data-things-link-note="">{title}</span>,
+		description: line(link),
+		onChoose: () => onOpen(link.invite),
+	};
+	if (onRevoke === undefined) return <ValueRow {...row} />;
 	return (
 		<ActRow
 			act={{
-				label: t("revokeLink", name(link)),
+				label: t("revokeLink", title),
 				Icon: DeleteIcon,
 				onChoose: () => onRevoke(link.invite),
 				data: { "data-things-link-row-revoke": link.invite },
 			}}
-			data={data}
-			Icon={LinkIcon}
-			label={label}
-			onChoose={choose}
+			{...row}
 		/>
 	);
 });
@@ -389,8 +383,10 @@ function RevokeConfirm({
 	/** Revoked: the link's sheet closes too (asked from its row: nothing more). */
 	readonly onDone?: () => void;
 }) {
-	const { t } = useMessages(page);
+	const { t, locale } = useMessages(page);
 	const [remove, setRemove] = useState(true);
+	// The names joined as the reader's language joins a list ("Ana, Ben, and Leo"; "Ana、Ben、Leo").
+	const list = useMemo(() => new Intl.ListFormat(locale, { type: "conjunction" }), [locale]);
 	const count = people.length;
 	const names = (goes: boolean) => people.filter((person) => person.goes === goes).map((person) => person.name);
 	const stay = names(false);
@@ -422,14 +418,14 @@ function RevokeConfirm({
 						<RowNote>
 							{t(
 								link.group === null ? "revokePeopleLine" : "revokePeopleGroupLine",
-								stay.join(t("and")),
+								list.format(stay),
 								link.group?.name ?? "",
 							)}
 						</RowNote>
 					)}
 					{!remove || go.length === 0 ? null : (
 						<RowNote data={{ "data-things-revoke-goes": String(go.length) }}>
-							{t("revokeGoesLine", go.join(t("and")), go.length)}
+							{t("revokeGoesLine", list.format(go), go.length)}
 						</RowNote>
 					)}
 				</>

@@ -1,15 +1,14 @@
-// The Radius row of the person's own profile (`profile-row.tsx`) on page stand-ins, drawn with the chrome's
-// `ProfileValueRow`, the person's link to Radius (`MyRadiusLink`) a stand-in the case sets live: no row while they are
-// not linked; linked, "Radius" and a link to their account's settings at Radius, opened outside the page and sending no
-// referrer; "Linked" without a link where the Pi knows no Radius shell; the row coming as the link does.
+// The Radius row of the person's own profile (`profile-row.tsx`) on page stand-ins, drawn with the kit's `ValueRow`,
+// the person's link to Radius (`MyRadiusLink`) a stand-in the case sets live: no row while they are not linked;
+// linked, "Radius" and a link to their account's settings at Radius, opened outside the page and sending no referrer;
+// "Linked" without a link where the Pi knows no Radius shell; the row coming as the link does.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { Grid } from "@earendil-works/elanor-react";
 import { BACKGROUND_CONTEXT as context } from "@earendil-works/p4/v1";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { type PageStandIns, pageStandIns, standInValue } from "@earendil-works/p4/v1/testing/page";
-import { useHeld } from "@earendil-works/p4/v1/web";
+import { RowList, useHeld } from "@earendil-works/p4/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { MyRadiusLink, type RadiusLink } from "../own.ts";
 import { RadiusProfileRow } from "../profile-row.tsx";
@@ -37,10 +36,10 @@ async function rowPage(first: RadiusLink): Promise<PageStandIns> {
 	);
 	page.render(
 		<>
-			{/* The profile's rows are one grid of four columns (the chrome's `SettingRows`). */}
-			<Grid.Root columns={4} data-rows="">
+			{/* The profile's rows are a list of the kit's rows. */}
+			<RowList data={{ "data-rows": "" }}>
 				<RadiusProfileRow />
-			</Grid.Root>
+			</RowList>
 			<LinkRead />
 		</>,
 	);

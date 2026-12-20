@@ -313,20 +313,14 @@ const answered = (text: string) =>
 	`[...document.querySelectorAll("[data-transcript-user]:not([data-pending])")].some((row) => row.querySelector("p")?.textContent === ${JSON.stringify(text)} && row.querySelector("time") !== null)`;
 
 /**
- * Takes back the reader's own queued message starting with `text` by `action` (`edit`, `cancel`): its icon beside it on
- * a desktop, on a phone a tap on its bubble and the item of the menu that opens.
+ * Takes back the reader's own queued message starting with `text` by `action` (`edit`, `cancel`): its icon under it,
+ * at every width.
  */
-async function takeBack(world: PageWorld, phone: boolean, text: string, action: "edit" | "cancel"): Promise<void> {
+async function takeBack(world: PageWorld, text: string, action: "edit" | "cancel"): Promise<void> {
 	const b = world.page.browser;
 	const mark = `data-take-back-${action}`;
 	await b.evaluate(`${queuedRow(text)}.setAttribute(${JSON.stringify(mark)}, "")`);
-	if (phone) {
-		await b.click(`[${mark}] [data-transcript-bubble-menu]`);
-		await world.shows(`[data-transcript-actions] [data-transcript-action="${action}"]`);
-		await b.click(`[data-transcript-actions] [data-transcript-action="${action}"]`);
-	} else {
-		await b.click(`[${mark}] [data-transcript-action="${action}"]`);
-	}
+	await b.click(`[${mark}] [data-transcript-action="${action}"]`);
 }
 
 /**
@@ -541,7 +535,8 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 			);
 
 			// Mario (p4.mariozechner.at): a queued follow-up could not be taken back.
-			// One run, the phone's (its menu, Edit's focus, the queue running on): the desktop's on page stand-ins.
+			// One run, the phone's (Edit and Cancel under the bubble, Edit's focus, the queue running on): the desktop's on
+			// page stand-ins.
 			it(
 				"the reader's own queued messages: Cancel and Edit each put one back in the composer; the rest runs",
 				{ skip: look.viewport.phone !== true },
@@ -586,17 +581,10 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 						await b.evaluate<boolean>(`${queuedRow("Leo's")}.querySelector("[data-transcript-action]") === null`),
 						true,
 					);
-					assert.equal(
-						await b.evaluate<boolean>(
-							`${queuedRow("Leo's")}.querySelector("[data-transcript-bubble-menu]") === null`,
-						),
-						true,
-						"another person's queued message has no menu",
-					);
-					await takeBack(w.world, look.viewport.phone === true, "drop me", "cancel");
+					await takeBack(w.world, "drop me", "cancel");
 					await b.wait(`${queuedRow("drop me")} === undefined`);
 					await b.wait(`document.querySelector("[data-message]").innerText.includes("drop me")`);
-					await takeBack(w.world, look.viewport.phone === true, "edit me", "edit");
+					await takeBack(w.world, "edit me", "edit");
 					await b.wait(`${queuedRow("edit me")} === undefined`);
 					await b.wait(`document.querySelector("[data-message]").innerText.includes("edit me")`);
 					await w.world.shows('[data-message] [data-chip-kind="mention"]');
@@ -693,17 +681,13 @@ describe("the composer", { skip: BROWSER_SKIP }, () => {
 					await b.wait(`${queuedRow(text)} !== undefined`);
 				}
 				await frames(b, 6);
-				await takeBack(w.world, look.viewport.phone === true, "first follow-up", "cancel");
+				await takeBack(w.world, "first follow-up", "cancel");
 				await b.wait(`${queuedRow("first follow-up")} === undefined`);
-				await takeBack(w.world, look.viewport.phone === true, "second follow-up", "edit");
+				await takeBack(w.world, "second follow-up", "edit");
 				await b.wait(`document.querySelector("[data-transcript-user][data-pending]") === null`);
 				await b.wait(`document.querySelector("[data-message]").innerText.includes("second follow-up")`);
 				await frames(b, 6);
 				const after = await b.evaluate<number>(LAST_ROW_GAP);
-				const spacer = await b.evaluate<number>(
-					`document.querySelector('[data-transcript-spacer="bottom"]').offsetHeight`,
-				);
-				assert.ok(spacer <= 1, `no room held below the rows: the bottom spacer is ${spacer} px`);
 				assert.ok(
 					Math.abs(after - before) <= 1,
 					`the last row ends where it did before the queue: ${after} px above the list's end, was ${before} px`,

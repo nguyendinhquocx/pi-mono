@@ -72,20 +72,6 @@ export const COUNT_RENDERS = `(() => {
 	};
 })();`;
 
-/** Counts the `ResizeObserver` callbacks about rows in `window.rowMeasures`. */
-export const COUNT_MEASURES = `(() => {
-	window.rowMeasures = 0;
-	const Native = window.ResizeObserver;
-	window.ResizeObserver = class extends Native {
-		constructor(callback) {
-			super((entries, observer) => {
-				if (entries.some((entry) => entry.target.dataset?.rowKey !== undefined)) window.rowMeasures++;
-				callback(entries, observer);
-			});
-		}
-	};
-})();`;
-
 /** The page's visibility as `window.setVisibility(state)` sets it (a visibility change event follows). */
 export const VISIBILITY = `(() => {
 	let state = "visible";
@@ -121,7 +107,9 @@ export function scrolled(browser: Browser): Promise<Scrolled> {
 			const r = e.getBoundingClientRect();
 			return { key: e.dataset.rowKey, top: r.top - box.top, height: r.height };
 		});
-		return { top: s.scrollTop, height: s.scrollHeight, client: s.clientHeight, atEnd: s.scrollHeight - s.clientHeight - s.scrollTop <= 4, rows };
+		// Standing on its end (\`data-reversed\`, without the browser's anchoring) its position is 0 at the end.
+		const fromEnd = s.dataset.reversed === undefined ? s.scrollHeight - s.clientHeight - s.scrollTop : -s.scrollTop;
+		return { top: s.scrollTop, height: s.scrollHeight, client: s.clientHeight, atEnd: fromEnd <= 4, rows };
 	})()`);
 }
 
@@ -147,13 +135,6 @@ export async function frames(browser: Browser, count = 2): Promise<void> {
 /** The top edge's state: `more` (earlier entries to load), `loading`, or `start`; null before the rows show. */
 const EDGE = `(document.querySelector("[data-transcript-edge]")?.dataset.transcriptEdge ?? null)`;
 
-/**
- * The room the transcript's list keeps above its first row while earlier entries may come (`RESERVE` in
- * `plugins/transcript/list/virtual-list.tsx`), blank: at rest, the loaded start lies this far down the scroller (and
- * the column's room above its first row). A view left in it moves to the first row once the scroll settles.
- */
-export const RESERVE = 20_000;
-
 /** Whether the transcript's first row (its top edge) is drawn and in the scroller's viewport. */
 export const EDGE_SHOWN = `(() => {
 	const s = document.querySelector("[data-transcript-scroller]");
@@ -165,10 +146,10 @@ export const EDGE_SHOWN = `(() => {
 
 /**
  * Loads the whole conversation: unless its start is loaded, leaves following the end (a reader's wheel turn: a script's
- * scroll alone is pinned back to the end), then puts the list at its top until the start is loaded. Each page must
- * arrive (the content grows, or the start shows) within the wait's time, else it throws. It ends at the list's top, its
- * first row in view and the scroll at rest: the scripts' scrolls keep the wheel's gesture going, and until it settles the
- * list keeps its reserve above the first row (`RESERVE`), the view at the top blank in it.
+ * scroll alone is pinned back to the end), then puts the list at its top until the start is loaded (the list draws more
+ * of its rows above as the top nears them, then asks for earlier pages). Each step must arrive (the content grows, or
+ * the start shows) within the wait's time, else it throws. It ends at the list's top, its first row in view and the
+ * scroll at rest.
  */
 export async function loadAll(browser: Browser): Promise<void> {
 	if ((await browser.evaluate<string | null>(EDGE)) === "start") return;

@@ -27,11 +27,19 @@ gives people and agents, who may turn it, and how `pi.json` may set and lock it.
   and invite links work from anywhere.
 - **The organization's people and groups**, synced into Pi while signed in: each member a person with their Radius
   identity, so giving one a role shares the Pi with them through Radius.
-- **The invite sheet's offer** to turn on remote access when a link would work only on this device.
+- **Where a link would work only on this device** (`PublicAddressParts`), for owners: under an invite link, the offer
+  to turn on remote access; in **Sign in another device**, while the Pi has no host name, its page in Radius (Open in
+  Radius) to open on the other device and sign in with Radius there (a one-time link can't go through the relay), or
+  the same offer while remote access isn't online.
 - **Server commands** for `pi-roam` and the desktop apps, the owner's, over the data directory's socket:
   `radius-status`, `radius-login` (by device code; `{ "way": "browser" }` by the system browser), `radius-logout`, and
   `radius-pis` and `radius-open`, which list and open the owner's other Pis and the Pis shared with the owner through
   this Pi's sign-in (the bearer never leaves the Pi).
+- **Which Pi a Radius server id names**, for the desktop apps' `pi-look-up` (the host bridge's command, asked for a
+  deep link `<bundle id>://open/<server id>/<route>`): the Pi the sign-in lists with that id, the owner's own or one
+  shared with the owner, named as `radius-pis` names it; `signedOut` while the Pi isn't signed
+  in, `unreachable` while Radius can't be asked for the listing. An id the listing doesn't have, or that is no UUID,
+  is not the plugin's: another relay may know it.
 
 ## For agents
 
@@ -50,12 +58,13 @@ return await api("mcp__radius"); // what Radius's tools are and how to call them
 
 ## For people
 
-- **Global → Radius** (Settings): "Your Radius account": Sign in to Radius (browser or code; an API key can't be used
+- **Global → Radius** (Settings): Sign in to Radius (browser or code; an API key can't be used
   here), who it is signed in as, Sign out of Radius. Then:
   - **Models and tools:** "Add Radius models to Pi" and "Add Radius tools to Pi", each on by default.
   - **Remote access:** the switch (off until an owner turns it on), the status (Off, Connecting…, Online with Open in
     Radius, Offline and trying again, with why), and **Name**: what Radius calls this Pi (one line, at most 63
-    characters; empty: this device's name).
+    characters; empty: this device's name). Press Enter or Save to store the name. **Port forwards** opens the Global
+    list for anyone who can read it, even while signed out or with remote access off.
   - **Your machines at Radius:** "Show my Radius machines in Pi" (on by default), each machine with its status, last
     seen and whether it is in Pi (Add to Pi, Add it back for one deleted in Pi; This device for this device's own
     agent), **Add a machine**: a one-time code with the commands that install Radius's agent on it (macOS and Linux;
@@ -64,7 +73,7 @@ return await api("mcp__radius"); // what Radius's tools are and how to call them
     you log out). An agent connected to another Radius account offers **Replace it with this Pi's account**.
 - **This device's Settings** (owners only): the same switch under "Radius".
 - Other Admins, and anyone seeing the settings from below, read the same without the controls.
-- **Radius models' Settings:** its models, "Models last refreshed" with Refresh (Manage), its prompt cache settings,
+- **Radius models' Settings:** its models, "Models last refreshed" with "Refresh models" (Manage), its prompt cache settings,
   and "Open Global → Radius" instead of a sign-in.
 
 ## Rules

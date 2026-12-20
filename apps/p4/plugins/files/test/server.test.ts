@@ -1,23 +1,31 @@
-// Files on the server (`files-object.ts`, `download.ts`, `places.ts`), on p4's real server with This device in the mode
-// the process's `PI_ROAM_LOCAL_PI_ENV` picks (the gates run this file in both). Pins: the machine rule on every member
-// and on the route (a person with Use is let in; Use withheld refuses with the rule's message; Use withdrawn while held
-// ends the hold and a running download); never anyone but a person; Pi's data folder listed, read, searched, completed
-// and downloaded like any other, also through a link; a search's files relative to its folder (ERNDL-710); a folder's
-// listing (`FolderListing`) folders first, then by name, hidden entries left out but a project's dotfiles (all with
-// `hidden`), More widening it with no read (page audit round 2, M1: each
-// page read and sorted the folder again), a failed read its status's failure, never an empty folder, read again at
-// `refresh`; what a shown path names (`FileShown`), a path not there its failure until a `refresh` finds it; a file
-// read as text up to the limit, else only its size; the home folder, followed (a failure its value); the route's ranges, its single-use URL (signed in as the calling sign-in, for its file only), one asked
-// to last an hour serving every request (a player's ranged reads), media typed by its name and everything else as
-// bytes, its 400 and 404; the page route: an HTML file inline under a CSP of its own (sandboxed, its styles only,
-// framed by the page's origin), signed in by the address `page` answers for every request within the hour, `page`
-// refused for a file that isn't HTML and the route's 404 for one.
+// Files on the server (`files-object.ts`, `files-admission.ts`, `download.ts`, `places.ts`), on p4's real server with
+// This device in the mode the process's `PI_ROAM_LOCAL_PI_ENV` picks (the gates run this file in both). Pins: what a
+// person reaches on every member and on the route (a person with Use is let in anywhere; one with Read alone is let in
+// with none of Pi's folders and makes no folder; one let in on nothing is refused with the rule's message; their access
+// taken away while held ends the hold, Use taken back to Read a running download); a participant of a session, Read
+// alone there, reaches the session's folder and its uploads folder and nothing else (a member refused, a listing or a
+// shown path failing, the route 403; a link inside leading out refused, its target there or not; an upload refused; an
+// attachment landing only at the address `attach` answered, never with a bearer, never over a file, two of one name as
+// two files), and the session's move empties a listing of the folder it left; never anyone but a person; a folder made
+// with the missing ones on its way, placed, one there kept, refused where a file is on its way, what of its way is
+// there told first (`nearestFolder`: through links, `..` taken away, refused where nothing could be made), both refused
+// for a path another system spells; Pi's data folder listed, read, searched, completed and downloaded like any other,
+// also through a link; a search's files relative to its folder (ERNDL-710); a folder's listing (`FolderListing`)
+// folders first, then by name, hidden entries left out but a project's dotfiles (all with `hidden`), More widening it
+// with no read (page audit round 2, M1: each page read and sorted the folder again), a failed read its status's
+// failure, never an empty folder, read again at `refresh`; what a shown path names (`FileShown`), a path not there its
+// failure until a `refresh` finds it; a file read as text up to the limit, else only its size; the home folder,
+// followed (a failure its value); the route's ranges, its single-use URL (signed in as the calling sign-in, for its
+// file only), one asked to last an hour serving every request (a player's ranged reads), media typed by its name and
+// everything else as bytes, its 400 and 404; the page route: an HTML file inline under a CSP of its own (sandboxed, its
+// styles only, framed by the page's origin), signed in by the address `page` answers for every request within the hour,
+// `page` refused for a file that isn't HTML and the route's 404 for one.
 //
 // One server for the file's cases: each case works in a folder of its own and with people of its own (Use given or
 // withheld per person), and what they share (Pi, This device, Pi's data folder) none of them changes.
 
 import assert from "node:assert/strict";
-import { mkdir, mkdtemp, realpath, rm, symlink, writeFile } from "node:fs/promises";
+import { mkdir, mkdtemp, readdir, realpath, rm, stat, symlink, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { after, afterEach, before, beforeEach, describe, it } from "node:test";
@@ -30,6 +38,7 @@ import {
 	lastName,
 	type P4Principal,
 	type Reference,
+	type SessionId,
 	type SignInId,
 	until,
 	type WorkspaceId,
@@ -37,8 +46,18 @@ import {
 import { type MachineId, ThisDevice } from "@earendil-works/p4/v1/environments";
 import { OneThing } from "@earendil-works/p4/v1/server";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
-import { person, refused, type TestServer, testServer, thingsStore, within } from "@earendil-works/p4/v1/testing";
+import { AgentKind, SessionWorkspace } from "@earendil-works/p4/v1/sessions";
+import {
+	owner,
+	person,
+	refused,
+	type TestServer,
+	testServer,
+	thingsStore,
+	within,
+} from "@earendil-works/p4/v1/testing";
 import { RELAY_HEADER, SECRET, SHELL } from "../../../test/plugins/relay-probe/server.ts";
+import { agentThingOf } from "../../../test/sessions-server.ts";
 import { BY, type Person } from "../../../test/things/kind-server.ts";
 import {
 	FILES_PAGE,
@@ -51,7 +70,7 @@ import {
 	type FolderRead,
 } from "../contract.ts";
 import { fileSearch } from "../file-source.ts";
-import { downloadPath, pagePath } from "../own.ts";
+import { downloadPath, pagePath, uploadPath } from "../own.ts";
 
 /** A test relay framed by a shell, as the Radius plugin's relay is (`test/plugins/relay-probe`). */
 const RELAY_PROBE = fileURLToPath(new URL("../../../test/plugins/relay-probe/", import.meta.url));
@@ -87,15 +106,19 @@ afterEach(async () => {
 	await rm(dir, { recursive: true, force: true });
 });
 
-/** A person put into Pi, with Use on This device there. */
+/** A person put into Pi, with Use on This device there (an Editor of Pi: Use is an Editor's). */
 const someone = (name = "Ann") => person(server, { name, in: [pi] }, context);
 
-/** Gives `who` Use on This device in Pi (Participant there), or only Read (Viewer: no Use). */
-async function use(who: P4Principal & { kind: "person" }, gives: boolean): Promise<void> {
+/** Takes Use on This device in Pi from `who`, leaving Read (a row on the machine: Viewer). */
+async function readOnly(who: P4Principal & { kind: "person" }): Promise<void> {
+	await machineRole(who, "viewer");
+}
+
+/** Gives `who` `role` on This device in Pi (`none`: nothing of it). */
+async function machineRole(who: P4Principal & { kind: "person" }, role: "viewer" | "none") {
 	await server.host.root(async (ctx) => {
 		const things = await thingsStore(server.host, ctx);
 		const party = { kind: "person", person: who.person } as const;
-		const role = gives ? "participant" : "viewer";
 		await things.setRole({ workspace: pi, thing: device, party, role, source: BY, by: BY }, ctx);
 	}, context);
 }
@@ -205,14 +228,31 @@ describe("the machine rule", () => {
 		assert.equal(home?.kind === "found" ? lastName(home.scratch) : home, "scratch");
 	});
 
-	it("refuses a person whose Use is withheld with the rule's message", async () => {
+	it("lets a person with Read alone in, with none of Pi's folders: every path refused, no upload, no folder made", async () => {
+		await writeFile(join(dir, "a.txt"), "hello");
 		const ann = await someone();
-		await use(ann, false);
+		await readOnly(ann);
+		const { files } = await filesOf(ann);
+		const access = await until(files.access, (value) => value !== undefined, within("the access", context));
+		assert.equal(access?.kind, "read");
+		await assert.rejects(files.info({ path: join(dir, "a.txt") }, context), refusal("forbidden", "outsideFolders"));
+		await assert.rejects(files.upload({ folder: dir, name: "b.txt" }, context), refusal("forbidden", "viewOnly"));
+		await assert.rejects(files.makeFolder({ path: join(dir, "new") }, context), refusal("forbidden", "makeNeedsUse"));
+		await assert.rejects(
+			files.nearestFolder({ path: join(dir, "new") }, context),
+			refusal("forbidden", "makeNeedsUse"),
+		);
+		await assert.rejects(stat(join(dir, "new")), { code: "ENOENT" }, "nothing made");
+	});
+
+	it("refuses a person let in on nothing of the machine with the rule's message", async () => {
+		const ann = await someone();
+		await machineRole(ann, "none");
 		const client = await server.client(ann, context);
 		await assert.rejects(
 			client.get(Files, { workspace: pi, machine: device }, context),
-			refusal("forbidden", "noUse"),
-			"a person without Use is refused",
+			refusal("forbidden", "notHere"),
+			"a person without Use or Read is refused",
 		);
 	});
 
@@ -222,12 +262,22 @@ describe("the machine rule", () => {
 		await refused(client.get(Files, { workspace: pi, machine: device }, context), "forbidden", "notHere");
 	});
 
-	it("ends the hold when Use is withdrawn while held", async () => {
+	it("ends the hold when the machine is taken away while held", async () => {
 		const ann = await someone();
 		const { files } = await filesOf(ann);
-		await use(ann, false);
+		await machineRole(ann, "none");
 		await until(files.state, (state) => state.kind === "failed", within("the hold to fail", context));
 		await assert.rejects(files.info({ path: dir }, context));
+	});
+
+	it("refuses a path outside once Use is taken back to Read while held", async () => {
+		await writeFile(join(dir, "a.txt"), "hello");
+		const ann = await someone();
+		const { files } = await filesOf(ann);
+		assert.equal((await files.info({ path: join(dir, "a.txt") }, context)).kind, "file");
+		await readOnly(ann);
+		await until(files.access, (value) => value?.kind === "read", within("Read alone", context));
+		await assert.rejects(files.info({ path: join(dir, "a.txt") }, context), refusal("forbidden", "outsideFolders"));
 	});
 
 	it("refuses anyone but a person", async () => {
@@ -238,12 +288,12 @@ describe("the machine rule", () => {
 	it("refuses the route without Use", async () => {
 		await writeFile(join(dir, "a.txt"), "hello");
 		const ann = await someone();
-		await use(ann, false);
+		await readOnly(ann);
 		const response = await get(route(join(dir, "a.txt")), { authorization: `Bearer ${server.token(ann)}` });
 		assert.equal(response.status, 403);
 	});
 
-	it("ends a running download when Use is withdrawn", async () => {
+	it("ends a running download when Use is taken back to Read", async () => {
 		const size = 64 * 1024 * 1024;
 		await writeFile(join(dir, "big.bin"), new Uint8Array(size));
 		const ann = await someone();
@@ -251,7 +301,7 @@ describe("the machine rule", () => {
 		assert.equal(response.status, 200);
 		const reader = response.body!.getReader();
 		let read = (await reader.read()).value?.byteLength ?? 0;
-		await use(ann, false);
+		await readOnly(ann);
 		const ended = await (async () => {
 			try {
 				for (;;) {
@@ -348,6 +398,52 @@ describe("a placed folder", () => {
 		});
 		await refused(files.folder({ path: join(dir, "missing") }, context), "invalid", "notFound");
 		await refused(files.folder({ path: join(dir, "src", "app.ts") }, context), "invalid", "notFolder");
+	});
+});
+
+describe("a made folder", () => {
+	it("is made with every missing folder on its way, answered placed; one there already is kept", async () => {
+		const { files } = await filesOf(await someone());
+		await mkdir(join(dir, "src"));
+		await writeFile(join(dir, "src", "app.ts"), "");
+		await symlink(join(dir, "src"), join(dir, "linked"));
+		assert.equal(await files.makeFolder({ path: `${dir}/linked/a/b/` }, context), join(dir, "src", "a", "b"));
+		assert.ok((await stat(join(dir, "src", "a", "b"))).isDirectory(), "made through the link");
+		assert.equal(await files.makeFolder({ path: join(dir, "src") }, context), join(dir, "src"));
+		assert.deepEqual(await readdir(join(dir, "src")), ["a", "app.ts"], "what was there kept");
+	});
+
+	it("is refused where a file is on its way", async () => {
+		const { files } = await filesOf(await someone());
+		await writeFile(join(dir, "a.txt"), "hello");
+		await refused(files.makeFolder({ path: join(dir, "a.txt", "b") }, context), "invalid");
+		await refused(files.makeFolder({ path: join(dir, "a.txt") }, context), "invalid");
+	});
+
+	it("is told before it is made: the names below the nearest folder there that aren't, through links", async () => {
+		const { files } = await filesOf(await someone());
+		await mkdir(join(dir, "src"));
+		await symlink(join(dir, "src"), join(dir, "linked"));
+		const missing = (path: string) => files.nearestFolder({ path }, context);
+		assert.deepEqual(await missing(`${dir}/linked/a/b/`), { missing: ["a", "b"] });
+		assert.deepEqual(await missing(join(dir, "src")), { missing: [] });
+		assert.deepEqual(await missing(`${dir}/new/..`), { missing: [] }, "`..` taken away first");
+	});
+
+	it("tells nothing where no folder could be made: a file on the way, a link leading nowhere", async () => {
+		const { files } = await filesOf(await someone());
+		await writeFile(join(dir, "a.txt"), "hello");
+		await symlink(join(dir, "gone"), join(dir, "dangling"));
+		await refused(files.nearestFolder({ path: join(dir, "a.txt", "b") }, context), "invalid");
+		await refused(files.nearestFolder({ path: join(dir, "a.txt") }, context), "invalid", "notFolder");
+		await refused(files.nearestFolder({ path: join(dir, "dangling", "child") }, context), "invalid");
+	});
+
+	it("is refused for a path another system spells: it would read as a relative name", async () => {
+		const { files } = await filesOf(await someone());
+		const other = process.platform === "win32" ? "/srv/new" : "C:\\new";
+		await refused(files.makeFolder({ path: other }, context), "invalid", "notFullPath");
+		await refused(files.nearestFolder({ path: other }, context), "invalid", "notFullPath");
 	});
 });
 
@@ -681,3 +777,243 @@ describe("the page route", () => {
 		);
 	});
 });
+
+/**
+ * A session at `folder` on This device, made below Pi as server code, and a person let in on it alone as a Participant
+ * there: Read on This device in the session, no Use.
+ */
+async function participantOf(folder: string): Promise<{ readonly session: WorkspaceId; readonly ben: Person }> {
+	const session = await server.host.root(async (ctx) => {
+		const things = await thingsStore(server.host, ctx);
+		const location = { machine: device, folder };
+		const input = { location: { kind: "folder", location } };
+		return things.makeWorkspace({ kind: SessionWorkspace.name, workspace: pi, name: "Robot", input, by: BY }, ctx);
+	}, context);
+	const ben = await person(server, { name: "Ben", in: [session], role: "participant" }, context);
+	return { session, ben };
+}
+
+/** `who`'s `Files` on This device in `workspace`, on a client of their own. */
+async function filesIn(who: P4Principal, workspace: WorkspaceId): Promise<Reference<typeof Files>> {
+	const client = await server.client(who, context);
+	return client.get(Files, { workspace, machine: device }, context);
+}
+
+describe("a session's participant", () => {
+	/** A folder outside the session's, of the case's own. */
+	let outside: string;
+
+	beforeEach(async () => {
+		outside = await realpath(await mkdtemp(join(tmpdir(), "p4-files-out-")));
+		await writeFile(join(outside, "secret.txt"), "secret");
+	});
+
+	afterEach(async () => {
+		await rm(outside, { recursive: true, force: true });
+	});
+
+	it("reaches the session's folder: its access, a member, a listing and the route", async () => {
+		await writeFile(join(dir, "a.txt"), "hello");
+		const { session, ben } = await participantOf(dir);
+		const files = await filesIn(ben, session);
+		const access = await until(files.access, (value) => value !== undefined, within("the access", context));
+		assert.ok(access?.kind === "read" && access.folders.includes(dir), "the session's folder among the access's");
+		assert.equal((await files.read({ path: join(dir, "a.txt") }, context)).kind, "text");
+		const client = await server.client(ben, context);
+		const listing = await client.get(
+			FolderListing,
+			{ workspace: session, machine: device, path: dir, ...PANE, screen: "s1" },
+			context,
+		);
+		assert.deepEqual(names((await listed(listing)).rows), ["a.txt"]);
+		const response = await get(downloadPath(session, device, join(dir, "a.txt")), {
+			authorization: `Bearer ${server.token(ben)}`,
+		});
+		assert.equal(response.status, 200);
+		assert.equal(await response.text(), "hello");
+	});
+
+	it("is refused outside: a member, a listing, a shown path and the route", async () => {
+		const { session, ben } = await participantOf(dir);
+		const files = await filesIn(ben, session);
+		await assert.rejects(
+			files.read({ path: join(outside, "secret.txt") }, context),
+			refusal("forbidden", "outsideFolders"),
+			"a member is refused outside the session's folder",
+		);
+		await assert.rejects(
+			files.search({ folder: outside, query: "secret" }, context),
+			refusal("forbidden", "outsideFolders"),
+		);
+		const client = await server.client(ben, context);
+		const listing = await client.get(
+			FolderListing,
+			{ workspace: session, machine: device, path: outside, ...PANE, screen: "s1" },
+			context,
+		);
+		const { status, rows } = await listed(listing);
+		assert.equal(status.kind === "failed" ? status.message?.key : status.kind, "outsideFolders");
+		assert.deepEqual(rows, [], "nothing listed outside");
+		const shown = await client.get(
+			FileShown,
+			{ workspace: session, machine: device, path: join(outside, "secret.txt") },
+			context,
+		);
+		const entry = await until(shown.entry, (value) => value !== undefined, within("the shown path", context));
+		assert.equal(entry.kind === "failed" ? entry.message?.key : entry.kind, "outsideFolders");
+		const response = await get(downloadPath(session, device, join(outside, "secret.txt")), {
+			authorization: `Bearer ${server.token(ben)}`,
+		});
+		assert.equal(response.status, 403);
+		// A path that names nothing outside is refused the same: a refusal never tells what exists there.
+		await assert.rejects(
+			files.info({ path: join(outside, "none.txt") }, context),
+			refusal("forbidden", "outsideFolders"),
+		);
+	});
+
+	it("is refused through a link inside that leads out", async () => {
+		await symlink(outside, join(dir, "out"));
+		const { session, ben } = await participantOf(dir);
+		const files = await filesIn(ben, session);
+		await assert.rejects(
+			files.read({ path: join(dir, "out", "secret.txt") }, context),
+			refusal("forbidden", "outsideFolders"),
+		);
+		const client = await server.client(ben, context);
+		const listing = await client.get(
+			FolderListing,
+			{ workspace: session, machine: device, path: join(dir, "out"), ...PANE, screen: "s1" },
+			context,
+		);
+		const { status, rows } = await listed(listing);
+		assert.equal(status.kind === "failed" ? status.message?.key : status.kind, "outsideFolders");
+		assert.deepEqual(rows, [], "nothing listed through the link");
+		const shown = await client.get(
+			FileShown,
+			{ workspace: session, machine: device, path: join(dir, "out", "secret.txt") },
+			context,
+		);
+		const entry = await until(shown.entry, (value) => value !== undefined, within("the shown path", context));
+		assert.equal(entry.kind === "failed" ? entry.message?.key : entry.kind, "outsideFolders");
+	});
+
+	it("Read lands only at the address attach answered: never with a bearer, nor into the folder", async () => {
+		const { session, ben } = await participantOf(dir);
+		const files = await filesIn(ben, session);
+		await assert.rejects(files.upload({ folder: dir, name: "b.txt" }, context), refusal("forbidden", "viewOnly"));
+		const bearer = (path: string) =>
+			fetch(`http://127.0.0.1:${server.port}${path}`, {
+				method: "PUT",
+				body: "hi",
+				headers: { authorization: `Bearer ${server.token(ben)}` },
+			});
+		assert.equal((await bearer(uploadPath(session, device, join(dir, "b.txt")))).status, 403, "not into the folder");
+		const { url, path } = await attached(await signedIn(ben), session, "note.txt");
+		assert.equal((await bearer(uploadPath(session, device, path))).status, 403, "a bearer to its path is refused");
+		assert.equal((await addressed(url, "hi")).status, 200, "attach's address lands");
+		assert.deepEqual(await files.read({ path }, context), { kind: "text", text: "hi", size: 2 });
+	});
+
+	it("Read lands an attachment, never over an existing file", async () => {
+		const { session, ben } = await participantOf(dir);
+		const files = await filesIn(ben, session);
+		const { url, path } = await attached(await signedIn(ben), session, "note.txt");
+		assert.equal((await addressed(url, "mine")).status, 200, "the attachment lands");
+		assert.notEqual((await addressed(url, "over")).status, 200, "never over it");
+		assert.deepEqual(await files.read({ path }, context), { kind: "text", text: "mine", size: 4 });
+	});
+
+	it("Read lands two attachments of one name as two files", async () => {
+		const { session, ben } = await participantOf(dir);
+		const files = await filesIn(ben, session);
+		const signed = await signedIn(ben);
+		const first = await attached(signed, session, "note.txt");
+		const second = await attached(signed, session, "note.txt");
+		assert.notEqual(first.path, second.path, "two names");
+		const landed = await Promise.all([addressed(first.url, "one"), addressed(second.url, "two")]);
+		assert.deepEqual(
+			landed.map((response) => response.status),
+			[200, 200],
+		);
+		assert.deepEqual(await files.read({ path: first.path }, context), { kind: "text", text: "one", size: 3 });
+		assert.deepEqual(await files.read({ path: second.path }, context), { kind: "text", text: "two", size: 3 });
+	});
+
+	it("is refused through a link inside to a file outside that isn't there, as to one that is", async () => {
+		await symlink(join(outside, "secret.txt"), join(dir, "there"));
+		await symlink(join(outside, "none.txt"), join(dir, "gone"));
+		const { session, ben } = await participantOf(dir);
+		const files = await filesIn(ben, session);
+		for (const name of ["there", "gone"]) {
+			await assert.rejects(
+				files.info({ path: join(dir, name) }, context),
+				refusal("forbidden", "outsideFolders"),
+				`${name}: refused as outside`,
+			);
+		}
+		// A file missing inside is the machine's not-found.
+		await assert.rejects(files.info({ path: join(dir, "missing.txt") }, context), refusal("invalid", "notFound"));
+	});
+
+	it("loses a listing of the folder the session moved away from", async () => {
+		const next = await realpath(await mkdtemp(join(tmpdir(), "p4-files-next-")));
+		try {
+			const { session, ben } = await participantOf(dir);
+			const client = await server.client(ben, context);
+			const listing = await client.get(
+				FolderListing,
+				{ workspace: session, machine: device, path: dir, ...PANE, screen: "s1" },
+				context,
+			);
+			// Followed for the whole case, as an open pane follows its rows.
+			const rows = await listing.entries.watch(context);
+			rows.start(async () => {});
+			await listed(listing);
+			await server.host.root(
+				async (ctx) => {
+					// A session's workspace id is its session's.
+					const thing = await agentThingOf(server.host, session as SessionId, ctx);
+					const agent = await ctx.get(AgentKind.contract, { workspace: session, thing });
+					await agent.moveLocation!({ location: { machine: device, folder: next } }, ctx);
+				},
+				context,
+				{ principal: await owner(server, context) },
+			);
+			const left = await until(
+				listing.status,
+				(value) => value?.kind === "failed",
+				within("the listing outside", context),
+			);
+			assert.equal(left?.kind === "failed" ? left.message?.key : left?.kind, "outsideFolders");
+			assert.deepEqual(listing.entries.value?.rows, [], "nothing listed of the folder left");
+			await rows.stop();
+			const files = await filesIn(ben, session);
+			const access = await until(
+				files.access,
+				(value) => value?.kind === "read" && value.folders.includes(next),
+				within("the access", context),
+			);
+			assert.ok(access?.kind === "read" && !access.folders.includes(dir), "the folder moved to, not the one left");
+		} finally {
+			await rm(next, { recursive: true, force: true });
+		}
+	});
+});
+
+/** A PUT of `body` to `url` (an address `attach` answered: signed in by itself), no other credential. */
+function addressed(url: string, body: string): Promise<Response> {
+	return fetch(`http://127.0.0.1:${server.port}${url}`, { method: "PUT", body });
+}
+
+/**
+ * `Files.attach`'s answer for `name` at `workspace`, called as `who`'s real sign-in (the address it answers signs in as
+ * the calling one).
+ */
+function attached(who: Person, workspace: WorkspaceId, name: string): Promise<{ url: string; path: string }> {
+	return server.host.root(
+		async (ctx) => (await ctx.get(Files, { workspace, machine: device })).attach({ name }, ctx),
+		context,
+		{ principal: who },
+	);
+}

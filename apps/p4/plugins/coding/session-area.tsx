@@ -1,25 +1,26 @@
 // A session's area (target §20, "The session frame"): under the session's header, the transcript and every view opened
 // in it (a side entry of `SessionParts`, a thing by its id), from the area's moves (`area-moves.ts`). On a desktop it
 // is the layout plugin's pane grid (`PaneLayout`): the transcript alone at first, never closable; views as tabs and
-// panes the person drags, splits and resizes, each group's tabs ending in a "+" for side entries and the session's
-// things (`add-view.tsx`). In the coding app's own session screen the grid can use the title row when the chrome
-// shares it. On a phone one view shows at a time under the session's strip (`session-strip.tsx`), with the same
-// choices. The area's tabs as a model
-// (`session-tabs.ts`) reach everything it draws (`useSessionTabs`: the strip, the transcript's dock). A side entry
-// renders over its piece; a thing is shown where it lives where the reader is let in there, else seen from the session
-// (`thing-place.ts`), by the view order, as a tab resolves it (its kind's view, else its Settings face), "Not
-// available" (naming nothing) while the reader may not see it. A view's title is its entry's name for it from what the
-// page holds (its `tabName`: a subagent's name) once reported, else its entry's own for its piece (an open file's
-// name), else its entry's, or the thing's name (its path rows' last); its tab's icon an entry's own, none for the
-// transcript or a thing (a pending tab, the tree's, the layout draws in italics and keeps by itself); a view shown to the
-// person counts as seen. A side entry declaring `keepMounted` (the Changes pane), and a thing whose view keeps mounted
-// (its kind's view declares `keepMounted`), is kept mounted, hidden, while another view shows (`Pane.keepMounted`); a
-// thing's from its first drawing on: its view tells the area once the order picked it.
+// panes the person drags, splits and resizes, each group's tabs ending in a "+" for side entries, the session's
+// things and New… (`add-view.tsx`: the add sheet making a thing in the session, where the reader may; what is made
+// opens in that group). In the coding app's own session screen the grid can use the title row when the chrome shares
+// it. On a phone one view shows at a time under the session's strip (`session-strip.tsx`), with the same choices. The
+// area's tabs as a model (`session-tabs.ts`) reach everything it draws (`useSessionTabs`: the strip, the transcript's
+// dock). A side entry renders over its piece; a thing is shown where it lives where the reader is let in there, else
+// seen from the session (`thing-place.ts`), by the view order, as a tab resolves it (its kind's view, else its Settings
+// face), "Not available" (naming nothing) while the reader may not see it. A view's title is its entry's name for it
+// from what the page holds (its `tabName`: a subagent's name) once reported, else its entry's own for its piece (an
+// open file's name), else its entry's, or the thing's name (its path rows' last); its tab's icon an entry's own, none
+// for the transcript or a thing (a pending tab, the tree's, the layout draws in italics and keeps by itself); a view
+// shown to the person counts as seen. A side entry declaring `keepMounted` (Changes, Files, Steps, Terminals), and a
+// thing whose view keeps mounted (its kind's view declares `keepMounted`), is kept mounted, hidden, while another view
+// shows (`Pane.keepMounted`); a thing's from its first drawing on: its view tells the area once the order picked it.
 
 import { Skeleton } from "@earendil-works/elanor-react";
 import type { SessionId, ThingId } from "@earendil-works/p4/v1";
 import type { ConversationKey } from "@earendil-works/p4/v1/harness";
 import {
+	AddThing,
 	ErrorLine,
 	HostedView,
 	NotAvailable,
@@ -29,11 +30,12 @@ import {
 	useLocate,
 	useMessages,
 	useMessageText,
+	useWorkspace,
 } from "@earendil-works/p4/v1/web";
 import { useViewOrder } from "@earendil-works/p4/v1/web/kit";
-import { type Pane, type PaneGroupId, type PaneId, PaneLayout } from "@earendil-works/p4/v1/web/layout";
+import { type Pane, type PaneGroupId, type PaneId, PaneLayout, usePaneShown } from "@earendil-works/p4/v1/web/layout";
 import { memo, type ReactNode, useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { AddViewButton, addable, ThingsHere } from "./add-view.tsx";
+import { AddViewButton, addable, hasAddChoices } from "./add-view.tsx";
 import { TRANSCRIPT, viewEntries } from "./area-grid.ts";
 import type { AreaActions, AreaMoves } from "./area-moves.ts";
 import styles from "./coding.module.css";
@@ -77,14 +79,9 @@ export const SessionArea = memo(function SessionArea({
 	const names = useReported<string>();
 	const kept = useReported<boolean>();
 	const offered = useMemo(() => addable(menu, moves.openParts), [menu, moves.openParts]);
-	// Plugins get the things missing from tabs.views. The built-in "+" lists the whole inventory in session order.
 	const unopened = useMemo(() => {
 		if (things.kind !== "ready") return things;
 		return { kind: "ready" as const, rows: things.rows.filter((row) => !moves.openThings.has(row.thing)) };
-	}, [things, moves.openThings]);
-	const inventory = useMemo(() => {
-		if (things.kind === "loading" || (things.kind === "ready" && things.rows.length === 0)) return undefined;
-		return { ...things, open: moves.openThings };
 	}, [things, moves.openThings]);
 	// Each view with its entry (a side entry's; none for a thing), found once per change of the area: the panes, the
 	// tabs' model and the names use it.
@@ -134,10 +131,25 @@ export const SessionArea = memo(function SessionArea({
 	);
 	const kinds = useMemo(() => new Map(views.map(({ pane, view }) => [pane, view.kind])), [views]);
 	const area = useRef<HTMLDivElement>(null);
-	const tabs = useSessionTabsOf(panes, grid.tree, focused, kinds, offered, unopened, act, area);
+	// New…: the add sheet at the session, while the reader may make something there; `group` where it opens (none: the
+	// area's rule, a phone's).
+	const held = useWorkspace(session, MAKES);
+	const mayMake = held.kind === "ready" && held.held.data.makes.length > 0;
+	const [adding, setAdding] = useState<{ readonly group: PaneGroupId | undefined }>();
+	const make = useMemo(() => (mayMake ? () => setAdding({ group: undefined }) : undefined), [mayMake]);
+	const tabs = useSessionTabsOf(panes, grid.tree, focused, kinds, offered, unopened, act, make, area);
 	const groupEnd = useCallback(
-		(group: PaneGroupId) => <AddViewButton entries={tabs.entries} group={group} onAdd={act.add} />,
-		[tabs.entries, act],
+		(group: PaneGroupId) => (
+			<AddViewButton
+				entries={tabs.entries}
+				group={group}
+				make={tabs.make}
+				onAdd={act.add}
+				onMake={(at) => setAdding({ group: at })}
+				things={tabs.things}
+			/>
+		),
+		[tabs.entries, tabs.things, tabs.make, act],
 	);
 	return (
 		<SessionTabsProvider value={tabs}>
@@ -157,26 +169,38 @@ export const SessionArea = memo(function SessionArea({
 						/>
 					);
 				})}
-				<ThingsHere value={inventory}>
-					{moves.narrow ? (
-						<SessionStrip panes={panes} tabs={tabs} />
-					) : (
-						<PaneLayout
-							extendIntoTitleBar={extendIntoTitleBar}
-							focused={focused}
-							groupEnd={groupEnd}
-							onChange={act.arrange}
-							onClose={act.close}
-							onFocus={act.focus}
-							panes={panes}
-							tree={grid.tree}
-						/>
-					)}
-				</ThingsHere>
+				{moves.narrow ? (
+					<SessionStrip panes={panes} tabs={tabs} />
+				) : (
+					<PaneLayout
+						extendIntoTitleBar={extendIntoTitleBar}
+						focused={focused}
+						groupEnd={hasAddChoices(tabs) ? groupEnd : undefined}
+						onChange={act.arrange}
+						onClose={act.close}
+						onFocus={act.focus}
+						panes={panes}
+						tree={grid.tree}
+					/>
+				)}
+				{adding === undefined ? null : (
+					<AddThing
+						onAdded={(added) => {
+							setAdding(undefined);
+							// A session holds no workspaces: what it makes is a thing.
+							if (added.kind === "thing") act.add({ kind: "thing", thing: added.thing }, adding.group);
+						}}
+						onClose={() => setAdding(undefined)}
+						workspace={session}
+					/>
+				)}
 			</div>
 		</SessionTabsProvider>
 	);
 });
+
+/** What New… reads of the session: what the reader may make there. */
+const MAKES = ["makes"] as const;
 
 /**
  * What the views' own components report by pane (a thing's name, from its `ThingName`; whether a thing's view keeps
@@ -276,7 +300,11 @@ export const ViewContent = memo(function ViewContent({
 	readonly act: AreaActions;
 	readonly onKeep: (pane: PaneId, keep: boolean | undefined) => void;
 }) {
-	useEffect(() => act.seen(pane), [act, pane]);
+	// Seen once it shows: a view kept mounted (`keepMounted`) mounts hidden when opened without the focus.
+	const shown = usePaneShown();
+	useEffect(() => {
+		if (shown) act.seen(pane);
+	}, [act, pane, shown]);
 	const onPiece = useCallback<OnPiece>((next, how) => act.piece(pane, next, how), [act, pane]);
 	const keep = useCallback((value: boolean | undefined) => onKeep(pane, value), [onKeep, pane]);
 	if (entry !== undefined)

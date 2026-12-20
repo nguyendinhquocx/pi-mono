@@ -1,4 +1,5 @@
-// Each kind as this store last registered it (`pi.things.kind-forms`, a cached table): its summary form and ticks.
+// Each kind as this store last registered it (`pi.things.kind-forms`, a cached table): its summary form, its ticks and
+// what it asks at a place (`placeAtLeast`).
 // A kind uninstalled since is answered by its recorded ticks: its things stay in the lists of those let in on them,
 // marked not available (target §14), until its next registration; a kind never registered on this store has none, and
 // its things answer nobody.
@@ -98,6 +99,7 @@ export function recordedTicksOf(info: KindInfo): RecordedTicks {
 			version: info.contract.version,
 			ticks: declaredTicksOf(info),
 			override: info.override,
+			placeAtLeast: info.placeAtLeast ?? null,
 		};
 		recorded.set(info, ticks);
 	}
@@ -109,7 +111,7 @@ const recorded = new WeakMap<KindInfo, RecordedTicks>();
 
 /**
  * The ticks of `info`'s contract the things layer knows (those with a `for`: a workspace's internal ones are none of
- * them), each with whom it is for, its reach and the known ticks it gives directly.
+ * them), each with whom it is for, its reach, its `here` and the known ticks it gives directly.
  */
 export function declaredTicksOf(info: KindInfo): RecordedTicks["ticks"] {
 	return ticksOf(info.contract).flatMap(({ name, gives }) => {
@@ -122,6 +124,7 @@ export function declaredTicksOf(info: KindInfo): RecordedTicks["ticks"] {
 						for: forWhom,
 						// Each of the contract's ticks has its reach (`atLeast` in `defineThing` and `Kind.evolve`).
 						atLeast: info.atLeast[name]!,
+						here: info.here[name]!,
 						gives: gives.filter((member) => tickFor(info, member) !== undefined),
 					},
 				];
@@ -140,12 +143,15 @@ function sameTicks(a: RecordedTicks | undefined, b: RecordedTicks | undefined): 
 	return (
 		a.version === b.version &&
 		a.override === b.override &&
+		a.placeAtLeast?.people === b.placeAtLeast?.people &&
+		a.placeAtLeast?.agents === b.placeAtLeast?.agents &&
 		a.ticks.length === b.ticks.length &&
 		a.ticks.every(
 			(tick, i) =>
 				tick.name === b.ticks[i]!.name &&
 				tick.for === b.ticks[i]!.for &&
 				sameReach(tick.atLeast, b.ticks[i]!.atLeast) &&
+				tick.here === b.ticks[i]!.here &&
 				sameNames(tick.gives, b.ticks[i]!.gives),
 		)
 	);

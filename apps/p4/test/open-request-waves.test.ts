@@ -8,20 +8,23 @@
 // its first answer carries them; a held reference keeps following what its holders named until it is released (Back
 // holds nothing again); a workspace's address holds its `Workspace` beside `Locate`; a thing's row opens the thing at
 // the address naming its view, whose hold leaves with `Locate`. The numbers, desktop and phone, as Anna (in Team and
-// Team 2 with the management ticks): a workspace's link 2 (its `Locate` and `Workspace`, then its Settings face's
-// lists), its documents' fold and a document's row sheet from its ⋯ 0 (what the face holds already), the sheet's Open 2
-// (the view's hold, then its text opened: a call, once the hold is there), a reload of the document's
-// address 2, a typed link to a document naming no view 3 (`Locate`, the view's hold, the text), the document's
-// Settings face (its address's `/settings`, moved to in the document) 1, Back to the document within the linger 1 (its
-// hold kept, its text opened again: a call is not held), Back to the workspace 1 (the document's text session leaves
-// as the view goes: its last word, a call the page doesn't wait on to draw), "+ New here" 1 (the place's things
-// list an override kind's offer reads); Pi opens with nothing there, so its places draw their own views. Every built-in
-// plugin is in, the coding plugin too: the chrome reads only page-wide holds (the `Apps` registry, Pi, `DefaultApp`),
-// so it adds no wave to a reload or a typed link. Copy link's `PublicOrigin` is held once in the page's first wave,
-// never again on opening either document. Counted separately: the defaults commands' one `RolePlaces` hold on Anna's
-// loads (`annasLoad`), which draws nothing and may share a wave with the view or send one of its own.
-// A place's Settings face in the coding app (its piece `~settings`, moved to in the document): a project needs its
-// lists, kinds and file policy together in one wave, Back and opening it again none.
+// Team 2 with the management ticks): a workspace's link 2 (its `Locate` and `Workspace`, then its Settings face's lists
+// with the agent network note atop its Share: one hold, `NetworkInEffect`, the server's composition of the Agent to
+// agent thing in effect, its switches and the name of the place it lives at), its documents' fold and a document's row
+// sheet from its ⋯ 0 (what the face holds already), the sheet's Open 2 (the view's hold, then its text opened: a call,
+// once the hold is there), a reload of the document's address 2, a typed link to a document naming no view 3 (`Locate`,
+// the view's hold, the text), the document's Settings face (its address's `/settings`, moved to in the document) 1,
+// Back to the document within the linger 1 (its hold kept, its text opened again: a call is not held), Back to the
+// workspace 1 (the document's text session leaves as the view goes: its last word, a call the page doesn't wait on to
+// draw), "+ New here" 1 (the place's things list an override kind's offer reads); Pi opens with nothing there, so its
+// places draw their own views. Every built-in plugin is in, the coding plugin too: the chrome reads only page-wide
+// holds (the `Apps` registry, Pi, `DefaultApp`), so it adds no wave to a reload or a typed link. Copy link's
+// `PublicBase` is held once in the page's first wave, never again on opening either document. Counted separately: the
+// defaults commands' one `RolePlaces` hold on Anna's loads (`annasLoad`), which draws nothing and may share a wave with
+// the view or send one of its own.
+// A place's Settings face in the coding app (its piece `~settings`, moved to in the document): its things lists and
+// kinds are held by the project's view already, so the face needs Share's lists, the file policy and the agent network
+// note atop its Share together in one wave, Back and opening it again none.
 // Pi's owner, present in Pi with its seeded session defaults: the page-wide defaults commands list them through
 // `PI_WORKSPACE` in the first wave, the defaults thing its row names a wave later (a thing's id comes from its list).
 // A switch to another session in the coding app's rail, its worker running and nothing of it held by the page: how many
@@ -36,7 +39,7 @@
 
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, PublicOrigin } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, PublicBase } from "@earendil-works/p4/v1";
 import { Project } from "@earendil-works/p4/v1/coding";
 import {
 	BROWSER_SKIP,
@@ -316,7 +319,8 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 			await page.open("/");
 			await page.browser.wait(present("[data-frame]"));
 			const seen: Record<string, number> = {};
-			// A workspace's link: its `Locate` and its `Workspace` together, then its face's lists.
+			// A workspace's link: its `Locate` and its `Workspace` together, then its face's lists with the agent network
+			// note's one hold.
 			seen.link = await annasLoad(page, workspace(tree.team), team);
 			// Its documents: one row with their count, folding open in place to what the face holds already.
 			seen.list = await waves(
@@ -338,8 +342,8 @@ describe("request waves per open", { skip: BROWSER_SKIP }, () => {
 			const second = pathTo([tree.pi, tree.team], `/t/${tree.documents[1]}?view=pi.markdown-documents.document`);
 			seen.second = await waves(page, moveTo(JSON.stringify(second)), drawn);
 			const held = heldPerWave(await page.browser.evaluate<Frame[]>("window.__frames"));
-			assert.ok(held[0]?.includes(PublicOrigin.name), "Copy link holds the public origin in the first wave");
-			assert.equal(held.flat().filter((name) => name === PublicOrigin.name).length, 1, "one hold across both opens");
+			assert.ok(held[0]?.includes(PublicBase.name), "Copy link holds the public base in the first wave");
+			assert.equal(held.flat().filter((name) => name === PublicBase.name).length, 1, "one hold across both opens");
 			// The document's address names its view: a reload holds it with the page's first holds.
 			seen.reload = await annasLoad(page, drawn);
 			// An address naming no view (a typed link): `Locate` decides the view, whose hold opens the text: 3.
@@ -410,7 +414,7 @@ describe("request waves of a place's Settings face in the coding app", { skip: B
 		["desktop", DESKTOP],
 		["phone", PHONE],
 	] as const) {
-		it(`the project's settings load the lists, kinds and file policy together, reopening sends nothing (${form})`, async () => {
+		it(`the project's settings load Share's lists, the file policy and the agent network note together, reopening sends nothing (${form})`, async () => {
 			const { page, tree } = await annasPage(viewport);
 			try {
 				await page.open(pathTo([tree.pi, tree.team, tree.project]));
@@ -427,14 +431,14 @@ describe("request waves of a place's Settings face in the coding app", { skip: B
 				);
 				await b.wait(QUIET);
 				const held = heldPerWave(await b.evaluate(`window.__frames.slice(${mark})`));
-				// From a project's ordinary view the face needs the lists, the kinds it groups them by and the locks
-				// that decide Hide. None needs another's answer or a hold per ancestor.
+				// From a project's ordinary view (which holds its things lists and kinds already) the face needs Share's
+				// lists, the locks that decide Hide and the agent network note's one hold. None needs another's answer
+				// or a hold per ancestor.
 				assert.deepEqual(held, [
 					[
+						"pi.agent-to-agent.network-in-effect",
 						"pi.things.invite-links",
 						"pi.things.share-list",
-						"pi.things.managed-things-list",
-						"pi.things.kinds",
 						"pi.things.file-policy",
 					],
 				]);

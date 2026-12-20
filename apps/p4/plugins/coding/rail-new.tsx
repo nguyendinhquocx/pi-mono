@@ -1,8 +1,10 @@
-// The rail's "+ New" row (target §20, "The rail"): a press starts a session at the rail's root (the start screen; the
-// add sheet where the root makes no session). The ⋯ lists "New <kind>" for each kind the `Recommended` registry puts
-// first at the root in the coding app (a session: the start screen; another: the add sheet on its make form), then
-// "New Thing…", the add sheet at the root. A menu on a desktop (Back closes it), the row sheet on a phone.
-// The start opener is read here alone: it changes with each move in the app, and the rail around would render with it.
+// The rail's "+ New" row (target §20, "The rail"), and its icon alone in the compact rail (`RailNewIcon`, no ⋯): a
+// press starts a session at the rail's root (the start screen; the add sheet where the root makes no session). The ⋯
+// lists "New <kind>" for each kind the `Recommended` registry puts first at the root in the coding app (a session: the
+// start screen; another: the add sheet on its make form), then "New Thing…", the add sheet at the root. A session and
+// a project are named by words of their own, which a language makes agree with the noun; any other kind's title goes
+// into `newKind`. A menu on a desktop (Back closes it), the row sheet on a phone. The start opener is read here alone:
+// it changes with each move in the app, and the rail around would render with it.
 
 import { Button, IconButton, Stack } from "@earendil-works/elanor-react";
 import type { KindName } from "@earendil-works/p4/v1";
@@ -23,9 +25,11 @@ import {
 	useRegistry,
 } from "@earendil-works/p4/v1/web";
 import { type ComponentType, useContext, useMemo, useRef, useState } from "react";
+import { Project } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { CodingApp } from "./plugin.ts";
 import styles from "./rail.module.css";
+import { RailIconButton } from "./rail-icon-button.tsx";
 import type { LevelFacts, RailModel } from "./rail-model.ts";
 import { StartOpener, useNewSession } from "./start.tsx";
 
@@ -46,19 +50,9 @@ type Adding = { readonly start: KindName | undefined };
 export function RailNew({ model }: { readonly model: RailModel }) {
 	const { t } = useMessages(messages);
 	const narrow = useNarrowViewport();
-	const answer = model.source.useFacts(model.root);
-	const root = answer.kind === "ready" ? answer.value : undefined;
-	const openStart = useContext(StartOpener);
-	const newSession = useNewSession();
-	const entries = useEntries(root);
-	const [adding, setAdding] = useState<Adding>();
-	if (!model.offersAny(root)) return null;
-	const startsSession = root?.makes.includes(SessionWorkspace.name) === true;
-	// A pick: a session starts on the start screen, any other kind on the add sheet.
-	const choose = (entry: NewEntry) => {
-		if (entry.kind === "kind" && entry.name === SessionWorkspace.name) openStart(model.root);
-		else setAdding({ start: entry.kind === "kind" ? entry.name : undefined });
-	};
+	const action = useNewAction(model);
+	const entries = useEntries(action.root);
+	if (!action.offered) return null;
 	return (
 		<Stack align="center" className={styles.top} direction="row">
 			<Button
@@ -66,18 +60,65 @@ export function RailNew({ model }: { readonly model: RailModel }) {
 				data-coding-new=""
 				hierarchy="tertiary"
 				iconStart={<AddIcon />}
-				onClick={() => (startsSession ? openStart(model.root) : setAdding({ start: undefined }))}
+				onClick={action.press}
 			>
 				<span className={styles.name} data-coding-new-label="">
 					{t("new")}
 				</span>
 			</Button>
 			{narrow ? (
-				<PhoneMore entries={entries} onChoose={choose} />
+				<PhoneMore entries={entries} onChoose={action.choose} />
 			) : (
-				<DesktopMore entries={entries} onChoose={choose} />
+				<DesktopMore entries={entries} onChoose={action.choose} />
 			)}
-			{adding === undefined ? null : (
+			{action.sheet}
+		</Stack>
+	);
+}
+
+/** The compact rail's New: an icon alone, the row's press without its ⋯; named for what a press makes. */
+export function RailNewIcon({ model }: { readonly model: RailModel }) {
+	const { t } = useMessages(messages);
+	const action = useNewAction(model);
+	if (!action.offered) return null;
+	return (
+		<>
+			<RailIconButton
+				data-coding-new=""
+				label={t(action.startsSession ? "newSession" : "new")}
+				onClick={action.press}
+				side="inline-end"
+			>
+				<AddIcon />
+			</RailIconButton>
+			{action.sheet}
+		</>
+	);
+}
+
+/**
+ * New at the rail's root: whether the reader may make anything there, a press (a session's start screen where the root
+ * makes sessions, else the add sheet), a pick from the ⋯ and the add sheet while it is open.
+ */
+function useNewAction(model: RailModel) {
+	const answer = model.source.useFacts(model.root);
+	const root = answer.kind === "ready" ? answer.value : undefined;
+	const openStart = useContext(StartOpener);
+	const newSession = useNewSession();
+	const [adding, setAdding] = useState<Adding>();
+	const startsSession = root?.makes.includes(SessionWorkspace.name) === true;
+	return {
+		root,
+		offered: model.offersAny(root),
+		startsSession,
+		press: () => (startsSession ? openStart(model.root) : setAdding({ start: undefined })),
+		// A pick: a session starts on the start screen, any other kind on the add sheet.
+		choose: (entry: NewEntry) => {
+			if (entry.kind === "kind" && entry.name === SessionWorkspace.name) openStart(model.root);
+			else setAdding({ start: entry.kind === "kind" ? entry.name : undefined });
+		},
+		sheet:
+			adding === undefined ? null : (
 				<AddThing
 					instead={newSession}
 					onAdded={() => setAdding(undefined)}
@@ -86,10 +127,15 @@ export function RailNew({ model }: { readonly model: RailModel }) {
 					start={adding.start === undefined ? undefined : { kind: adding.start }}
 					workspace={model.root}
 				/>
-			)}
-		</Stack>
-	);
+			),
+	};
 }
+
+/** The kinds whose entry has words of its own: a kind's title in `newKind` can't agree with the words around it. */
+const OWN_WORDS: ReadonlyMap<KindName, "newSession" | "newProject"> = new Map([
+	[SessionWorkspace.name, "newSession"],
+	[Project.name, "newProject"],
+]);
 
 /**
  * The ⋯'s entries at the root (`root`, its facts): the kinds `Recommended` puts first there in the coding app that the
@@ -108,10 +154,12 @@ function useEntries(root: LevelFacts | undefined): readonly NewEntry[] {
 			if (entry.app === undefined || entry.app === CodingApp)
 				for (const { name } of entry.kinds)
 					if (makes?.includes(name) === true && !kinds.includes(name)) kinds.push(name);
+		const titleOf = (name: KindName) => {
+			const own = OWN_WORDS.get(name);
+			return own === undefined ? t("newKind", names.kind(name)) : t(own);
+		};
 		return [
-			...kinds.map(
-				(name): NewEntry => ({ kind: "kind", name, title: t("newKind", names.kind(name)), Icon: iconOf(name) }),
-			),
+			...kinds.map((name): NewEntry => ({ kind: "kind", name, title: titleOf(name), Icon: iconOf(name) })),
 			{ kind: "any", title: t("newAny") },
 		];
 	}, [places, kind, makes, names, iconOf, t]);

@@ -1,8 +1,9 @@
-// The public address on the server: its store, the seeded thing that shows and changes its host names, and the HTTP
-// admission, which follows them from the next request on.
+// The public address on the server: its store, the seeded thing that shows and changes its host names, the HTTP
+// admission, which follows them from the next request on, and the Pi's public address at the first of them
+// (`PublicAddresses`), where invite links and copied addresses open unless a relay's ranks first.
 
 import { contribute, defineFacet } from "@earendil-works/p4/v1";
-import { Http, thingServer } from "@earendil-works/p4/v1/server";
+import { Http, PublicAddresses, thingServer } from "@earendil-works/p4/v1/server";
 import { PublicAddressKind } from "./contract.ts";
 import { publicAddressPlugin } from "./plugin.ts";
 import { PublicAddressStore, serveStore } from "./store.ts";
@@ -23,12 +24,19 @@ export default defineFacet((host) => {
 			};
 		},
 	});
-	// A host-lifetime object: its contribution follows the stored names.
+	// A host-lifetime object (named for its first contribution): both contributions follow the stored names.
 	contribute(host, publicAddressPlugin.id("admission"), (self) => {
 		const store = self.get(PublicAddressStore, {});
 		self.contribute(
 			Http,
 			self.derive([store.hosts], ([hosts]) => ({ hosts })),
+		);
+		// Https: the Pi answers a host name behind a proxy or tunnel, which serves it so (as a device link's).
+		self.contribute(
+			PublicAddresses,
+			self.derive([store.hosts], ([[first]]) =>
+				first === undefined ? null : { kind: "host", origin: `https://${first}` },
+			),
 		);
 	});
 });

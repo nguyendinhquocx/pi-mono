@@ -26,7 +26,6 @@ import {
 	useLinks,
 	useMe,
 	useMessages,
-	useNarrowViewport,
 	useWorkspace,
 	type ViewRoute,
 } from "@earendil-works/p4/v1/web";
@@ -217,7 +216,6 @@ type TourPageProps = {
  */
 function TourPage({ pi, shown, progress, opening, moves, back, open, rewind, bar }: TourPageProps) {
 	const { t } = useMessages(messages);
-	const narrow = useNarrowViewport();
 	const { step } = shown;
 	const facts = useTourFacts(pi, progress?.workspace ?? null);
 	// The thing a card in the session opened last, kept with its session (another session shows its own).
@@ -276,16 +274,10 @@ function TourPage({ pi, shown, progress, opening, moves, back, open, rewind, bar
 	// composer's Share, which goes on to the anywhere step. There a phone's box covers the window and shrinks into the
 	// phone, the card filling it, and the tour's bar's End the tour opens the session in Coding,
 	// the track finished.
-	// Out of a talk Back and Next sit in the tour's bar on a screen wider than a phone, by its presses, and at the
-	// page's top on a phone (the frame draws them there).
+	// Out of a talk Back and Next sit in the tour's bar, by its presses, the bar in the frame right under the card.
 	if (blocked !== undefined) return null;
 	if (!talking || live === undefined)
-		return (
-			<>
-				<TourBar {...bar} nav={narrow ? null : nav} />
-				<TourFrame box={box} card={card} layout="page" nav={narrow ? nav : null} step={step} />
-			</>
-		);
+		return <TourFrame bar={<TourBar {...bar} nav={nav} />} box={box} card={card} layout="page" step={step} />;
 	const asking = step === "make" && widget === undefined;
 	const chat = (
 		<TourChat
@@ -310,29 +302,33 @@ function TourPage({ pi, shown, progress, opening, moves, back, open, rewind, bar
 			)}
 		</TourChat>
 	);
+	// On the anywhere step the bar sits right under the phone, and before the first ask on the make step under the
+	// composer, as out of a talk under the card; else at the window's bottom, under the session.
+	if (step === "anywhere")
+		return (
+			<TourFrame
+				bar={<TourBar {...bar} nav={null} />}
+				box={null}
+				card={
+					<div className={styles.phoneStep}>
+						<div className={styles.phone} data-tour-phone="">
+							<div className={styles.sheet} data-tour-sheet="">
+								{card}
+							</div>
+							<div aria-hidden="true" className={styles.chrome} data-tour-phone-chrome="" />
+						</div>
+					</div>
+				}
+				layout="phone"
+				step={step}
+			/>
+		);
+	if (asking)
+		return <TourFrame bar={<TourBar {...bar} nav={null} />} box={box} card={chat} layout="ask" step={step} />;
 	return (
 		<>
 			<TourBar {...bar} nav={null} />
-			{step === "anywhere" ? (
-				<TourFrame
-					box={null}
-					card={
-						<div className={styles.phoneStep}>
-							<div className={styles.phone} data-tour-phone="">
-								<div className={styles.sheet} data-tour-sheet="">
-									{card}
-								</div>
-								<div aria-hidden="true" className={styles.chrome} data-tour-phone-chrome="" />
-							</div>
-						</div>
-					}
-					layout="phone"
-					nav={null}
-					step={step}
-				/>
-			) : (
-				<TourFrame box={box} card={chat} layout={asking ? "ask" : "talk"} nav={null} step={step} />
-			)}
+			<TourFrame bar={null} box={box} card={chat} layout="talk" step={step} />
 		</>
 	);
 }

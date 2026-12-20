@@ -54,6 +54,7 @@ const ANNAS_ROW: ShareRow = {
 	opens: true,
 	extrasHere: [],
 	owner: false,
+	elevation: null,
 };
 
 /** Pi > Team, where the reader stands with `ticks`, holding Plan, its people Anna alone; a lamp from Pi above. */
@@ -90,8 +91,8 @@ const FACE_HOLDS: readonly string[] = [
 	"pi.things.managed-things-list",
 	// Whether the reader is an owner (This Pi).
 	"pi.things.me",
-	// Page-wide: the public origin for Copy link.
-	"pi.things.public-origin",
+	// Page-wide: the public base for Copy link.
+	"pi.things.public-base",
 	// Share's people (a reader without Share holds nothing else of it).
 	"pi.things.share-list",
 	// The workspace itself, and its parent (the head's line, Archive is its parent's method).
@@ -141,6 +142,10 @@ describe("a workspace's Settings without Rename on stand-ins", () => {
 		await present(`${FACE} [data-things-head] [data-things-name]`);
 		const opensWith = await present("[data-things-opens-with]");
 		assert.ok(document.querySelector("[data-things-rename-open]") === null, "no Rename");
-		assert.notEqual(opensWith.tagName, "BUTTON", "Opens with is words alone without Rename");
+		assert.equal(
+			opensWith.querySelector('[role="combobox"]') === null,
+			true,
+			"Opens with is words alone without Rename",
+		);
 	});
 });

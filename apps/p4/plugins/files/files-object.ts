@@ -1,64 +1,76 @@
-// `Files { workspace, machine }` on the server: admitted by the machine rule for a person, live.
-// Each call reaches the machine anew. The machine's daemon search is kept per object, which lingers a minute so typing
-// pauses and a closed list keep it. A download's, a page's or an upload's address is signed in for its file only.
+// `Files { workspace, machine }` on the server: admitted for a person with Use or Read on the machine at the place,
+// live, with their reach (`files-admission.ts`). Each call reaches the machine anew and takes every path through
+// `reachablePath`: anywhere for Use, only the place's folders and its uploads folder for Read, which uploads nothing but
+// a message's attachments and makes no folder. The machine's daemon search is kept per object, which lingers a minute
+// so typing pauses and a closed list keep it. A download's, a page's or an upload's address is signed in for its file
+// only.
 
 import {
-	type Admission,
-	type AdmitSelf,
-	allow,
 	type Context,
 	type Ctx,
 	constant,
-	deny,
 	type EpochMs,
 	type FacetHost,
+	type FollowAttachment,
+	type FollowObserver,
 	forbidden,
 	invalid,
 	type P4Principal,
+	pathParts,
 	type Reference,
-	type Watchable,
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
-import { type MachineId, MachineV1 } from "@earendil-works/p4/v1/environments";
-import { callerOfPrincipal, givesTo, placedFolder, Things } from "@earendil-works/p4/v1/server";
-import {
-	MachineConnections,
-	type MachineHost,
-	machineDenial,
-	scratchRootOf,
-} from "@earendil-works/p4/v1/server/environments";
+import { placedFolder, Things } from "@earendil-works/p4/v1/server";
+import { MachineConnections, type MachineHost, scratchRootOf } from "@earendil-works/p4/v1/server/environments";
 import { SignIns } from "@earendil-works/p4/v1/server/sign-in";
-import { attachTarget } from "./attachments.ts";
+import { AttachSlots } from "./attach-slots.ts";
+import { attachTarget, uploadsFolderOn } from "./attachments.ts";
 import { completeIn } from "./complete.ts";
+import { foldersNow, PlaceFoldersOf, reachablePath } from "./contract.server.ts";
 import {
 	type DownloadLasts,
 	FILES_TEXT_MAX,
 	type FileContent,
 	type FileEntry,
 	Files,
+	type FilesReach,
 	type FoundEntry,
 	type HomeRead,
+	type NearestFolder,
 } from "./contract.ts";
 import { FileIndex } from "./file-index.ts";
 import { isPage } from "./file-type.ts";
+import { admitFiles } from "./files-admission.ts";
 import { serveFolderListing } from "./folder-listing.ts";
 import { messages } from "./messages.ts";
-import { downloadPath, pagePath, uploadPath } from "./own.ts";
-import { failureOf, must, placedFolderOn, placedIn, reached, realPathOn } from "./places.ts";
+import { downloadPath, pagePath, SLOT_PARAM, uploadPath } from "./own.ts";
+import { failureOf, joined, must, nearestEntry, placedFolderOn, reached, refusalOf } from "./places.ts";
 import { searchFiles } from "./search.ts";
 
 /** How long a `Files` object outlives its last holder: its search kept over typing pauses and a closed `@` list. */
 const LINGER_MS = 60_000;
 
-/** Serves `Files` on `host`: for a person with Use on the machine in the workspace. */
+/** Serves `Files` on `host`: for a person with Use or Read on the machine in the workspace. */
 export function serveFiles(host: FacetHost<P4Principal>): void {
 	host.serve(
 		Files,
-		({ workspace, machine }, _principal, _admitted, self) => {
+		({ workspace, machine }, _principal, { access }, self) => {
 			const things = self.get(Things, {});
 			const keep = self.registry(MachineConnections);
 			const signIns = self.get(SignIns, {});
+			const slots = self.get(AttachSlots, {});
 			const reach = (ctx: Context) => reached(things, keep.value, workspace, machine, ctx);
+			// Read's folders: the place's, read at each use (Use reads none).
+			const place = access === "read" ? self.get(PlaceFoldersOf, { workspace, machine }) : undefined;
+			/** Full path `path` on `at`, links resolved, refused for Read outside the place's folders as they are now. */
+			const placed = async (at: MachineHost, path: string, ctx: Context) =>
+				reachablePath(
+					at,
+					place === undefined ? USE_REACH : { kind: "read", folders: await foldersNow(place, ctx) },
+					workspace,
+					path,
+					ctx,
+				);
 			const index = self.open(
 				async () => new FileIndex(),
 				(opened) => opened.close(),
@@ -70,18 +82,36 @@ export function serveFiles(host: FacetHost<P4Principal>): void {
 					value: await homeOf(reach, ctx),
 					detach: () => {},
 				})),
+				access:
+					place === undefined
+						? constant(USE)
+						: self.follow((observer, ctx) => readAccess(place, () => reach(ctx), workspace, observer, ctx)),
 				refresh: async () => {
 					asked.set(asked.value + 1);
 					return null;
 				},
-				folder: async ({ path }, ctx) => placedFolderOn(await reach(ctx), path, ctx),
+				folder: async ({ path }, ctx) => {
+					const at = await reach(ctx);
+					return placedFolderOn(at, await placed(at, path, ctx), ctx);
+				},
+				makeFolder: async ({ path }, ctx) => {
+					if (place !== undefined) throw makeNeedsUse();
+					const at = fullOn(await reach(ctx), path);
+					// Use reaches every path, so the folder is made where it is typed; a recursive make keeps one there.
+					must(await at.env.createDir(path, { recursive: true }, ctx));
+					return placedFolderOn(at, await placed(at, path, ctx), ctx);
+				},
+				nearestFolder: async ({ path }, ctx) => {
+					if (place !== undefined) throw makeNeedsUse();
+					return nearestFolderOn(fullOn(await reach(ctx), path), path, ctx);
+				},
 				info: async ({ path }, ctx) => {
 					const at = await reach(ctx);
-					return entryOf(must(await at.env.fileInfo(await realPathOn(at, path, ctx), ctx)));
+					return entryOf(must(await at.env.fileInfo(await placed(at, path, ctx), ctx)));
 				},
 				search: async ({ folder, query, only }, ctx) => {
 					const at = await reach(ctx);
-					const where = await realPathOn(at, folder, ctx);
+					const where = await placed(at, folder, ctx);
 					return (
 						(await index.value.search(at, where, query, ctx, only)) ?? searchFiles(at, where, query, ctx, only)
 					);
@@ -89,16 +119,16 @@ export function serveFiles(host: FacetHost<P4Principal>): void {
 				complete: async ({ folder, prefix }, ctx) => {
 					const at = await reach(ctx);
 					// The folder as the machine spells it comes back with the entries: the `@` chips' paths are built from it.
-					const placedFolder = await placedFolderOn(at, folder, ctx);
+					const placedFolder = await placedFolderOn(at, await placed(at, folder, ctx), ctx);
 					return { folder: placedFolder, ...(await completeIn(at, placedFolder, prefix, ctx)) };
 				},
 				read: async ({ path }, ctx) => {
 					const at = await reach(ctx);
-					return content(at, await realPathOn(at, path, ctx), ctx);
+					return content(at, await placed(at, path, ctx), ctx);
 				},
 				download: async ({ path, lasts }, ctx) => {
 					const at = await reach(ctx);
-					const file = must(await at.env.fileInfo(await realPathOn(at, path, ctx), ctx));
+					const file = must(await at.env.fileInfo(await placed(at, path, ctx), ctx));
 					if (file.kind !== "file") throw notFile(file.path);
 					// The calling sign-in, not the object's principal: one object serves every sign-in of the person.
 					return {
@@ -107,7 +137,7 @@ export function serveFiles(host: FacetHost<P4Principal>): void {
 				},
 				page: async ({ path }, ctx) => {
 					const at = await reach(ctx);
-					const file = must(await at.env.fileInfo(await realPathOn(at, path, ctx), ctx));
+					const file = must(await at.env.fileInfo(await placed(at, path, ctx), ctx));
 					if (file.kind !== "file") throw notFile(file.path);
 					if (!isPage(file.name)) throw notPage(file.path);
 					return {
@@ -116,28 +146,88 @@ export function serveFiles(host: FacetHost<P4Principal>): void {
 				},
 				entry: async ({ folder, name }, ctx) => {
 					const at = await reach(ctx);
-					const found = await at.env.fileInfo((await placedIn(at, folder, name, ctx)).path, ctx);
+					const found = await at.env.fileInfo(joined(await placed(at, folder, ctx), name), ctx);
 					if (found.ok) return { kind: "present", entry: entryOf(found.value) };
 					// Only the machine's not-found is an absence: any other failure is the caller's to see.
 					if (found.error.code !== "not_found") must(found);
 					return ABSENT;
 				},
 				upload: async ({ folder, name }, ctx) => {
+					if (place !== undefined) throw viewOnly();
 					const at = await reach(ctx);
-					const { path } = await placedIn(at, folder, name, ctx);
+					const path = joined(await placed(at, folder, ctx), name);
 					return { url: await signedUrl(signIns, ctx.principal, uploadPath(workspace, machine, path), ctx) };
 				},
 				attach: async ({ name }, ctx) => {
 					const at = await reach(ctx);
 					const { path } = await attachTarget(at, workspace, name, ctx);
-					return { url: await signedUrl(signIns, ctx.principal, uploadPath(workspace, machine, path), ctx), path };
+					const url = await signedUrl(signIns, ctx.principal, uploadPath(workspace, machine, path), ctx);
+					// Read lands only at this address (the upload route takes its slot by the secret it carries).
+					if (place === undefined || ctx.principal?.kind !== "person") return { url, path };
+					const secret = await slots.issue({ machine, path, person: ctx.principal.person }, ctx);
+					return { url: `${url}&${SLOT_PARAM}=${secret}`, path };
 				},
 			};
 		},
-		{ admit: admitUser, linger: LINGER_MS },
+		{ admit: admitFiles, linger: LINGER_MS },
 	);
-	serveFolderListing(host, admitUser);
+	serveFolderListing(host, admitFiles);
 }
+
+/**
+ * Attaches `observer` to what a person with Read reaches, as `Files.access` shows it: the place's folders, followed
+ * (`place`), then the place's uploads folder, read on the machine (`at`) once; the folders alone when it can't be
+ * reached.
+ */
+async function readAccess(
+	place: Reference<typeof PlaceFoldersOf>,
+	at: () => Promise<MachineHost>,
+	workspace: WorkspaceId,
+	observer: FollowObserver<unknown>,
+	context: Context,
+): Promise<FollowAttachment<FilesReach>> {
+	let uploads: string[] = [];
+	try {
+		uploads = [await uploadsFolderOn(await at(), workspace, context)];
+	} catch {
+		context.abortSignal?.throwIfAborted();
+	}
+	const watch = await place.folders.watch(context);
+	const accessOf = (folders: readonly string[]): FilesReach => ({ kind: "read", folders: [...folders, ...uploads] });
+	watch.start(async (call, callContext) => {
+		if (call.kind !== "value") return observer.advance(call, callContext);
+		const value = accessOf(call.value);
+		observer.advance({ kind: "value", value, ops: [["r", value]], retired: false }, callContext);
+	});
+	return { value: accessOf(watch.value), detach: () => void watch.stop() };
+}
+
+/**
+ * `at`, once `path` is full by its own system: another system's spelling (`C:\work` on a POSIX machine) would read as a
+ * name relative to wherever its connection works, and a folder made there.
+ */
+function fullOn(at: MachineHost, path: string): MachineHost {
+	if (pathParts(path)?.rules.system === at.platform) return at;
+	throw invalid("args", `files: ${path} is no full path on this machine`, {
+		message: messages.message("notFullPath"),
+	});
+}
+
+/**
+ * The names on `at` below the folder nearest full path `path` that is there, on the way to `path`, that aren't
+ * (`nearestEntry`); refused where that nearest entry is no folder (a file, a link leading nowhere or to a file), so
+ * nothing could be made in it.
+ */
+async function nearestFolderOn(at: MachineHost, path: string, context: Context): Promise<NearestFolder> {
+	const nearest = await nearestEntry(at, path, context);
+	if (nearest.kind === "failed") throw refusalOf(nearest.error);
+	await placedFolderOn(at, nearest.path, context);
+	return { missing: nearest.missing };
+}
+
+/** Use, as `Files.access` shows it and as a path is checked for it: one value. */
+const USE: FilesReach = { kind: "use" };
+const USE_REACH = { kind: "use" } as const;
 
 /** The machine's home folder, as its host gives it, placed, with its scratch root; or why not. */
 async function homeOf(reach: (ctx: Context) => Promise<MachineHost>, context: Context): Promise<HomeRead> {
@@ -225,32 +315,17 @@ function notFile(path: string) {
 	return invalid("args", `files: ${path} is no file`, { message: messages.message("notFile") });
 }
 
+/** The refusal of an upload by a person with Read alone (an attachment lands all the same: `attach`). */
+function viewOnly() {
+	return forbidden("files: uploading needs Use on the machine", { message: messages.message("viewOnly") });
+}
+
+/** The refusal of a folder made by a person with Read alone. */
+function makeNeedsUse() {
+	return forbidden("files: making a folder needs Use on the machine", { message: messages.message("makeNeedsUse") });
+}
+
 /** The refusal of a page that isn't HTML. */
 function notPage(path: string) {
 	return invalid("args", `files: ${path} is no page`, { message: messages.message("notPage") });
-}
-
-/** The admission of a person the machine rule lets in: one value, so an unchanged one re-admits nobody. */
-const ADMITTED: Admission<Record<string, never>> = allow({});
-
-/** The denial of anyone but a person: Files is for people (agents work with their tools). */
-const NOT_A_PERSON: Admission<never> = deny("files: Files is for people");
-
-/**
- * `Files`' admission: a person to whom the machine rule gives the machine in the workspace (Use), live; else denied
- * with the rule's message. An answer on a thing that is no machine is none.
- */
-function admitUser(
-	{ workspace, machine }: { readonly workspace: WorkspaceId; readonly machine: MachineId },
-	principal: P4Principal,
-	self: AdmitSelf,
-): Watchable<Admission<Record<string, never>>> {
-	const caller = callerOfPrincipal(principal);
-	if (caller.kind !== "person") return constant(NOT_A_PERSON);
-	return self.derive([givesTo(self, workspace, caller)], ([answers]) => {
-		// `machine` is the caller's text: an inherited property of the answers is no answer.
-		const answer = Object.hasOwn(answers, machine) ? answers[machine] : undefined;
-		const denial = machineDenial(machine, caller, answer?.implements === MachineV1.name ? answer : undefined);
-		return denial === undefined ? ADMITTED : deny(denial.text, denial.message);
-	});
 }

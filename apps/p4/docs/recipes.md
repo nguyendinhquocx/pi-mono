@@ -2,17 +2,18 @@
 
 Each recipe is a task: how, the code, the rules that bite, a test, and where to read more. Read them by heading;
 [`plugins.md`](plugins.md), [`things.md`](things.md) and the other area docs keep the rules, and
-[`target-api.md`](target-api.md) is the design. The code is six small plugins in [`recipes/`](recipes/): `rc-counter`
+[`target-api.md`](target-api.md) is the design. The code is seven small plugins in [`recipes/`](recipes/): `rc-counter`
 (the smallest whole plugin: a kind with a view), `rc-pad` (a text people and agents edit at once), `rc-tally` (a kind:
 a number people and agents count up), `rc-team`
-(workspace kinds, apps and the page), `rc-gauge` (an interface) and `rc-ops` (server code and people driving a real
+(workspace kinds, apps and the page), `rc-gauge` (an interface), `rc-desk` (a place kind whose folder people with
+Read on a machine reach) and `rc-ops` (server code and people driving a real
 server). Every block below is an excerpt from those checked files,
 with the imports it uses; `cd apps/p4 && npm run check` type-checks them and `npm run test:recipes` runs their tests
 (`rc-pad` has none of its own: its tests are the base's, named in its section).
 They aren't installed: copy one into a plugin root (its own repository: one plugin, no `package.json` needed
 without dependencies), or into `apps/p4/plugins/<name>/` (fixing its relative test imports), and rename. Every name they
-declare is their plugin name's (`acme.counter`, `acme.tally`, `acme.team`, `acme.gauge`, `acme.ops`), made by their
-maker in `plugin.ts` (`counterPlugin`, `tallyPlugin`, `teamPlugin`, `gaugePlugin`; [target-api.md](target-api.md)
+declare is their plugin name's (`acme.counter`, `acme.tally`, `acme.team`, `acme.gauge`, `acme.desk`, `acme.ops`), made by
+their maker in `plugin.ts` (`counterPlugin`, `tallyPlugin`, `teamPlugin`, `gaugePlugin`, `deskPlugin`; [target-api.md](target-api.md)
 §2 "Names"): when you copy one, rename it in `plugin(...)` and in `plugin.json`'s `name` alike (`pi-roam plugin check`
 refuses a maker naming another plugin than its manifest). Or start from `pi-roam plugin new`, which writes
 `rc-counter` renamed for your plugin into a repository of its own ([writing-plugins.md](writing-plugins.md)).
@@ -345,6 +346,7 @@ export const TallyKind = tallyPlugin.thing("tally", {
   ticks: {
     read: { label: messages.message("tickRead"), gives: ["count", "goal", "counted"], atLeast: viewer },
     write: { label: messages.message("tickWrite"), gives: ["read", "add"], atLeast: participant },
+    many: { label: messages.message("tickMany"), atLeast: editor, here: true },
     edit: { label: messages.message("tickEdit"), for: "people", gives: ["read", "setGoal"], atLeast: editor },
   },
   input: obj({ start: opt(int({ min: 0, max: 1_000_000 })) }),
@@ -455,6 +457,7 @@ import { messages } from "./messages.ts";
   ticks: {
     read: { label: messages.message("tickRead"), gives: ["count", "goal", "counted"], atLeast: viewer },
     write: { label: messages.message("tickWrite"), gives: ["read", "add"], atLeast: participant },
+    many: { label: messages.message("tickMany"), atLeast: editor, here: true },
     edit: { label: messages.message("tickEdit"), for: "people", gives: ["read", "setGoal"], atLeast: editor },
   },
 ```
@@ -462,9 +465,64 @@ import { messages } from "./messages.ts";
 - `for`: `"people"`, `"agents"` or `"all"` (the default); a tick gives only ticks whose `for` covers its own.
 - A tick may give ticks at its rung or below only (a rung's ticks are closed); a tick without `atLeast` is Admin's.
 - Who holds which rung is roles: a row per party at a place or on one thing (Share sets them; server code
-  `Things.setRole`). A Viewer of the tally reads it; a Participant counts; an Editor sets the goal.
+  `Things.setRole`). A Viewer of the tally reads it; a Participant counts; an Editor counts many at once (Many, read at
+  the place: the next recipe) and sets the goal.
 
 Test: `rc-tally/test/server.test.ts`, "who gets what".
+
+See: target [§3](target-api.md#3-things-definething), [§11](target-api.md#11-roles-who-may).
+
+### I want a tick read at the place my thing is opened through
+
+A thing from above (living at Pi, opened in a project or a session) gives at most Participant through the place below
+(target §11): an Editor of a project without a role at Pi is Participant on it there, as is someone invited to one
+session. A tick that should follow the role at the place itself is declared `here: true`: through a place below the
+thing's own, the caller gets the ticks of their capped role on the thing and the `here` ticks of their role at that
+place, uncapped; at the thing's own place nothing changes; a None on the thing or no presence at the place gives
+nothing. A tally living at Pi: a project's Editors count many at once through the project, someone invited to one of
+its sessions as a Participant counts one at a time.
+
+```ts
+// rc-tally/contract.ts
+import { messages } from "./messages.ts";
+
+    // Adding more than one at a time: an Editor's where the tally is counted from (`here`: a project's Editors through
+    // the project, though a tally from above gives them only Participant there). A flag `add` reads: no member.
+    many: { label: messages.message("tickMany"), atLeast: editor, here: true },
+```
+
+- A here tick gives no member of its kind, only other ticks, nor a member through the ticks it gives; it names no
+  plugin role, and no tick naming one gives it (each refused at declaration): a member would let a place's Editor
+  change or read the thing for everyone where it lives, and a plugin role is never read at a place below. So it is a
+  flag: the code that acts on it reads it at the place the caller holds the thing through, and enforces what it means.
+- The kind's own code reads it from `granted`, the caller's ticks at the place they hold the thing through:
+
+```ts
+// rc-tally/server.ts
+import { forbidden } from "@earendil-works/p4/v1";
+import { messages } from "./messages.ts";
+
+      add: async ({ by }, ctx) => {
+        // Many is the caller's at the place they hold the tally through: `granted` is that place's.
+        if (by > 1 && !granted.has("many")) {
+          throw forbidden("tally: counting more than one needs Many here", {
+            message: messages.message("oneAtATime"),
+          });
+        }
+        return counting.add({ by }, ctx);
+      },
+```
+
+- Another plugin's code reads it from the caller's answer at the place its object is held for, never from a role:
+  `givesTo(self, workspace, caller)` (an admission, live) or `Things.answerOf` (a call). The machine interface's Use is
+  one (`use: { …, atLeast: editor, here: true }`), read as `machineAccess(caller, answer)`
+  (`/v1/server/environments`): "I want my plugin to work on a machine for a person".
+- `here` is the things layer's live data, like `atLeast`: no part of an interface's identity, so changing it (or a
+  rung) is no new interface or kind version; the kind's next registration records it.
+
+Test: `rc-tally/test/server.test.ts`, "counting many at once, read at the place a tally is counted from"; the layer's:
+`test/things/here-ticks.test.ts` (Admin at Pi, a project's Editor, a session's Participant and Editor, a None on the
+thing, no presence, a Private place).
 
 See: target [§3](target-api.md#3-things-definething), [§11](target-api.md#11-roles-who-may).
 
@@ -488,7 +546,7 @@ import { TallyStore } from "./store.ts";
 
 - Where one may make one is `Workspace.makes`: every kind whose `make` the caller's rung there reaches; an agent is
   offered only kinds that give agents a tick. A refused make names why (the rung it needs, people only, one here).
-- The maker is Admin of what they made (a row the make's commit writes).
+- A person maker is Admin of what they made (a row the make's commit writes); a session's agents get no such row.
 - A kind whose input needs a form gives `thingPage` a make part (`make: { component }`); without one a required input
   can't be made on the page.
 
@@ -927,6 +985,116 @@ Test: `rc-gauge/test/server.test.ts`, "is held through the interface by server c
 
 See: target [§7](target-api.md#7-interfaces-one-contract-many-kinds).
 
+### I want my plugin to work on a machine for a person
+
+A person reaches a machine at a place by their ticks on it there (`machineAccess`): Use reaches all of it, Read alone
+only the place's folders and the place's uploads folder (`<machine uploads>/<workspace>`); a session's agents with Work
+reach all of it, as Use. Which folders a place has is its kind's plugin's to say: it serves a folders source and
+contributes it to `pi.files`' `PlaceFolders` (a session's: where its main conversation and each subagent not archived
+work); `PlaceFoldersOf { workspace, machine }` follows every source for a place, live, a sorted set. Files, the Changes
+pane and the prompt lists check through the helpers of `@earendil-works/p4/v1/server/files`; a plugin of your own that
+reads a machine for a person uses the same ones and reaches the machine only after them. The desk (`rc-desk`) is a place
+kind with a folder, and a note its people read there:
+
+```ts
+// rc-desk/server.ts
+import { type Admission, allow, constant, defineFacet, deny, invalid } from "@earendil-works/p4/v1";
+import { callerOfPrincipal, Things, workspaceServer } from "@earendil-works/p4/v1/server";
+import { MachineConnections, reachMachine } from "@earendil-works/p4/v1/server/environments";
+import {
+	foldersNow,
+	PlaceFolders,
+	PlaceFoldersOf,
+	placeAccess,
+	reachablePath,
+} from "@earendil-works/p4/v1/server/files";
+import { Desk, Note } from "./contract.ts";
+
+	host.serve(
+		Note,
+		({ workspace, machine, path }, _principal, { access }, own) => {
+			const things = own.get(Things, {});
+			const keep = own.registry(MachineConnections);
+			// For Read, the place's folders: read at each use, so a change of them takes effect at the next read.
+			const place = access === "read" ? own.get(PlaceFoldersOf, { workspace, machine }) : undefined;
+			return {
+				read: async (_args, ctx) => {
+					const reach =
+						place === undefined ? USE : ({ kind: "read", folders: await foldersNow(place, ctx) } as const);
+					const at = await reachMachine(things, keep.value, workspace, machine, ctx);
+					if (at === undefined) throw invalid("args", `desk: machine ${machine} can't be reached`);
+					// Links followed, then checked: for Read only in the place's folders or its uploads folder
+					// (`outsideFolders` else), for Use anywhere.
+					const real = await reachablePath(at, reach, workspace, path, ctx);
+					const text = await at.env.readTextFile(real, ctx);
+					if (!text.ok) throw invalid("args", `desk: ${path}: ${text.error.message}`);
+					return { text: text.value };
+				},
+			};
+		},
+		{
+			// The caller's access to the machine at the desk, from its ticks there alone.
+			admit: (params, principal, own) => {
+				const caller = callerOfPrincipal(principal);
+				if (caller.kind !== "person") return constant(NOT_A_PERSON);
+				return own.derive([placeAccess(params, caller, own)], ([access]) =>
+					access.kind === "none" ? deny(access.denial.text, access.denial.message) : allow({ access: access.kind }),
+				);
+			},
+		},
+	);
+```
+
+- `placeAccess(at, caller, self)` is for an admission: the caller's access from the machine's ticks at the place
+  alone (`use`, `read`, or `none` with the machine rule's words), so an admission waits on nothing else: `pi.files`'
+  sources failing, or `pi.files` off, never hold up Use or the agents. Put the access in the allowed value; a role
+  changed admits afresh.
+- For Read the object reads the place's folders itself (`PlaceFoldersOf`, `foldersNow` at each use: the member's value
+  now, none while it failed), so a session moving or a source installed later takes effect at the next path checked.
+  `placeReachNow(things, at, caller, ctx)` does both for a call that names its machine (`Vcs`: a location per call).
+- `reachablePath(at, reach, workspace, path, ctx)` is the check before each use of a path: links followed, then the
+  resolved path inside the folders or the place's uploads folder. A path outside is refused the same whether it
+  exists or not, a link leading out (to a file or to nothing) too, so a person with Read never learns what exists
+  there. `inFolders(folders, path)` is the plain test of a path already placed.
+- A place kind of your own gives its folders by a source: a local of `PLACE_FOLDERS_SOURCE`'s shape (`folders`
+  followed), contributed by kind. Every source is asked for every place, so it answers `[]` for a workspace not of its
+  kind; read what decides the folders whole (no capped read: a lost row may put another folder in its place). A
+  source that fails or ends counts as none (Read reaches less, never more):
+
+```ts
+// rc-desk/place-folders.ts
+import type { FacetHost, FolderPath, P4Principal } from "@earendil-works/p4/v1";
+import { PLACE_FOLDERS_SOURCE } from "@earendil-works/p4/v1/server/files";
+import { deskPlugin } from "./plugin.ts";
+import { DeskStore } from "./store.ts";
+
+/** A desk's folders on a machine, for people with Read there. */
+export const DeskFolders = deskPlugin.local("place-folders", PLACE_FOLDERS_SOURCE);
+
+/** Serves `DeskFolders` on `host`. */
+export function serveDeskFolders(host: FacetHost<P4Principal>): void {
+	host.serve(DeskFolders, ({ workspace, machine }, self) => {
+		const store = self.get(DeskStore, {});
+		const row = self.liveQuery(store.folders.of, { desk: workspace }, { first: 1 });
+		return {
+			folders: self.derive([row], ([{ rows }]) => (rows[0]?.machine === machine ? [rows[0].folder] : NONE)),
+		};
+	});
+}
+```
+```ts
+// rc-desk/server.ts
+	// Its folders source, by its kind: what a person with Read reaches at a desk.
+	self.contribute(PlaceFolders, { kind: Desk.name, source: DeskFolders });
+```
+
+Test: `rc-desk/test/server.test.ts` (Read reads in the desk's folder, is refused outside and through a link, Use reads
+anywhere); `plugins/files/test/place-folders.test.ts` (the sources followed: one failing, ending, installed later);
+`plugins/files/test/server.test.ts`, "a session's participant".
+
+See: [`plugins.md`](plugins.md) §3, "No access check"; the recipe above, "I want a tick read at the place my thing
+is opened through".
+
 ---
 
 ## Workspaces and apps
@@ -1151,7 +1319,9 @@ self.contribute(SessionParts, [
 - `header` items show in the session's header, every plugin's, in plugin order. Each `side` entry is offered in the
   "+" menu after each pane's tabs (on a phone the "+" opens a bottom sheet after the strip's tabs). An entry with one
   tab is offered only while it isn't open. A pick opens a view as its placement says, from the pane whose "+" the person
-  used (below it, or beside it: a tab of the pane right of it, else a new pane to its right), else from the transcript, or wherever the person drags it. An entry that only opens at something (the File pane, at a file)
+  used: a tab of that pane, except from the transcript's pane, which stays the chat's alone (there below it, or beside
+  it: a tab of the pane right of it, else a new pane to its right); else from the transcript, or wherever the person
+  drags it. An entry that only opens at something (the File pane, at a file)
   takes `opens: "open"`: not in the menu; `placement` `"below"` opens it the first time under the transcript,
   `"grouped"` with its own other tabs, else in a pane of its own right beside the transcript. `tabs: "each"` gives it a tab per piece (the File pane: a tab per file, titled by
   `tabTitle`, the file's name); left out, one tab whose piece moves.
@@ -1297,6 +1467,39 @@ export function MotdSettings({ held, readOnly }: ThingSettingsProps<typeof MotdK
   "this-pi", part: "acme.sync.account", order: 20, component: SyncAccountRow }])`, in This Pi (`slot: "this-pi"`,
   after the chrome's Plugins 10 and Policy 11 by `order`) or after Pi's things (`slot: "things"`).
 
+**Example: Coding tools.** Give the kind one body for Global and Session Settings. The hosts supply the title,
+navigation, origin and inherited actions. Don't add another drawer around the part. The tools plugin registers
+two components because editing an existing thing and choosing its initial values have different save rules:
+
+```tsx
+// plugins/tools/web.tsx
+thingPage(self, CodingToolsKind, {
+  title: messages.message("kindTitle"),
+  icon: TerminalIcon,
+  views: [],
+  configuration: true,
+  make: { component: CodingToolsMake },
+  settings: { component: CodingToolsSettings },
+  hiddenLine: messages.message("hiddenLine"),
+});
+```
+
+- In `CodingToolsSettings`, read live values with `useWatch`. Derive `const edit = readOnly ? undefined :
+  held.can.edit` before offering a write. An inherited copy may be read-only here even for someone allowed to edit
+  the original. Show the values without edit actions. Check locks too when the kind has lockable fields.
+- A switch changes one existing permission now. The Lines and Bytes limits each have their own `useAction(held)`
+  and send only their own field. A failure belongs beside that control, not in place of the whole list.
+  In `CodingToolsMake`, checkboxes change a draft; New here or Override here submits the initial choices together.
+  Use a labeled radio group for one choice when each alternative needs an explanation.
+- For a short list use `PickRow` with `presentation="dropdown"`; it opens at the row even on a phone.
+  Use `ModelPicker` with `variant="rows"` for model search and thinking. The long model list alone needs a
+  sheet on a phone. For folders use `LocationPicker` with `look="row"`: Browse stays in its command menu.
+  Picking calls `onChange` and closes the menu; cancel returns to the same page or drawer without writing.
+- For fields that must agree, validate and save one draft. Keep Save visible and disabled until dirty, submit the
+  same form on Enter in a single-line field, and keep refused edits for retry. A multiline editor keeps Enter for
+  line breaks. A short explanation can expand inline. Give an action a button, a destination a link, and a task
+  needing its own space a `RowSheet`. On close, check that focus returns to a usable control in the parent.
+
 See: target [§20 "A place's Settings"](target-api.md#a-places-settings), [apps.md "Settings
 screens"](apps.md#settings-screens).
 
@@ -1335,7 +1538,7 @@ Contribute your item to `CodingRailActions` (`/v1/web/coding`). It shows on ever
 
 Set `order` to place your item among the base items. The usual slots are 70-89. A tie puts your item after the
 base item. The roles rules decide which base items appear. Their slots are Pin or Unpin (sessions) 2, Open in 10,
-New 20, Rename 30, Move 40, Copy link 50, Share 60, Disable here 65 and Settings 90. Archive and Delete… always
+New 20, Rename 30, Move 40, Share 60, Disable here 65 and Settings 90. Archive and Delete… always
 come last, apart from the other items because neither can be undone.
 
 On a desktop, open the row's menu with a right click, ⋯ or Shift+F10 on a focused row. On a phone, use ⋯ only.
@@ -1545,10 +1748,11 @@ See: target [§8](target-api.md#makes-and-make), [§18](target-api.md#18-reusing
 
 ### I want to give a person a role, invite, and remove them
 
-Share (Admin) on a workspace gives `setRole`, `unsetRole`, `setPrivate`, `invite`, `revokeInvite`, `makeGroup` and
-`removeGroup` (a group the caller manages) on its `Workspace`: a party (a person, a group, or one session's agents)
-given a rung here or on one thing here (`"none"` takes them out here and below), its row removed ("Use inherited"), and
-an invite link giving a rung, whose secret is only in its fragment. Hold the workspace as the person doing it and narrow
+Share (Admin) on a workspace gives `setRole`, `setRoleExtra`, `unsetRole`, `setPrivate`, `invite`, `revokeInvite`,
+`makeGroup` and `removeGroup` (a group the caller manages) on its `Workspace`: a party (a person, a group, or one
+session's agents) given a rung here or on one thing here (its plugin roles kept; `"none"` takes them out here and
+below, its plugin roles with it), a plugin role turned on or off (`setRoleExtra`), its row removed ("Use inherited"), and an invite link giving a
+rung, whose secret is only in its fragment. Hold the workspace as the person doing it and narrow
 by the tick.
 
 ```ts
@@ -2473,7 +2677,7 @@ describe("a session", () => {
 ```
 
 - The agent thing's ticks come from the rung in the session: a Viewer reads the transcripts, a Participant sends and
-  stops, an Editor configures (the session's own agents are its Editors, its maker its Admin); an unshared session
+  stops, an Editor configures (the session's own agents are its Editors, a person maker its Admin); an unshared session
   (`shared: false`) is Private from its make: rows from above stop at it, an Admin's pass.
 - Pick a random `requestId`: a submit repeating one (a retry) is taken once; the id is its sender's own, so two people
   with one id both send.
@@ -2776,7 +2980,8 @@ execute: async ({ workspace, name, ...input }, _api, context) =>
   }),
 ```
 
-- The agents are Admin of what they make (`MAKER_NOTE`); a `workspace` argument says where its id comes from with
+- A person making a thing or workspace gets an Admin row on it; a session's agents get none: their role at its place
+  decides (`MAKER_NOTE`); a `workspace` argument says where its id comes from with
   `WORKSPACE_FROM`; a place without a role is refused with `noPlace`'s text.
 - Sessions and projects are made this way: `plugins/sessions/tools.ts`, `plugins/coding/worker.ts`. A kind whose input
   has `private` (a project; a session's `shared: false`) takes it as a parameter: Private in the make's commit.
@@ -3135,12 +3340,12 @@ import { TitleBarItem } from "@earendil-works/p4/v1/web/chrome";
   for one opening a popup of its own (`aria-haspopup`).
 - In a hosted view (a pane's view) an item renders nothing: only the page's top view fills the bar.
 - `TitleBarTitle { title, subtitle?, icon? }` names the screen in the bar after the items: a heading, the icon before
-  it, the title on the bar's text baseline, the subtitle in the secondary colour. Give any content. The title takes
-  only the room the items leave, never making one fold. On a standalone phone `subtitle / title` shares one line.
-  The subtitle and slash disappear at 11rem or less of room, the heading below 4rem. Other separate bars put the
-  subtitle under the title, drop the icon below 8rem and hide the whole title below 4rem. These widths are the
-  title's own, not the viewport's. A shared desktop row lifts the title to fit the subtitle, takes the content's
-  width up to eight large control heights (20rem) and truncates without either width cutoff.
+  it, the title centred on the bar. Give any content. The title takes only the room the items leave, never making one
+  fold. Only a standalone phone shows the subtitle, in the secondary colour: `subtitle / title` on one line. The
+  subtitle and slash disappear at 11rem or less of room, the heading below 4rem. Other bars show no subtitle; a
+  separate one drops the icon below 8rem and hides the whole title below 4rem. These widths are the title's own, not
+  the viewport's. A shared desktop row takes the content's width up to eight large control heights (20rem) and
+  truncates without either width cutoff.
   The latest mounted title shows; with none the bar has no title. Give one only where nothing else on screen names
   what shows: the coding app's rail selects the session or the focus, so it gives a title only while the rail is out
   of view (a phone, a collapsed sidebar: `plugins/coding/screen-title.tsx`).
@@ -3195,10 +3400,10 @@ view mounted again:
   above it measure, not the pixel position.
 - A scroller that places itself as it mounts (follows its end, jumps to the chosen row) checks
   `element.dataset.restoring` first: while it is set, the chrome is putting it back, and a scroll then is the reader's
-  place (`"end"`: to its end) (`plugins/transcript/list/virtual-list.tsx`, `puttingBack`).
+  place (`"end"`: to its end) (`plugins/transcript/list/plain-list.tsx`, `puttingBack`).
 - A list that loads its rows in pages answers `data-scroll-wanted="<key>"` on its scroller: it loads until that row is
   in, then sets `data-scroll-wanted-at` to the row's top in its content, and the chrome places it
-  (`virtual-list.tsx`, `seek`; [`page.md`](page.md) "A list keeps its reader's row").
+  (`plain-list.tsx`, `seek`; [`page.md`](page.md) "A list keeps its reader's row").
 
 Test it in the browser: scroll, step away (`navigate` or a link), `browser.back()`, then read the scroller's
 `scrollTop` at every frame (`plugins/chrome/test/entry-scrollers.test.ts`).
@@ -3229,7 +3434,10 @@ Every text people read is a message of the plugin's catalog (`tallyPlugin.messag
 with `useMessages(messages).t`. Ticks' labels and refusals are messages too ([a caller's
 ticks](#i-want-to-check-a-callers-ticks-from-server-code) shows a refusal); agent-facing text is plain English. Another
 plugin may add a language for the namespace by contributing its own catalog. A text with values is a function (`goalOf:
-(goal: number) => ...` in `rc-tally/messages.ts`).
+(goal: number) => ...` in `rc-tally/messages.ts`). The built-in plugins' other languages live in one plugin,
+`pi.translations` (`plugins/translations/`: a folder of catalogs and a glossary per language, the English it
+translates listed in its `sources.ts`); a built-in's new or changed text gets its translations in the same change
+([plugins.md](plugins.md) §5).
 
 ```ts
 // rc-gauge/messages.ts
@@ -3284,10 +3492,36 @@ import { messages } from "./messages.ts";
   // Its object names no tally: the arguments hold only its id, which no reader should read ("Counted 01K…"). Its
   // summary says what happened; a result is for something made for the reader (a file, an artifact): none here.
   toolCard(self, ADD_TOOL, {
-    describe: () => ({ kind: "edit", verb: messages.message("cardCounted"), object: undefined }),
-    summary: (count) => ({ message: messages.message("cardCountedTimes", count), count }), // "Counted 3 times"
+    describe: () => ({ kind: "edit", verb: messages.message("cardCounted") }),
+    // "Counted 3 times" first in the run's summary, "counted 3 times" after another tool's part
+    summary: (count, place) => ({ message: messages.message("cardCountedTimes", count, place), count }),
   });
 ```
+
+A card whose words name what the call acts on gives it as the verb message's parameter and as `object`: each
+language places it in its message, and the transcript styles it where it stands (the code typeface for a `command` or
+`search`, else plain words). One message per shape of the line, so a call without an object has words of its own:
+
+```ts
+// rc-tally/messages.ts (en): each language puts `name` where its sentence wants it (ja: `${name} を集計`)
+cardCountedIn: (name: string) => `Counted ${name}`,
+cardCounted: "Counted",
+cardCountedTimes: (count: number, place: "first" | "later") =>
+  `${place === "first" ? "Counted" : "counted"} ${count === 1 ? "once" : `${formatNumber(count)} times`}`,
+```
+```tsx
+  describe: (call) => {
+    const name = call.args.kind === "object" ? call.args.value.label : undefined; // the model's: a trust boundary
+    return typeof name === "string"
+      ? { kind: "edit", verb: messages.message("cardCountedIn", name), object: name }
+      : { kind: "edit", verb: messages.message("cardCounted") };
+  },
+```
+
+A verb not given its object as a parameter is drawn as before, the object after it ("Counted" then the name), so a
+language can only put it last. `running` follows `describe`'s shape with its own messages ("Counting …"). The run's
+summary joins its tools' parts with the transcript's `joined` message and never changes their case: a part's message
+takes `place` (`first`, `later`) where its language writes it differently there (English capitalizes the first).
 
 - `call.status` is the call's state, live from its slot, then from its result: `parked` while its slot sleeps,
   `interrupted` (a restart cut it) counts as an error. `call.session` is the session, for `useThing` in a card.
@@ -3453,7 +3687,7 @@ import { TallyKind } from "./contract.ts";
 
 To let a person drag one of your things into a conversation (a row of your list onto its view: its composer takes it
 as the thing's chip), put its mention on the drag as the row's drag starts, with its address as the text other
-targets take (target §18, "Mentions on a drag"): at the Pi's public origin once the page knows it (`usePublicHref`,
+targets take (target §18, "Mentions on a drag"): at the Pi's public base once the page knows it (`usePublicHref`,
 read once in the list and handed to its rows), the page's own address meanwhile, so the drag is never held back:
 
 ```tsx

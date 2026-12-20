@@ -1,6 +1,8 @@
 // `Vcs { session }` on the server: a session's review for a person or an agent present in it (`givesTo`). Each call
-// naming a location checks the machine rule there for the caller (Use for a person, Work for an agent), reaches the
-// machine anew, places the folder and asks the backends, highest priority first, for the repository holding it. The
+// naming a location reads what the caller reaches on its machine at the session (`placeReachNow`: Use or Read for a
+// person, Work for an agent), reaches the machine anew, places the folder and asks the backends, highest priority
+// first, for the repository holding it. A person with Read alone reads only a repository inside the session's folders
+// (the folder and the repository's root both in them), so a review never shows a diff from elsewhere on the machine. The
 // comments are the session's (`CommentsStore`); only a comment's author changes or removes it, anyone present resolves.
 
 import {
@@ -28,13 +30,12 @@ import type { MachineId } from "@earendil-works/p4/v1/environments";
 import type { LocationInput } from "@earendil-works/p4/v1/harness";
 import { callerOfPrincipal, givesTo, placedFolder, ServerRuntime, Things } from "@earendil-works/p4/v1/server";
 import {
-	checkMachine,
 	MachineConnections,
 	type MachineHost,
 	type MachineKeep,
-	machineAnswer,
 	reachMachine,
 } from "@earendil-works/p4/v1/server/environments";
+import { inFolders, outsideFolders, placeReachNow, reachablePath } from "@earendil-works/p4/v1/server/files";
 import { type VcsBackend, VcsBackends } from "./contract.server.ts";
 import {
 	type Anchor,
@@ -66,7 +67,7 @@ export function serveVcs(host: FacetHost<P4Principal>): void {
 			const runtime = self.registry(ServerRuntime);
 			/** The repository holding `at`'s folder, the machine rule checked first; none outside any. */
 			const find = async (at: LocationInput, ctx: Ctx): Promise<Found | undefined> =>
-				foundAt(things, keep.value, backends.value, session, at, caller, ctx);
+				foundAt({ things, keep: keep.value, backends: backends.value }, session, at, caller, ctx);
 			/** As `find`, refused outside any repository. */
 			const must = async (at: LocationInput, ctx: Ctx): Promise<Found> => {
 				const found = await find(at, ctx);
@@ -153,30 +154,41 @@ export function serveVcs(host: FacetHost<P4Principal>): void {
 /** No repository: one value. */
 const NONE = { kind: "none" } as const;
 
+/** What a call finds a repository through: the World, the keeper, the backends and the place kinds' folders sources. */
+type Finding = {
+	readonly things: Reference<typeof Things>;
+	readonly keep: MachineKeep;
+	readonly backends: ReadonlyMap<string, TableItem<VcsBackend>>;
+};
+
 /**
- * The repository holding `at`'s folder for `caller` in `session`: the machine rule checked (read now) before the machine
- * is reached, the folder placed in the machine's spelling, then the backends asked, highest priority first.
+ * The repository holding `at`'s folder for `caller` in `session`: what the caller reaches there read now before the
+ * machine is reached for anything else, the folder placed in the machine's spelling (for Read inside the session's
+ * folders), then the backends asked, highest priority first (for Read, a root outside them is refused).
  */
 async function foundAt(
-	things: Reference<typeof Things>,
-	keep: MachineKeep,
-	backends: ReadonlyMap<string, TableItem<VcsBackend>>,
+	{ things, keep, backends }: Finding,
 	session: SessionId,
 	at: LocationInput,
 	caller: Caller,
 	ctx: Ctx,
 ): Promise<Found | undefined> {
 	const machine: MachineId = at.machine;
-	checkMachine(machine, caller, await machineAnswer(things, session, machine, caller, ctx));
-	const host = await reached(things, keep, session, machine, ctx);
-	const placed = await placedFolder(host.env, at.folder, ctx);
+	const reach = await placeReachNow(things, { workspace: session, machine }, caller, ctx);
+	if (reach.kind === "none") throw forbidden(reach.denial.text, { message: reach.denial.message });
+	const on = await reached(things, keep, session, machine, ctx);
+	// For Read the folder as it resolves, refused outside; for Use as given (a missing one is in no repository).
+	const folder = reach.kind === "read" ? await reachablePath(on, reach, session, at.folder, ctx) : at.folder;
+	const placed = await placedFolder(on.env, folder, ctx);
 	if (!placed.ok) throw noRepository(at.folder);
 	const ordered = [...backends.values()].map((item) => item.value).sort((a, b) => b.priority - a.priority);
 	if (ordered.length === 0)
 		throw invalid("args", "vcs: no backend is installed", { message: messages.message("noBackend") });
 	for (const backend of ordered) {
-		const root = await backend.root(host.env, placed.value, ctx);
-		if (root !== undefined) return { host, backend, root };
+		const root = await backend.root(on.env, placed.value, ctx);
+		if (root === undefined) continue;
+		if (reach.kind === "read" && !inFolders(reach.folders, root)) throw outsideFolders(root);
+		return { host: on, backend, root };
 	}
 	return undefined;
 }

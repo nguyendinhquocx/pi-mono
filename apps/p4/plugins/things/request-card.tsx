@@ -1,7 +1,7 @@
 // The same live request and form in an entry and its full answering sheet.
 
 import { Button, Card, Chip, Heading, Notice, Stack, Text } from "@earendil-works/elanor-react";
-import { checkValue, type RequestView, type Static } from "@earendil-works/p4/v1";
+import { checkValue, NO_TIME, type RequestView, type Static } from "@earendil-works/p4/v1";
 import {
 	type ChoiceFormProps,
 	type RequestCard,
@@ -14,8 +14,8 @@ import {
 	useSheet,
 	useWorkspace,
 } from "@earendil-works/p4/v1/web";
-import { AskRole } from "@earendil-works/p4/v1/web/kit";
-import type { ComponentProps, ReactNode } from "react";
+import { AskElevation, AskRole, ElevationAnswer } from "@earendil-works/p4/v1/web/kit";
+import { type ComponentProps, type ReactNode, useLayoutEffect, useRef } from "react";
 import { page, RUNG_WORD } from "./page-messages.ts";
 import styles from "./request-card.module.css";
 import { SheetTitleIcon } from "./sheet-frame.tsx";
@@ -34,27 +34,35 @@ const statusMessage = {
 // Request.read can send the default wording as plain text. Keep its translation in the reader's language.
 const defaultWaiting = page.in(undefined)("requestOpen");
 
-function StatusChip({
+function RequestStatus({
 	status,
 	waiting,
-	render,
+	detail,
 }: {
 	readonly status: keyof typeof statusMessage;
 	readonly waiting: string | undefined;
-	readonly render?: ComponentProps<typeof Chip.Root>["render"];
+	readonly detail?: boolean;
 }) {
 	const { t } = useMessages(page);
-	const label = status === "open" ? waiting?.trim() : undefined;
+	if (status === "open") {
+		// The form already asks for an answer. Preserve a plugin's more specific instructions.
+		const label = waiting?.trim();
+		const custom = label && label !== defaultWaiting;
+		if (detail && !custom) return null;
+		return (
+			<Text className={styles.reason} render={detail ? <output /> : <span />}>
+				{custom ? label : t("requestOpen")}
+			</Text>
+		);
+	}
 	return (
 		<Chip.Root
 			density="compact"
-			render={render}
-			semantic={
-				status === "open" ? "warning" : status === "resolved" || status === "answered" ? "positive" : "neutral"
-			}
+			render={detail ? <output /> : undefined}
+			semantic={status === "resolved" || status === "answered" ? "positive" : "neutral"}
 			variant="soft"
 		>
-			<Chip.Label>{label && label !== defaultWaiting ? label : t(statusMessage[status])}</Chip.Label>
+			<Chip.Label>{t(statusMessage[status])}</Chip.Label>
 		</Chip.Root>
 	);
 }
@@ -64,6 +72,16 @@ export function RequestCardView({ request, at }: ComponentProps<typeof RequestCa
 	const state = useRequest(request, { at });
 	const sheet = useSheet();
 	const { view, title, icon: Icon } = state;
+	const reply = view?.youDeclined ? "declined" : view?.youAnswered ? "answered" : undefined;
+	const replyAtOpen = useRef<typeof reply>(undefined);
+	const openSheet = () => {
+		replyAtOpen.current = reply;
+		sheet.open("request");
+	};
+	// A request may stay open for other people or settle without a reply from this person.
+	useLayoutEffect(() => {
+		if (sheet.isOpen("request") && reply && reply !== replyAtOpen.current) sheet.close();
+	}, [sheet, reply]);
 	const text = useMessageText();
 	const label = title === undefined ? t("requestTitle") : typeof title === "string" ? title : text(title);
 	const shown = view?.available ? view : undefined;
@@ -83,23 +101,18 @@ export function RequestCardView({ request, at }: ComponentProps<typeof RequestCa
 						{shown && shown.workspace !== at.session && ` · ${shown.place.replace(/^Root › /, "")}`}
 					</Text>
 				</Stack>
-				{shown && <StatusChip status={status} waiting={shown.waiting} />}
+				{shown && <RequestStatus status={status} waiting={shown.waiting} />}
 			</Stack>
 			{shown && (
-				<>
-					<Heading className={styles.words} level={3} size={5}>
-						{state.renderDescription(shown)}
-					</Heading>
-					<RoleBeneficiary view={shown} />
-					{shown.why === "" ? null : <Text className={styles.reason}>{shown.why}</Text>}
-					<RoleDecision view={shown} />
-				</>
+				<RequestSummary view={shown} level={3}>
+					{state.renderDescription(shown)}
+				</RequestSummary>
 			)}
-			{state.renderForm(() => sheet.open("request"))}
+			{state.renderForm(openSheet)}
 			{sheet.isOpen("request") ? (
 				<SheetTitleIcon.Provider value={icon}>
 					<SheetFrame title={label} onClose={sheet.close}>
-						<Stack align="stretch">
+						<Stack align="stretch" gap="large">
 							<RequestSheet state={state} />
 						</Stack>
 					</SheetFrame>
@@ -122,31 +135,27 @@ export function RequestSheetView({ state, requester, navigation }: ComponentProp
 	const { t } = useMessages(page);
 	const { view } = state;
 	const status = sheetStatus(state);
-	// The Inbox supplies its own requester row. In the transcript the card already shows the waiting label.
-	const showStatus = requester !== undefined || status !== "open";
 
 	return (
 		<>
 			{view === undefined ? (
 				<output>{t(state.failed || state.unavailable ? "notAvailable" : "requestLoading")}</output>
 			) : (
-				<header className={styles.detailHeader}>
-					<div className={styles.detailTitle}>
-						<Heading level={2} size={4}>
+				<header>
+					<Stack align="start" gap="medium">
+						{requester ?? (
+							<Text className={styles.reason}>
+								{view.conversation ? t("requestAgent") : view.asker} · {view.place.replace(/^Root › /, "")}
+							</Text>
+						)}
+						<RequestSummary view={view} level={2}>
 							{state.renderDescription(view)}
-						</Heading>
-						{showStatus && <StatusChip status={status} waiting={view.waiting} render={<output />} />}
-					</div>
-
-					{requester ?? (
-						<Text className={styles.reason}>
-							{view.conversation ? t("requestAgent") : view.asker} · {view.place.replace(/^Root › /, "")}
-						</Text>
-					)}
-					<RoleBeneficiary view={view} />
-					{view.why === "" ? null : <Text className={styles.words}>{view.why}</Text>}
-					<RoleDecision view={view} />
-					{navigation}
+						</RequestSummary>
+						{(requester !== undefined || status !== "open") && (
+							<RequestStatus status={status} waiting={view.waiting} detail />
+						)}
+						{navigation}
+					</Stack>
 				</header>
 			)}
 			{view?.available && !state.supported && <Text>{t("requestOtherType")}</Text>}
@@ -155,20 +164,50 @@ export function RequestSheetView({ state, requester, navigation }: ComponentProp
 	);
 }
 
-function RoleBeneficiary({ view }: { readonly view: RequestView }) {
+function RequestSummary({
+	view,
+	level,
+	children,
+}: {
+	readonly view: RequestView;
+	readonly level: 2 | 3;
+	readonly children: ReactNode;
+}) {
 	const { t } = useMessages(page);
-	if (view.type !== AskRole.name || !view.available) return null;
-	// Use the current authorized label, not a session lookup or the form's retained draft.
 	return (
-		<Text className={styles.words} data-role-request-beneficiary="">
-			{view.asker === "Agent" ? t("requestRoleBeneficiaryHidden") : t("requestRoleBeneficiary", view.asker)}
-		</Text>
+		<>
+			<Stack align="stretch" gap="xSmall">
+				<Heading className={styles.words} level={level} size={5}>
+					{children}
+				</Heading>
+				{view.why && <Text className={styles.reason}>{view.why}</Text>}
+			</Stack>
+			{view.type === AskElevation.name && view.available && (
+				<Stack align="stretch" gap="xSmall">
+					{/* Only the current authorized label may identify the agent receiving access. */}
+					<Text className={styles.words} data-role-request-beneficiary="">
+						{view.asker === "Agent"
+							? t("requestElevationAsksHidden", view.place)
+							: t("requestElevationAsks", view.asker, view.place)}
+					</Text>
+					<ElevationDecision view={view} />
+				</Stack>
+			)}
+			{view.type === AskRole.name && view.available && (
+				<Stack align="stretch" gap="xSmall">
+					{/* Only the current authorized label may identify the agent receiving access. */}
+					<Text className={styles.words} data-role-request-beneficiary="">
+						{view.asker === "Agent" ? t("requestRoleBeneficiaryHidden") : t("requestRoleBeneficiary", view.asker)}
+					</Text>
+					<RoleDecision view={view} />
+				</Stack>
+			)}
+		</>
 	);
 }
 
 function RoleDecision({ view }: { readonly view: RequestView }) {
 	const { t } = useMessages(page);
-	if (view.type !== AskRole.name || !view.available) return null;
 	if (view.outcome === null) return <Text className={styles.reason}>{t("requestRoleElectorate")}</Text>;
 	if (view.outcome.kind !== "resolved" || checkValue(AskRole.answer, view.outcome.result) !== undefined) return null;
 	// The server only projects the actual grant to readers with Share where it was given.
@@ -177,7 +216,33 @@ function RoleDecision({ view }: { readonly view: RequestView }) {
 	return <RoleApproved grant={grant} respondent={respondent} at={view.outcome.at} />;
 }
 
+function ElevationDecision({ view }: { readonly view: RequestView }) {
+	const { t } = useMessages(page);
+	if (view.outcome === null) return <Text className={styles.reason}>{t("requestRoleElectorate")}</Text>;
+	if (view.outcome.kind !== "resolved" || checkValue(ElevationAnswer, view.outcome.result) !== undefined) return null;
+	// The server only projects the actual grant to readers with Share where it was given.
+	const grant = view.outcome.result as Static<typeof ElevationAnswer>;
+	const respondent = view.answers?.find(({ answer }) => answer !== null)?.name;
+	return <ElevationApproved grant={grant} respondent={respondent} />;
+}
+
 const INFO = ["info"] as const;
+
+function ElevationApproved({
+	grant,
+	respondent,
+}: {
+	readonly grant: Static<typeof ElevationAnswer>;
+	readonly respondent: string | undefined;
+}) {
+	const { t } = useMessages(page);
+	const names = useNames();
+	const hold = useWorkspace(grant.workspace, INFO);
+	const info = hold.kind === "ready" ? hold.held.data.info : undefined;
+	const place = info?.present ? names.place(info.kind, info.name) : "";
+	const until = grant.until === NO_TIME ? null : grant.until;
+	return <Text className={styles.reason}>{t("requestElevationApproved", place, respondent ?? "", until)}</Text>;
+}
 
 function RoleApproved({
 	grant,
@@ -246,8 +311,11 @@ export function choiceLabels(labels: readonly string[], decline?: string): strin
 export function ChoiceFormView({ choices, pending, canAnswer, answer, decline, failed }: ChoiceFormProps) {
 	const { t } = useMessages(page);
 	if (!canAnswer) return null;
+	// Put the affirmative action last while preserving the plugin's order for named choices.
+	const yesNo = choices.length === 2 && choices[0]?.label === true && choices[1]?.label === false;
+	const ordered = yesNo ? choices.toReversed() : choices;
 	const labels = choiceLabels(
-		choices.map(({ label }) =>
+		ordered.map(({ label }) =>
 			label === undefined
 				? t("requestAllow")
 				: typeof label === "boolean"
@@ -260,8 +328,13 @@ export function ChoiceFormView({ choices, pending, canAnswer, answer, decline, f
 		<>
 			{failed && <ResponseError />}
 			<RequestActions pending={pending} decline={decline}>
-				{choices.map(({ value }, index) => (
-					<Button key={JSON.stringify(value)} disabled={pending} onClick={() => void answer(value)}>
+				{ordered.map(({ value, label }, index) => (
+					<Button
+						key={JSON.stringify(value)}
+						disabled={pending}
+						hierarchy={yesNo && label === false ? "secondary" : "primary"}
+						onClick={() => void answer(value)}
+					>
 						{labels[index]}
 					</Button>
 				))}

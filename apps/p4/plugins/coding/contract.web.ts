@@ -85,16 +85,23 @@ export type RailRow =
 			readonly letIn: boolean;
 			/** Whether the reader may share it here (`ThingListRow.shares`), which moving it also asks. */
 			readonly shares: boolean;
+			/**
+			 * Whether the reader reaches what its kind asks here to hide or show, move or remove it
+			 * (`ThingListRow.places`): Move, Hide and Remove are offered only then.
+			 */
+			readonly places: boolean;
 			readonly fixed: boolean;
 			/** Kept from a config file (target §8, "Kept things"): no Move or Delete, as a fixed one. */
 			readonly kept: boolean;
 			readonly hidden: boolean;
 			readonly path: readonly WorkspaceId[];
+			/** Listed below its session (things on): its link opens it in the session's area; left out, at a place. */
+			readonly inSession?: true;
 	  };
 
 /**
- * A part of the rail at its slot: in the header, draw an Elanor IconButton with an accessible label; in the body, draw
- * rows through `RailRowView` so they open and have the row menu. A supplied title always draws above a body group.
+ * A header action draws an Elanor tertiary Button with iconStart and a visible label below New. A body group
+ * draws rows through `RailRowView` so they open and have the row menu. A supplied title always draws above a body group.
  * Pinned draws its own label only when there are pins.
  *
  * A section holds what it draws. The rail stays mounted for the app's whole life, so the phone drawer reopens
@@ -104,7 +111,7 @@ export type RailRow =
 export type CodingRailSection = {
 	/** Its name: `<plugin>.<name>` (`pi.coding.pinned-section`, `pi.coding.places`, `acme.boards.recent`). */
 	readonly part: string;
-	/** Within its slot: Search 2, Inbox 4 in the header, Pinned 10, Places 50 in the body. Ties in plugin order. */
+	/** Within its slot: Search 2 in the header, Pinned 10, Places 50 in the body. Ties in plugin order. */
 	readonly order: number;
 	/** Draws the part; `root` is the place the rail is drawn from (an Opens with's place, else Pi). */
 	readonly component: ComponentType<{ readonly root: WorkspaceId; readonly model: RailModel }>;
@@ -122,7 +129,7 @@ export const CodingRailSections = codingPlugin.registry<readonly CodingRailSecti
 
 /**
  * A menu item of the rail's rows: on every row, or where `appliesTo` holds; among the base items by `order` (Pin or
- * Unpin 2, Open in 10, New 20, Rename 30, Move 40, Copy link 50, Share 60, Disable here 65, Settings 90; a tie after
+ * Unpin 2, Open in 10, New 20, Rename 30, Move 40, Share 60, Disable here 65, Settings 90; a tie after
  * the base's), 70-89 its usual place, between Share and Settings. Archive and Delete… always end the menu, apart:
  * they have no undo.
  */
@@ -193,7 +200,7 @@ export const RailRowView = codingWeb.component<{ readonly row: RailRow; readonly
 
 /**
  * The rail's foot below the rail, the sidebar's or the phone drawer's, over its model (`RailFootModel`: where it is
- * drawn, Pi's Settings, Inbox, the things switch); the built-in draws the Pi mark, Collapse, the things switch and ⚙.
+ * drawn, Pi's Settings, Inbox, the things switch); the built-in draws the Pi mark, Collapse, Inbox, the things switch and ⚙.
  */
 export const RailFootView = codingWeb.component<{ readonly model: RailFootModel }>("rail-foot-view");
 
@@ -247,7 +254,7 @@ export const CodingScreenTitle = codingWeb.component<CodingScreenTitleProps>("sc
 
 /**
  * A session's tabs on a phone, above the view shown (the built-in: the transcript pinned, the other views scrolling, a
- * "+" for side entries and Things here), over the area's tabs (`SessionTabs`, the same model
+ * "+" for side entries and unopened things), over the area's tabs (`SessionTabs`, the same model
  * `useSessionTabs` gives anywhere in the area). A replacement may draw nothing here and the tabs elsewhere: Back from
  * any view returns to the transcript. The built-in tab is an Elanor `Tabs.Tab`: the area holds the strip in
  * `Tabs.Root`, its value the shown pane.

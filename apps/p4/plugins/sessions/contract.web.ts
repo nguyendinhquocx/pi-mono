@@ -15,6 +15,8 @@ export { useConversationLocation } from "./conversation-location.ts";
 export { useSessionPreset } from "./location-preset.ts";
 /** The nearest session defaults at or above a workspace on the page (`nearest-defaults.ts`). */
 export { type NearestDefaults, useNearestDefaults } from "./nearest-defaults.ts";
+/** The conversations a session's side pane can show: main first, then the subagents not archived. */
+export { type PaneConversation, type PaneConversations, usePaneConversations } from "./pane-conversations.ts";
 /** What the reader may do to a place from the command menu (`place-acts.ts`). */
 export { type PlaceActs, usePlaceActs } from "./place-acts.ts";
 /** A session's agent thing and its main conversation on the page (`session-agent.ts`). */
@@ -46,6 +48,22 @@ export type SessionMarkProps = { readonly status: SessionStatus; readonly reason
  * accessible name the status; an empty slot for an idle one.
  */
 export const SessionMark = sessionsWeb.component<SessionMarkProps>("session-mark");
+
+/**
+ * What `ConversationPicker` takes: the session, the conversation shown, and the pick of another (`usePaneConversations`
+ * lists them).
+ */
+export type ConversationPickerProps = {
+	readonly session: SessionId;
+	readonly value: ConversationKey;
+	readonly onPick: (conversation: ConversationKey) => void;
+};
+
+/**
+ * A side pane's choice of the conversation whose files or changes it shows (`conversation-picker.tsx`): the main
+ * conversation, then each subagent not archived by its name; nothing while the session has no subagent to choose.
+ */
+export const ConversationPicker = sessionsWeb.component<ConversationPickerProps>("conversation-picker");
 
 /**
  * The first-login ask at `workspace`: while no model provider reaches a new session's agents there, a notice with Sign
@@ -96,10 +114,10 @@ export type LocationPickerProps = LocationPickerValue & {
 	readonly empty?: MessageData;
 	/**
 	 * A ghost pill ("🖥 This device · ~ ▾": a restore's target); a ghost pill in a sentence at the sentence's type, the
-	 * folder's path below the home, "at <machine>" after it off This device ("~/code/webshop ▾", "~/code/webshop at
-	 * build-box ▾": the start composer's "Work on webshop in …"; a scratch folder "a scratch folder", "a scratch folder at
-	 * build-box" off This device), the folder's full path its tooltip and its description, "at" marked
-	 * `data-sessions-location-joiner` for the placing view's own rules (the start composer's quiet words), read-only the
+	 * folder's path below the home, placed with the machine off This device as the language says it ("~/code/webshop ▾",
+	 * "~/code/webshop at build-box ▾": the start composer's "Work on webshop in …"; a scratch folder "a scratch folder", "a
+	 * scratch folder at build-box" off This device), the folder's full path its tooltip and its description, the joining
+	 * words ("at") marked `data-sessions-location-joiner` for the placing view's own rules (the start composer's quiet words), read-only the
 	 * same words with the same path; a settings row's value ("~ · This device ›"); a session header's line ("slayer · ~/code/pi": the line under its
 	 * title); or a toolbar's ghost computer icon whose tooltip says where ("slayer · ~/code/pi": a session composer's
 	 * footer).

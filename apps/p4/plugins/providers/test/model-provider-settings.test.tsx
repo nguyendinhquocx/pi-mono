@@ -180,6 +180,10 @@ describe("a Radius model provider", () => {
 			catalog: { kind: "failed", message: messages.message("modelsUnlisted"), details: "its module won't load" },
 		});
 		await page.screen.findByText("Its models can't be listed right now.");
+		assert.ok(page.screen.queryByText("its module won't load") === null);
+		await page.user.click(await page.screen.findByRole("button", { name: "Details" }));
+		await page.screen.findByText("its module won't load");
+		assert.equal((await page.screen.findAllByRole("button", { name: "Details" })).length, 2, "toggle and copy");
 		assert.deepEqual(page.errors, []);
 	});
 
@@ -197,7 +201,7 @@ describe("a Radius model provider", () => {
 		page.render(<Provider thing={personal} />);
 		await page.screen.findByText("Sign in again (Finish)");
 		assert.ok(page.screen.queryByText("Models last refreshed") === null, "no refresh time");
-		assert.ok(page.screen.queryByText("Refresh") === null, "no Refresh");
+		assert.ok(page.screen.queryByText("Refresh models") === null, "no Refresh models");
 		assert.deepEqual(page.errors, []);
 	});
 
@@ -287,14 +291,14 @@ describe("a provider with a live catalog", () => {
 		await waitFor(() => assert.match(refreshed(), /Models last refreshedNot yet/u));
 		refreshedAt.set({ kind: "refreshed", at: ids.epochMs(Date.parse("2026-12-14T13:03:00Z")) });
 		await waitFor(() => assert.match(refreshed(), /Models last refreshed.*2026/u));
-		assert.ok(page.screen.queryByText("Refresh") === null, "no Refresh without Manage");
+		assert.ok(page.screen.queryByText("Refresh models") === null, "no Refresh models without Manage");
 		assert.deepEqual(page.errors, []);
 	});
 
 	it("refreshes with Manage", async () => {
 		page = await opened(["manage", "read"]);
 		page.render(<Provider thing={work} />);
-		await page.user.click(await page.screen.findByText("Refresh"));
+		await page.user.click(await page.screen.findByText("Refresh models"));
 		await waitFor(() =>
 			assert.deepEqual(
 				page.log.calls.map(({ method }) => method),
@@ -308,7 +312,7 @@ describe("a provider with a live catalog", () => {
 		refreshes = "refused";
 		page = await opened(["manage", "read"]);
 		page.render(<Provider thing={work} />);
-		await page.user.click(await page.screen.findByText("Refresh"));
+		await page.user.click(await page.screen.findByText("Refresh models"));
 		await waitFor(() =>
 			assert.equal(
 				document.querySelector("[data-providers-settings] > [data-error-line]")?.textContent,
@@ -326,6 +330,7 @@ describe("a provider's prompt cache settings", () => {
 	const models = standInRows("cached-models", ModelRows, []);
 	/** The tiers the server read from the provider's models' definitions. */
 	const tiers = standInValue<PromptCacheTier[]>(TIERS);
+	let gate: Promise<void> | undefined;
 
 	/** The page with `kind`'s provider `thing`, its reader granted `ticks`. */
 	async function opened(
@@ -367,6 +372,7 @@ describe("a provider's prompt cache settings", () => {
 				answers: ({ method, args }) => {
 					if (method !== "setPromptCache") return undefined;
 					const change = args as Partial<PromptCache>;
+					if (change.retention !== undefined && gate !== undefined) return gate;
 					promptCache.set({ ...promptCache.value, ...change });
 					return promptCache.value;
 				},
@@ -378,6 +384,7 @@ describe("a provider's prompt cache settings", () => {
 	beforeEach(() => {
 		promptCache.set(DEFAULT_PROMPT_CACHE);
 		tiers.set(TIERS);
+		gate = undefined;
 	});
 
 	afterEach(() => page.close(context));
@@ -392,8 +399,8 @@ describe("a provider's prompt cache settings", () => {
 		page = await opened(Anthropic, ["manage", "read"]);
 		page.render(<ThingPart part="Settings" thing={ids.thing("cached", Anthropic)} workspace={pi} />);
 		await waitFor(() => assert.match(retention(), /Cache retention\s*Short \(5 minutes\)/));
-		await page.user.click(document.querySelector<HTMLElement>("[data-providers-cache-retention]")!);
-		await page.user.click(await page.screen.findByText("Long (1 hour)"));
+		await page.user.click(await page.screen.findByRole("combobox", { name: /Cache retention/ }));
+		await page.user.click(await page.screen.findByRole("option", { name: "Long (1 hour)" }));
 		await waitFor(() => assert.match(retention(), /Long \(1 hour\)/));
 		assert.equal(warm(), "true");
 		await page.user.click(document.querySelector<HTMLElement>("[data-providers-keep-warm]")!);
@@ -405,6 +412,32 @@ describe("a provider's prompt cache settings", () => {
 				["setPromptCache", { warm: false }],
 			],
 		);
+		assert.deepEqual(page.errors, []);
+	});
+
+	it("keeps the saved retention during a refused pick without blocking warming, and allows retry", async () => {
+		page = await opened(Anthropic, ["manage", "read"]);
+		page.render(<ThingPart part="Settings" thing={ids.thing("cached", Anthropic)} workspace={pi} />);
+		const waiting = Promise.withResolvers<void>();
+		gate = waiting.promise;
+		const picker = await page.screen.findByRole("combobox", { name: /Cache retention/ });
+		await page.user.click(picker);
+		await page.user.click(await page.screen.findByRole("option", { name: "Long (1 hour)" }));
+		await waitFor(() => assert.equal(page.log.calls.length, 1));
+		assert.match(retention(), /Short/);
+		await page.user.click(await page.screen.findByRole("switch"));
+		await waitFor(() => assert.equal(warm(), "false"));
+		waiting.reject(
+			new PluginError("pi.providers.config-stale", "providers: refused", {
+				message: messages.message("configStale"),
+			}),
+		);
+		await page.screen.findByText("This model's configuration changed meanwhile. Try again.");
+		assert.match(retention(), /Short/);
+		gate = undefined;
+		await page.user.click(picker);
+		await page.user.click(await page.screen.findByRole("option", { name: "Long (1 hour)" }));
+		await waitFor(() => assert.match(retention(), /Long/));
 		assert.deepEqual(page.errors, []);
 	});
 
@@ -435,7 +468,7 @@ describe("a provider's prompt cache settings", () => {
 		assert.ok(page.screen.queryByText("Prompt cache") === null, "no Prompt cache row");
 		tiers.set([{ retention: "short", seconds: 300 }]);
 		await waitFor(() => assert.match(retention(), /Cache retention\s*Short \(5 minutes\)/));
-		await page.user.click(document.querySelector<HTMLElement>("[data-providers-cache-retention]")!);
+		await page.user.click(await page.screen.findByRole("combobox", { name: /Cache retention/ }));
 		assert.ok((await page.screen.findAllByText("Long")).length > 0, "a tier no model gives: its name alone");
 		tiers.set([]);
 		await waitFor(() => assert.ok(page.screen.queryByText("Prompt cache") === null, "gone with the tiers"));

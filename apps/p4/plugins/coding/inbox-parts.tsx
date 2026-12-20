@@ -1,32 +1,31 @@
 // Requester and place labels, feedback and timestamps shared by the Inbox views.
 
-import { EmptyState, Text } from "@earendil-works/elanor-react";
+import { EmptyState, Heading, IconButton, SearchDialog, Stack, Strong, Text } from "@earendil-works/elanor-react";
 import { checkValue, type EpochMs, type RequestView } from "@earendil-works/p4/v1";
 import { ConversationKey } from "@earendil-works/p4/v1/harness";
 import {
 	ActionRow,
 	ErrorLine,
+	ExpandLessIcon,
+	ExpandMoreIcon,
 	InboxIcon,
 	PlugConnectIcon,
 	RowList,
-	useLinks,
+	TaskAltIcon,
 	useMessages,
 } from "@earendil-works/p4/v1/web";
 import { PersonInitial } from "@earendil-works/p4/v1/web/chrome";
 import { usePlaceAt } from "@earendil-works/p4/v1/web/kit";
 import { TimeAgo } from "@earendil-works/p4/v1/web/sessions";
 import type { EntryId } from "@earendil-works/pi-durable";
-import { type ComponentType, type ReactNode, useCallback } from "react";
-import { codingRoute } from "./app-route.ts";
+import { type ComponentType, type ReactNode, useCallback, useState } from "react";
 import styles from "./inbox.module.css";
 import { messages } from "./messages.ts";
-import { CodingApp } from "./plugin.ts";
 
-/** Link only to a visible, committed conversation entry, in both the list and the detail. */
-export function useConversationHref(origin: RequestView["conversation"]) {
-	const links = useLinks();
-	if (!origin) return undefined;
-	const { key, entry, session } = origin;
+/** Both the list and detail can link only to a visible, committed request card. */
+export function requestEntry(view: RequestView) {
+	if (!view.available || !view.conversation) return undefined;
+	const { key, entry, session } = view.conversation;
 	const conversation = Number(key);
 	const id = Number(entry);
 	// Both values arrive as decimal strings. Reject conversions that could address a different entry.
@@ -40,8 +39,7 @@ export function useConversationHref(origin: RequestView["conversation"]) {
 		String(id) !== entry
 	)
 		return undefined;
-	const piece = codingRoute.format({ kind: "message", conversation: key as ConversationKey, entry: id as EntryId });
-	return links.href({ kind: "workspace", workspace: session }, { kind: "app", app: CodingApp, piece });
+	return { session, conversation: key as ConversationKey, entry: id as EntryId };
 }
 
 const AGENT_SUFFIX = "'s agent";
@@ -80,16 +78,35 @@ export function InboxSource({
 	source: { title, session, context, by },
 	icon,
 	id,
-	time,
+	metadata,
 }: {
 	readonly source: RequestSource;
 	readonly icon: ComponentType | undefined;
 	readonly id?: string;
-	readonly time?: ReactNode;
+	/** In detail, show the timestamp and session link below the expandable title. */
+	readonly metadata?: ReactNode;
 }) {
 	const { t } = useMessages(messages);
+	const detail = metadata !== undefined;
 	const plugin = by === "Plugin";
 	const Icon = icon ?? (plugin ? PlugConnectIcon : InboxIcon);
+	const name = (
+		<>
+			{by && (
+				<>
+					{plugin ? (
+						<span data-coding-inbox-plugin="">{t("inboxPlugin")}</span>
+					) : (
+						<Strong className={styles.person}>{by}</Strong>
+					)}
+					<span aria-hidden="true"> · </span>
+				</>
+			)}
+			<span className={styles.name} data-coding-inbox-title="" data-coding-inbox-session={session ? "" : undefined}>
+				{title}
+			</span>
+		</>
+	);
 	return (
 		<div className={styles.source} id={id}>
 			{by && !plugin ? (
@@ -99,37 +116,60 @@ export function InboxSource({
 					<Icon />
 				</span>
 			)}
-			<Text className={styles.sourceText}>
-				{by && (
-					<>
-						{plugin ? (
-							<span data-coding-inbox-plugin="">{t("inboxPlugin")}</span>
-						) : (
-							<strong className={styles.person}>{by}</strong>
-						)}
-						<span aria-hidden="true"> · </span>
-					</>
-				)}
-				<span
-					className={styles.name}
-					data-coding-inbox-title=""
-					data-coding-inbox-session={session ? "" : undefined}
-				>
-					{title}
-				</span>
-				{time && (
-					<>
-						<span aria-hidden="true"> · </span>
-						{time}
-					</>
-				)}
-			</Text>
-			{context && (
-				<Text className={styles.path} data-coding-inbox-workspace="">
-					{context}
+			{detail ? <TwoLineTitle key={title}>{name}</TwoLineTitle> : <Text className={styles.sourceText}>{name}</Text>}
+			{detail ? (
+				<Text className={styles.path} data-coding-inbox-subtitle="">
+					{context && (
+						<>
+							<span data-coding-inbox-workspace="">{context}</span>
+							<span aria-hidden="true"> · </span>
+						</>
+					)}
+					{metadata}
 				</Text>
+			) : (
+				context && (
+					<Text className={styles.path} data-coding-inbox-workspace="">
+						{context}
+					</Text>
+				)
 			)}
 		</div>
+	);
+}
+
+/** Only offer a disclosure when the name actually overflows the current pane or drawer. */
+function TwoLineTitle({ children }: { readonly children: ReactNode }) {
+	const { t } = useMessages(messages);
+	const [clipped, setClipped] = useState(false);
+	const [expanded, setExpanded] = useState(false);
+	const measure = useCallback((node: HTMLSpanElement | null) => {
+		if (!node) return;
+		const observer = new ResizeObserver(() => setClipped(node.scrollHeight > node.clientHeight));
+		observer.observe(node);
+		return () => observer.disconnect();
+	}, []);
+	return (
+		<Stack direction="row" align="center" gap="xSmall">
+			<Text
+				className={styles.sourceText}
+				data-coding-inbox-byline=""
+				render={expanded ? undefined : <SearchDialog.ResultExcerpt ref={measure} />}
+			>
+				{children}
+			</Text>
+			{clipped && (
+				<IconButton
+					hierarchy="tertiary"
+					aria-label={t(expanded ? "inboxCollapseTitle" : "inboxExpandTitle")}
+					aria-expanded={expanded}
+					data-coding-inbox-expand=""
+					onClick={() => setExpanded(!expanded)}
+				>
+					{expanded ? <ExpandLessIcon /> : <ExpandMoreIcon />}
+				</IconButton>
+			)}
+		</Stack>
 	);
 }
 
@@ -148,17 +188,26 @@ export function InboxError({ children, onRetry }: { readonly children: string; r
 	);
 }
 
-/** The same empty state after the last request clears in the list, pane or drawer. */
+/** The empty state for the Inbox list. */
 export function NoRequests() {
 	const { t } = useMessages(messages);
 	return (
-		<div data-coding-inbox-empty="">
-			<InboxEmpty icon={<InboxIcon />}>{t("inboxEmpty")}</InboxEmpty>
-		</div>
+		<EmptyState.Root data-coding-inbox-empty="" role="status">
+			<EmptyState.Body>
+				<Stack align="center">
+					<Stack align="center" direction="row" gap="small">
+						<TaskAltIcon aria-hidden />
+						<Heading level={3} size={6}>
+							{t("inboxEmpty")}
+						</Heading>
+					</Stack>
+				</Stack>
+			</EmptyState.Body>
+		</EmptyState.Root>
 	);
 }
 
-/** An empty list or a request that is no longer available. */
+/** An unavailable Inbox or request. */
 export function InboxEmpty({ icon, children }: { readonly icon: ReactNode; readonly children: ReactNode }) {
 	return (
 		<EmptyState.Root>

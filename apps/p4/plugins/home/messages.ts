@@ -1,7 +1,10 @@
 // The home plugin's texts people see: the app's title; the first run's hero, apps, floor, caption, provider choice,
-// Session defaults and Radius rows; the returning Home's welcome and Models.
+// Session defaults and Radius rows; the returning Home's welcome and Models; the guest Home's lines.
 
 import { homePlugin } from "./plugin.ts";
+
+/** The English list of the things Global holds ("A, B, and C"): one formatter, made once. */
+const LIST = new Intl.ListFormat("en", { type: "conjunction" });
 
 /** The home plugin's texts, by key. */
 export const messages = homePlugin.messages({
@@ -10,16 +13,17 @@ export const messages = homePlugin.messages({
 		taglineCraft: "Craft anything,",
 		taglineWith: "with anyone,",
 		taglineWhere: "anywhere",
+		// The three phrases above, in their order, joined as this language writes them (or reordered): the code draws each
+		// phrase in a box of its own.
+		tagline: (phrases: readonly string[]) => phrases.join(" "),
 		heroLabel: (line: string) => `Pi Roam: ${line}`,
 		coding: "Coding",
 		ready: "Ready",
 		mapLabel: "Your Pi: its apps, and the things in Global",
 		slotLabel: "A model provider: the thing you're adding",
 		addingProvider: "You're adding a thing: a model provider.",
-		othersLead: "Global already holds others, like",
-		listComma: ",",
-		listAnd: " and ",
-		listEnd: ".",
+		// The things Global already holds, by name, in this language's list: the code puts a button at each name.
+		othersLine: (names: readonly string[]) => `Global already holds others, like ${LIST.format(names)}.`,
 		showInGlobal: (name: string) => `${name}: show it in Global`,
 		addedLead: "Added to Global:",
 		addedTail: ". Every project and session below inherits it.",
@@ -28,7 +32,6 @@ export const messages = homePlugin.messages({
 		onlyThisDevice: "Only on this device",
 		comingSoon: "Coming soon",
 		pickProvider: "Pick a model provider",
-		close: "Close",
 		signInRadius: "Sign in to Radius",
 		signInOpenRouter: "Sign in with OpenRouter",
 		radiusWhy: "Extend your Pi with further capabilities, control and efficiency.",
@@ -46,7 +49,7 @@ export const messages = homePlugin.messages({
 		signedInModels: (count: number) => `Signed in · ${count} models`,
 		signedIn: "Signed in",
 		enableRadiusModels: "Enable Radius models",
-		radiusModelsOff: "Radius models are off in Settings. Enable them.",
+		radiusModelsOff: "Radius models are off: turn them on under Global → Radius connection.",
 		connected: "Connected",
 		sessionDefaults: "Session defaults",
 		global: "Global",
@@ -69,5 +72,7 @@ export const messages = homePlugin.messages({
 		addProvider: "Add provider",
 		addMoreProviders: "Add more providers",
 		backToModels: "Back to Models",
+		guestLead: "Open what's shared with you in an app",
+		guestNothing: "Nothing on this Pi is shared with you yet.",
 	},
 });

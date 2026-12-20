@@ -16,8 +16,7 @@ import {
 	standInRows,
 	standInValue,
 } from "@earendil-works/p4/v1/testing/page";
-import { componentOf, useThing } from "@earendil-works/p4/v1/web";
-import { MachineSettingsExtras } from "@earendil-works/p4/v1/web/environments";
+import { useThing } from "@earendil-works/p4/v1/web";
 import { waitFor } from "@testing-library/dom";
 import { KeyFacts, type SignInView, type SshAddress, SshHost } from "../contract.ts";
 import { messages } from "../messages.ts";
@@ -47,9 +46,17 @@ type Opened = {
 	readonly saved?: (args: unknown) => Promise<null>;
 	readonly signIn?: SignInView;
 	readonly address?: StandInValue<SshAddress>;
+	readonly keys?: ReturnType<typeof hostKeys>;
 	readonly draft?: DraftStandIn;
 	readonly answers?: StandInAnswers;
 };
+
+/** The live trusted fingerprints, one per key type. */
+function hostKeys() {
+	return standInRows("ssh-host-keys", ordered(KeyFacts, { key: ["type"], order: ["type"] }), [
+		{ type: "ssh-ed25519", fingerprint: "SHA256:host" },
+	]);
+}
 
 /**
  * The part on a page whose host signs in by `signIn` (a password by default) at `address` (build.example), trusting
@@ -60,21 +67,18 @@ async function opened({
 	signIn = { kind: "password" },
 	address = standInValue<SshAddress>({ host: "build.example" }),
 	draft = draftStandIn(),
+	keys = hostKeys(),
 	answers = () => undefined,
 }: Opened = {}): Promise<PageStandIns> {
-	const keys = standInRows("ssh-host-keys", ordered(KeyFacts, { key: ["type"], order: ["type"] }), [
-		{ type: "ssh-ed25519", fingerprint: "SHA256:host" },
-	]);
 	const on = await pageStandIns(
 		{
-			builtIns: ["things"],
+			builtIns: ["things", "preferences", "environments"],
 			tree: {
 				workspace: pi,
 				kind: ids.kind("pi.things.pi"),
 				name: "Pi",
 				things: [{ thing: box, kind: SshHost.name, name: "Build box", ticks: ["read", "use", "edit"] }],
 			},
-			components: [componentOf(MachineSettingsExtras, () => null)],
 			// The plugin's page facet: its texts.
 			facets: [{ name: "ssh", facet: sshWeb }],
 			answers,
@@ -141,6 +145,7 @@ describe("an SSH host's Settings, its sections", () => {
 		on.render(<Settings />);
 		await waitFor(async () => assert.equal((await control("[data-ssh-host]")).value, "build.example"));
 		assert.deepEqual(sections(), SECTIONS, "every section");
+		await on.screen.findByRole("form", { name: "Connection and sign-in" });
 		assert.equal(
 			document.querySelector("[data-ssh-sign-in-section] [data-ssh-public-key]")?.textContent,
 			"ssh-ed25519 KEY pi",
@@ -189,8 +194,9 @@ describe("an SSH host's Settings, each act its own", () => {
 			on.render(<Settings />);
 			await saveUser(on, "anna");
 			await waitFor(() =>
-				assert.equal(document.querySelector<HTMLButtonElement>("[data-ssh-save-address]")?.disabled, true),
+				assert.equal(document.querySelector("[data-ssh-save-address]")?.getAttribute("aria-busy"), "true"),
 			);
+			assert.equal((await control("[data-ssh-user]")).disabled, true, "fields held");
 			assert.equal(document.querySelector("[data-ssh-test-run]")?.textContent, "Test connection", "no test runs");
 		} finally {
 			held.resolve(null);
@@ -198,10 +204,12 @@ describe("an SSH host's Settings, each act its own", () => {
 		assert.deepEqual(on.errors, []);
 	});
 
-	it("says a refused save under the Connection", async () => {
+	it("keeps the draft on refusal and retries the Connection with Enter", async () => {
+		let attempts = 0;
 		const on = await opened({
 			saved: async () => {
-				throw new Error("the host refused");
+				if (++attempts === 1) throw new Error("the host refused");
+				return null;
 			},
 		});
 		on.render(<Settings />);
@@ -213,6 +221,12 @@ describe("an SSH host's Settings, each act its own", () => {
 			),
 		);
 		assert.ok(document.querySelector("[data-ssh-sign-in-section] [data-error-line]") === null, "said once");
+		const user = await control("[data-ssh-user]");
+		assert.equal(user.value, "anna");
+		await on.user.click(user);
+		await on.user.keyboard("{Enter}");
+		await waitFor(() => assert.equal(attempts, 2));
+		await waitFor(() => assert.ok(document.querySelector("[data-ssh-connection] [data-error-line]") === null));
 		assert.deepEqual(on.errors, []);
 	});
 });
@@ -274,7 +288,15 @@ describe("an SSH host's Settings, moving it", () => {
 
 	it("saves a moved password host's new password with the Connection alone", async () => {
 		const draft = draftStandIn();
-		const on = await opened({ draft, answers: (call) => (call.method === "test" ? "r1" : undefined) });
+		const addresses: unknown[] = [];
+		const on = await opened({
+			draft,
+			answers: ({ method }) => (method === "test" ? "r1" : method === "stagePassword" ? "h1" : undefined),
+			saved: async (args) => {
+				addresses.push(args);
+				return null;
+			},
+		});
 		on.render(<Settings />);
 		await on.user.type(await control("[data-ssh-host]"), "x");
 		await on.user.tab();
@@ -292,9 +314,25 @@ describe("an SSH host's Settings, moving it", () => {
 		draft.steps.set([
 			{ run: "r1", position: 1, step: "hostKey", status: "attention", message: null, details: "", facts: {} },
 		]);
+		await on.user.click(await control("[data-ssh-sign-in-replace]"));
+		await on.user.type(await control("[data-ssh-password]"), "before trust");
+		// Checking again gets a fresh run. Trust must discard a password entered for the previous keys.
+		await on.user.click(await control("[data-ssh-check-again]"));
 		await on.user.click(await control("[data-ssh-trust]"));
-		await control("[data-ssh-password]");
+		assert.equal((await control("[data-ssh-password]")).value, "");
+		assert.ok(!on.log.calls.some(({ method }) => method === "stagePassword"));
 		assert.ok(document.querySelector("[data-ssh-save-sign-in]") === null, "one Save: the Connection's");
+		assert.equal((await control("[data-ssh-save-address]")).disabled, true);
+		await on.user.type(await control("[data-ssh-password]"), "new{Enter}");
+		await waitFor(() => assert.equal(addresses.length, 1));
+		assert.deepEqual(addresses, [
+			{
+				address: { host: "build.examplex" },
+				hostKeys: ["ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAINew"],
+				signIn: { kind: "password", handle: "h1" },
+			},
+		]);
+		assert.ok(!on.log.calls.some(({ method }) => method === "setSignIn"));
 		assert.deepEqual(on.errors, []);
 	});
 });
@@ -387,6 +425,159 @@ describe("an SSH host's Settings, the fields' own check", () => {
 });
 
 describe("an SSH host's Settings, its sign-in", () => {
+	it("submits only a staged replacement on an unchanged host and cancels without writing", async () => {
+		const on = await opened({ answers: ({ method }) => (method === "stagePassword" ? "h1" : null) });
+		on.render(<Settings />);
+		await on.user.click(await control("[data-ssh-sign-in-replace]"));
+		await on.user.click(await control('[data-ssh-method="pasted"]'));
+		await control("textarea[data-ssh-private-key]");
+		assert.equal((await control("[data-ssh-passphrase]")).type, "password");
+		assert.ok(document.querySelector('[data-ssh-method="system"]') === null, "owner only");
+		await on.user.click(await control("[data-ssh-sign-in-cancel]"));
+		assert.ok(document.activeElement?.hasAttribute("data-ssh-sign-in-replace"));
+		assert.deepEqual(on.log.calls, []);
+		await on.user.click(await control("[data-ssh-sign-in-replace]"));
+		assert.equal((await control("[data-ssh-save-sign-in]")).disabled, true);
+		assert.equal(document.querySelectorAll('form button[type="submit"]').length, 1);
+		const password = await control("[data-ssh-password]");
+		assert.equal(password.type, "password");
+		await on.user.type(password, "new{Enter}");
+		const button = await control("[data-ssh-sign-in-replace]");
+		await waitFor(() => assert.ok(document.activeElement === button));
+		assert.deepEqual(
+			on.log.calls.map(({ method, args }) => ({ method, args })),
+			[
+				{ method: "stagePassword", args: { password: "new", use: "signIn" } },
+				{ method: "setSignIn", args: { signIn: { kind: "password", handle: "h1" } } },
+			],
+		);
+		assert.deepEqual(on.errors, []);
+	});
+
+	it("never saves a replacement to the old host while the new address is invalid or untrusted", async () => {
+		const on = await opened({ signIn: PI_KEY, answers: ({ method }) => (method === "test" ? "r1" : undefined) });
+		on.render(<Settings />);
+		await on.user.click(await control("[data-ssh-sign-in-replace]"));
+		await control("[data-ssh-install]");
+		await on.user.click(await control('[data-ssh-method="password"]'));
+		await on.user.type(await control("[data-ssh-password]"), "new");
+		const host = await control("[data-ssh-host]");
+		await on.user.clear(host);
+		await on.user.tab();
+		await on.screen.findByText("Enter a host name or address.");
+		assert.ok(document.querySelector("[data-ssh-password]") === null, "replacement discarded");
+		assert.equal((await control("[data-ssh-save-address]")).disabled, true);
+		await on.user.type(host, "other.example");
+		const port = await control("[data-ssh-port]");
+		await on.user.type(port, "65536{Enter}");
+		await on.screen.findByText("Enter a port from 1 to 65535, or leave it empty.");
+		assert.equal((await control("[data-ssh-save-address]")).disabled, true);
+		await on.user.clear(port);
+		await on.screen.findByText("The host changed: test the connection and trust its key before saving.");
+		assert.equal((await control("[data-ssh-save-address]")).disabled, true);
+		await on.user.keyboard("{Enter}");
+		assert.ok(on.log.calls.every(({ method }) => method === "stageManagedKey" || method === "test"));
+		assert.deepEqual(on.errors, []);
+	});
+
+	for (const change of ["host", "trust"] as const) {
+		it(`discards a replacement if the saved ${change} changes while staging`, async () => {
+			const address = standInValue<SshAddress>({ host: "build.example" });
+			const keys = hostKeys();
+			const staging = Promise.withResolvers<string>();
+			let writes = 0;
+			const on = await opened({
+				address,
+				keys,
+				saved: async () => {
+					writes++;
+					return null;
+				},
+				answers: ({ method }) => (method === "stagePassword" ? staging.promise : null),
+			});
+			on.render(<Settings />);
+			if (change === "trust") await on.user.type(await control("[data-ssh-user]"), "a");
+			await on.user.click(await control("[data-ssh-sign-in-replace]"));
+			await on.user.type(await control("[data-ssh-password]"), "pw{Enter}");
+			try {
+				await waitFor(() => assert.ok(on.log.calls.some(({ method }) => method === "stagePassword")));
+				if (change === "host") address.set({ host: "other.example" });
+				else keys.set([{ type: "ssh-ed25519", fingerprint: "SHA256:other" }]);
+				await control("[data-ssh-sign-in-replace]");
+				assert.ok(document.querySelector("[data-ssh-password]") === null);
+				if (change === "host") {
+					// Even returning to the same address must not revive a superseded save.
+					address.set({ host: "build.example" });
+					await waitFor(() =>
+						assert.equal(document.querySelector<HTMLInputElement>("[data-ssh-host]")?.value, "build.example"),
+					);
+				}
+			} finally {
+				staging.resolve("stale");
+			}
+			await waitFor(() =>
+				assert.equal(document.querySelector<HTMLButtonElement>("[data-ssh-sign-in-replace]")?.disabled, false),
+			);
+			assert.equal(writes, 0);
+			assert.deepEqual(
+				on.log.calls.map(({ method }) => method),
+				["stagePassword"],
+			);
+			await on.user.click(await control("[data-ssh-sign-in-replace]"));
+			assert.equal((await control("[data-ssh-password]")).value, "");
+			assert.deepEqual(on.errors, []);
+		});
+	}
+
+	it("does not test a staged replacement after another editor changes the port", async () => {
+		const address = standInValue<SshAddress>({ host: "build.example" });
+		const staging = Promise.withResolvers<string>();
+		const on = await opened({
+			address,
+			answers: ({ method }) => (method === "stagePassword" ? staging.promise : "run"),
+		});
+		on.render(<Settings />);
+		await on.user.click(await control("[data-ssh-sign-in-replace]"));
+		await on.user.type(await control("[data-ssh-password]"), "pw");
+		await on.user.click(await control("[data-ssh-test-run]"));
+		try {
+			await waitFor(() => assert.equal(on.log.calls[0]?.method, "stagePassword"));
+			address.set({ host: "build.example", port: 2222 });
+			await control("[data-ssh-sign-in-replace]");
+		} finally {
+			staging.resolve("old");
+		}
+		await waitFor(() =>
+			assert.equal(document.querySelector<HTMLButtonElement>("[data-ssh-test-run]")?.disabled, false),
+		);
+		assert.deepEqual(tests(on), []);
+		assert.deepEqual(on.errors, []);
+	});
+
+	it("does not steal focus when a replacement succeeds after focus moved on", async () => {
+		const saved = Promise.withResolvers<null>();
+		const on = await opened({ answers: ({ method }) => (method === "stagePassword" ? "h1" : saved.promise) });
+		on.render(
+			<>
+				<Settings />
+				<button type="button">Elsewhere</button>
+			</>,
+		);
+		await on.user.click(await control("[data-ssh-sign-in-replace]"));
+		await on.user.type(await control("[data-ssh-password]"), "pw");
+		await on.user.click(await control("[data-ssh-save-sign-in]"));
+		const elsewhere = await on.screen.findByText("Elsewhere");
+		try {
+			await waitFor(() => assert.ok(on.log.calls.some(({ method }) => method === "setSignIn")));
+			elsewhere.focus();
+		} finally {
+			saved.resolve(null);
+		}
+		await control("[data-ssh-sign-in-replace]");
+		assert.ok(document.activeElement === elsewhere);
+		assert.deepEqual(on.errors, []);
+	});
+
 	it("Replace key on a Pi's-key host stages Pi's key at once, so its public key shows", async () => {
 		const on = await opened({
 			signIn: { kind: "managed", publicKey: "ssh-ed25519 KEY pi", type: "ssh-ed25519", fingerprint: "SHA256:k" },
@@ -400,6 +591,12 @@ describe("an SSH host's Settings, its sign-in", () => {
 				"ssh-ed25519 KEY1 pi",
 			),
 		);
+		await on.user.click(await control("[data-ssh-install]"));
+		const password = await control("[data-ssh-install-password]");
+		assert.equal(password.type, "password");
+		await on.user.type(password, "new");
+		await control("[data-ssh-install-at-test]");
+		assert.equal((await control("[data-ssh-save-sign-in]")).disabled, true, "test before installing");
 		assert.deepEqual(on.errors, []);
 	});
 });

@@ -22,6 +22,7 @@ import {
 	PartyKey,
 	PersonId,
 	type PluginName,
+	SessionId,
 	SourceKey,
 	type Static,
 	str,
@@ -38,7 +39,8 @@ import { Item, type OpensWith, Party, Source as SourceSchema, TickFor } from "./
 import type { RetireArgs } from "./lifecycle.ts";
 import type { PeopleTables } from "./people.ts";
 import { thingsPlugin } from "./plugin.ts";
-import { Reach, type Role } from "./rungs.ts";
+import { ElevationEnding, type RequestId } from "./request-contract.ts";
+import { PartyRungs, Reach, type Role } from "./rungs.ts";
 
 /** A thing's facts that decide no access, joined to its place (a list's thing rows): its kind and its name. */
 export const ThingColumns = thingsPlugin.columns("thing-columns", {
@@ -300,14 +302,15 @@ export const PendingSecretsV1 = thingsPlugin.table("pending-secrets", {
 });
 
 /**
- * A role row (target §11): `party`'s role at `at`, a workspace (it holds there and below) or a thing (that thing only),
- * a rung or `none` (removed there), with the plugin roles it adds (`extras`); what wrote it (`source`: `manual` by
- * hand, the system, an invite link; what a cleanup or a link's revoke takes back) and who set it (`by`: a person, a
- * session's agents, the system or a plugin; Share's "Why?" only, no cleanup reads it). One row per party and place or
- * thing. By party (a person's or group's removal, an agent's archive), by source (a cleanup, a link's people), by place
- * or thing (Share's list, a removal), by archive.
+ * A role row, version 1 (target §11): `party`'s role at `at`, a workspace (it holds there and below) or a thing (that
+ * thing only), a rung or `none` (removed there), with the plugin roles it adds (`extras`); what wrote it (`source`:
+ * `manual` by hand, the system, an invite link; what a cleanup or a link's revoke takes back) and who set it (`by`: a
+ * person, a session's agents, the system or a plugin; Share's "Why?" only, no cleanup reads it). One row per party and
+ * place or thing. By party (a person's or group's removal, an agent's archive), by source (a cleanup, a link's
+ * people), by place or thing (Share's list, a removal), by archive. Kept for the history and for the test that opens
+ * an old store.
  */
-export const Roles = thingsPlugin.table("roles", {
+export const RolesV1 = thingsPlugin.table("roles", {
 	version: 1,
 	columns: {
 		at: ThingOrWorkspaceId,
@@ -335,6 +338,66 @@ export const Roles = thingsPlugin.table("roles", {
 });
 
 /**
+ * Every role row (version 2): version 1's, its rows by source found by party too (`by_source_party`, which serves
+ * `by_source`'s reads): the open's sweep of a session's agents' maker rows (`store.ts`, agents get none: target §8)
+ * seeks the agents' among the makers' rows, never walking people's.
+ */
+export const Roles = evolveTable(RolesV1, (t) =>
+	t.dropIndex("by_source").index("by_source_party", ["sourceKey", "partyKey"]),
+);
+
+/** An elevation's `request` when no request granted it. */
+export const NO_REQUEST = "" as RequestId;
+
+/**
+ * An elevation (target §11, "Elevations"): `party`'s Admin at workspace `at`, on top of its role row there (which it
+ * neither changes nor replaces), given by a person (`by`) at `grantedAt`, until `until` (`NO_TIME`: until taken back),
+ * through request `request` (`NO_REQUEST`: none). One per party and place: a second grant replaces the first. Deleted
+ * at its end by the store's timer, by Take back, or with its place or party; held out by an archive as role rows are.
+ * By place (the key's prefix: Share, a removal), by party and archive (the session's sheet, an archive's agents, a
+ * party's removal), by end (the timer: the nearest `until`), by archive.
+ */
+export const Elevations = thingsPlugin.table("elevations", {
+	version: 1,
+	columns: {
+		at: WorkspaceId,
+		partyKey: PartyKey,
+		party: json(Party, { version: 1 }),
+		by: json(SourceSchema, { version: 1 }),
+		grantedAt: EpochMs,
+		until: EpochMs,
+		request: str<RequestId>(),
+		...ARCHIVED_AT,
+	},
+	key: ["at", "partyKey"],
+	indexes: {
+		by_until: ["until"],
+		live: ["archivedAt", "at", "partyKey"],
+		archived_party: ["partyKey", "archivedAt"],
+	},
+});
+
+/**
+ * An elevation's end its agents are still to be told of (target §11, "Elevations"): written in the commit that deleted
+ * the elevation, its delivery started there once the store is live (the open's are started as it goes live), deleted
+ * once placed or found to have no place. `id` (uuidv7) is the notice's identity, its delivery's key and the placement's
+ * dedupe key; `place` its place's name at the end (a removed place's line is gone); `conversation` the one chosen
+ * before its first attempt (the session's main then), kept for its retries.
+ */
+export const ElevationEnds = thingsPlugin.table("elevation-ends", {
+	version: 1,
+	columns: {
+		id: str(),
+		session: SessionId,
+		at: WorkspaceId,
+		place: str(),
+		end: json(ElevationEnding, { version: 1 }),
+		conversation: opt(str()),
+	},
+	key: ["id"],
+});
+
+/**
  * A person's mark on a row (target §14, "Marks"): one row per set mark (none for a mark at its fallback), its value as
  * the mark's schema says (`marks.ts`). Private: only the person's own lists read it. By row (a removed row's marks go
  * with it); by person and mark (a list's plan over one person's marks).
@@ -359,36 +422,93 @@ export const Marks = thingsPlugin.table("marks", {
 });
 
 /**
- * A kind's ticks as it last registered them (`kind-forms.ts`): its contract's version; each tick the things layer
- * knows, whom it is for, its reach (the lowest rung and the plugin roles that have it) and the known ticks it gives
- * directly, what its rung table is built from; and whether a nearer thing of it overrides those above. What an
- * uninstalled kind's things are answered by.
+ * A kind's ticks as it last registered them, version 1 of the record (before `here`): kept for the history and for the
+ * test that opens an old store.
  */
-export const RecordedTicks = obj({
+export const RecordedTicksV1 = obj({
 	version: int(),
 	ticks: arr(obj({ name: str(), for: TickFor, atLeast: Reach, gives: arr(str()) })),
 	override: bool(),
+});
+
+/**
+ * A kind's ticks as it last registered them, version 2 of the record (before `placeAtLeast`): kept for the history and
+ * for the test that opens an old store.
+ */
+export const RecordedTicksV2 = obj({
+	version: int(),
+	ticks: arr(obj({ name: str(), for: TickFor, atLeast: Reach, here: bool(), gives: arr(str()) })),
+	override: bool(),
+});
+
+/**
+ * A kind's ticks as it last registered them (`kind-forms.ts`): its contract's version; each tick the things layer
+ * knows, whom it is for, its reach (the lowest rung and the plugin roles that have it), whether that rung is read at
+ * the place a thing is opened through (`here`) and the known ticks it gives directly, what its rung table is built
+ * from; whether a nearer thing of it overrides those above; and the rung per party kind it asks at a place to hide,
+ * move or remove one there (`placeAtLeast`, `null`: none). What an uninstalled kind's things are answered by.
+ */
+export const RecordedTicks = obj({
+	version: int(),
+	ticks: arr(obj({ name: str(), for: TickFor, atLeast: Reach, here: bool(), gives: arr(str()) })),
+	override: bool(),
+	placeAtLeast: union([PartyRungs, nul()]),
 });
 
 /** A kind's ticks as recorded (see `RecordedTicks`). */
 export type RecordedTicks = Static<typeof RecordedTicks>;
 
 /**
- * Each kind as this store last registered it (target §14, `kind-forms.ts`), cached, across restarts: the form of its
- * summary in use (`summaries.ts`: the version and its schema's fingerprint, what the stored summaries of the kind were
- * written in; version 0: none recorded) and a thing kind's ticks (`null`: a workspace kind's, whose ticks are the
- * `Workspace` contract's).
+ * Each kind as this store last registered it (target §14, `kind-forms.ts`), cached, across restarts, version 1: its
+ * ticks recorded without `here`. Kept for the history and for the test that opens an old store.
  */
-export const KindForms = thingsPlugin.table("kind-forms", {
+export const KindFormsV1 = thingsPlugin.table("kind-forms", {
 	version: 1,
 	columns: {
 		kind: KindName,
 		version: int(),
 		fingerprint: str(),
-		ticks: json(union([RecordedTicks, nul()]), { version: 1 }),
+		ticks: json(union([RecordedTicksV1, nul()]), { version: 1 }),
 	},
 	key: ["kind"],
 });
+
+/**
+ * Each kind as this store last registered it (target §14, `kind-forms.ts`), cached, across restarts, version 2: its
+ * ticks recorded with `here`, without `placeAtLeast`. Kept for the history and for the test that opens an old store.
+ */
+export const KindFormsV2 = evolveTable(KindFormsV1, (t) =>
+	t.json("ticks", json(union([RecordedTicksV2, nul()]), { version: 2, migrate: (old) => withHere(old) })),
+);
+
+/** A version 1 cell (`old`) read as version 2: each tick read where its rung lives (`here` false). */
+function withHere(old: unknown): Static<typeof RecordedTicksV2> | null {
+	// Version 1's cells passed its schema when they were written.
+	const v1 = old as Static<typeof RecordedTicksV1> | null;
+	return v1 === null ? null : { ...v1, ticks: v1.ticks.map((tick) => ({ ...tick, here: false })) };
+}
+
+/**
+ * Each kind as this store last registered it (target §14, `kind-forms.ts`), cached, across restarts (version 3): the
+ * form of its summary in use (`summaries.ts`: the version and its schema's fingerprint, what the stored summaries of
+ * the kind were written in; version 0: none recorded) and a thing kind's ticks (`null`: a workspace kind's, whose
+ * ticks are the `Workspace` contract's), each with its `here`, and its `placeAtLeast`: a record version 2 wrote asks
+ * none (`null`), as no kind did before it; the kind's next registration records it anew.
+ */
+export const KindForms = evolveTable(KindFormsV2, (t) =>
+	t.json(
+		"ticks",
+		json(union([RecordedTicks, nul()]), {
+			version: 3,
+			// A cell migrates on access from the version it was stored at: version 1's through version 2.
+			migrate: (old, from) => {
+				// Version 2's cells passed its schema when they were written.
+				const v2 = from === 1 ? withHere(old) : (old as Static<typeof RecordedTicksV2> | null);
+				return v2 === null ? null : { ...v2, placeAtLeast: null };
+			},
+		}),
+	),
+);
 
 /**
  * The last archive's value (`archive.ts`): one row. An archive takes the clock's time, or one past the last value when
@@ -445,8 +565,8 @@ export const HomeMark = thingsPlugin.table("home", {
 export type Changes = {
 	readonly retired: Retired[];
 	readonly removedPersons: PersonId[];
-	/** The workspaces whose lines the write cut: their subtrees are cleared after it. */
-	readonly cut: { readonly workspace: WorkspaceId; readonly kind: KindName }[];
+	/** The workspaces whose lines the write cut (with their names, told to the agents elevated there): cleared after. */
+	readonly cut: { readonly workspace: WorkspaceId; readonly kind: KindName; readonly name: string }[];
 	/** The workspaces the write cleared: their kinds are told they are gone after it. */
 	readonly cleared: WorkspaceId[];
 	/**
@@ -485,6 +605,8 @@ export type Tables = PeopleTables & {
 	readonly places: TableOf<typeof Places>;
 	readonly records: TableOf<typeof ThingRecords>;
 	readonly roles: TableOf<typeof Roles>;
+	readonly elevations: TableOf<typeof Elevations>;
+	readonly elevationEnds: TableOf<typeof ElevationEnds>;
 	readonly switches: TableOf<typeof Switches>;
 	readonly marks: TableOf<typeof Marks>;
 	readonly kindForms: TableOf<typeof KindForms>;

@@ -70,6 +70,26 @@ export type TranscriptProps = {
 /** A conversation's transcript: the rows only, with tool cards and entry renderers (the transcript plugin's). */
 export const Transcript = transcriptWeb.component<TranscriptProps>("transcript");
 
+/** A committed transcript entry and the caller's rendering of the link to it. */
+export type TranscriptEntryLinkProps = {
+	readonly session: SessionId;
+	readonly conversation: ConversationKey;
+	readonly entry: EntryId;
+	readonly children: (href: string) => ReactNode;
+};
+
+/**
+ * One provider serves the whole page. Coding supplies the default. To replace it, contribute
+ * `componentOf(TranscriptEntryLink, MyLink, { replaces: true })` to `Components`.
+ *
+ * The caller supplies only committed entries visible to the reader and draws the link. For every such entry,
+ * the provider must return `children(href)` synchronously, building the URL from the IDs without fetching data.
+ * Search counts each hit and the Inbox offers an action before the link renders, so never skip individual entries.
+ * With no provider the token renders nothing. Check `useComponent(TranscriptEntryLink)` before offering an action
+ * that requires links.
+ */
+export const TranscriptEntryLink = transcriptWeb.component<TranscriptEntryLinkProps>("entry-link");
+
 /**
  * What the session's composer takes: the conversation it writes to, and `ref`, which receives the composer's handle
  * (to quote into it, to open its model picker).
@@ -144,9 +164,10 @@ export type AnswerFootProps = {
 };
 
 /**
- * The row under a finished answer in every transcript (the built-in: Copy and Quote at its start, the time at its end,
- * a large gap under the text, fading in after a written-in answer's last letter). A replacement draws the whole row:
- * from the data, from the pieces, or `BuiltIn` with a piece left out (`<BuiltIn {...props} quoteButton={null} />`).
+ * The row under a finished answer in every transcript (the built-in: tight under the text, Copy and Quote small and
+ * dimmed until used, the time right after them, fading in after a written-in answer's last letter). A replacement
+ * draws the whole row: from the data, from the pieces, or `BuiltIn` with a piece left out
+ * (`<BuiltIn {...props} quoteButton={null} />`).
  */
 export const AnswerFoot = transcriptWeb.component<AnswerFootProps>("answer-foot");
 
@@ -573,10 +594,19 @@ export type ToolCall = CardCall & {
 /**
  * A card's words for a call: what kind of action (its icon), its verb, what it acts on (a command or a search in the code
  * typeface, else words) and a quiet extra after a middle dot ("12 calls").
+ *
+ * The verb is the whole line in the reader's language: a verb message given the object as a parameter places it where
+ * its language puts it (`messages.message("cardRan", command)` with `object: command`; English "Ran npm test",
+ * Japanese "npm test を実行"), and the object is styled there, in place. A verb not given the object (none among its
+ * parameters, or its text leaves it out) is followed by the object after a space ("Ran" then "npm test"). A card whose
+ * object may be missing gives a verb message of its own for each case ("Edited notes.md" and "Edited"), so no language
+ * is left with words that wait for an object.
  */
 export type Label = {
 	readonly kind: "command" | "search" | "read" | "edit" | "script" | "agent" | "file" | "tool";
+	/** The line's words; the object among its parameters places it (see `Label`). */
 	readonly verb: MessageData;
+	/** What the call acts on, as its verb's parameter it is: drawn in the code typeface for `command` and `search`. */
 	readonly object?: string;
 	readonly extra?: MessageData;
 };
@@ -607,8 +637,13 @@ export type ToolCard = {
 	 * that file's (a read of a picture), so the picture viewer opens the file too. Left out or `undefined`: none.
 	 */
 	file?(call: ToolCall): string | undefined;
-	/** "Wrote 2 notes". */
-	summary?(count: number): { message: MessageData; count: number };
+	/**
+	 * Its calls' part of the run's summary: "Wrote 2 notes". `place` is where the part stands among the run's parts,
+	 * joined by the transcript's message in the reader's language: `first`, or `later` after another; the transcript
+	 * never changes a part's case, so a language whose words change with the place (English: "Ran 4 commands, edited 2
+	 * files") says so in its message, given the place as a parameter (`messages.message("wroteNotes", count, place)`).
+	 */
+	summary?(count: number, place: "first" | "later"): { message: MessageData; count: number };
 	/**
 	 * Whether the call made something for the reader, shown by `Result` in place, right after the call (the run's line
 	 * splits around it); left out: whenever the card has a `Result`. Nothing shows after a turn's answer.
@@ -792,8 +827,9 @@ export type SideOpens = "menu" | "open";
  * Where a side entry opens when it isn't open yet: `beside` the transcript (with the views opened before it), `below`
  * it (a split under the transcript, a terminal's place), or `grouped` (with the entry's other tabs, else in a group of
  * its own split off right beside the transcript: an open file's place, files together next to the chat, the Files pane
- * staying in sight). An entry the person adds from a group's "+" menu is placed from that group instead of the
- * transcript's (`beside` joins the group right of it, if there is one). Where the person moves it afterwards is kept.
+ * staying in sight). An entry the person adds from a group's "+" menu goes into that group as a tab; from the
+ * transcript's group it is placed from there (`beside` joins the group right of it, if there is one). Where the person
+ * moves it afterwards is kept.
  */
 export type SidePlacement = "beside" | "below" | "grouped";
 

@@ -1,7 +1,8 @@
 // The Files pane's tree on page stand-ins (`files-tree.tsx` over `folders.ts`), over folders the test serves
 // (`FolderListing`, the machine's reads as plain functions): a listing whose read failed is shown failed, never empty,
 // and stays failed until its Retry, which reads the folder again and shows its rows; a byte of an upload under way
-// renders its card alone, never the tree's other rows; and a file's or a folder's row drags as its mention.
+// renders its card alone, never the tree's other rows; a history step keeps the listings (the pane's own screen); and a
+// file's or a folder's row drags as its mention.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
@@ -10,14 +11,16 @@ import type { MachineId } from "@earendil-works/p4/v1/environments";
 import { mentionPart } from "@earendil-works/p4/v1/mentions";
 import { ids } from "@earendil-works/p4/v1/testing";
 import { type PageStandIns, pageStandIns } from "@earendil-works/p4/v1/testing/page";
+import { navigate } from "@earendil-works/p4/v1/web";
 import { droppedMentions } from "@earendil-works/p4/v1/web/mentions";
 import { fireEvent, waitFor } from "@testing-library/dom";
 import { useEffect, useState } from "react";
 import { dragData } from "../../../test/drag-data.ts";
 import { entry, servedFolders } from "../../../test/folder-stand-in.ts";
-import type { FileEntry } from "../contract.ts";
+import { type FileEntry, FolderListing } from "../contract.ts";
 import { FileMention } from "../file-mention.ts";
 import { FilesTree } from "../files-tree.tsx";
+import { PaneScreen, useListings } from "../folders.ts";
 import type { Upload, UploadState, Uploads } from "../uploads.ts";
 
 const pi = ids.workspace("pi");
@@ -43,16 +46,25 @@ function Tree({
 			expanded={shown}
 			machine={machine}
 			onExpanded={setShown}
-			onFiles={NOTHING}
 			onKeep={NOTHING}
 			onOpen={NOTHING}
-			onUpload={NOTHING}
 			root={root}
-			uploads={uploads}
+			sending={{ uploads, onUpload: NOTHING, onFiles: NOTHING }}
 			workspace={pi}
 		/>
 	);
 }
+
+/** Folder `/r` listed as the history entry's screen (a picker's way), drawing nothing. */
+function HistoryListing() {
+	useListings(pi, machine, ROOT, false);
+	return null;
+}
+
+const ROOT = ["/r"];
+
+/** A Files pane's own screen, as the pane gives it. */
+const PANE = "pi.files.pane:test";
 
 /** `uploads` standing as `states`, with no action. */
 const uploadsOf = (uploads: readonly Upload[], states: ReadonlyMap<number, UploadState>): Uploads => ({
@@ -102,6 +114,35 @@ describe("the Files pane's tree", () => {
 		await page.screen.findByText("a.txt");
 		await new Promise((turn) => setTimeout(turn, 100));
 		assert.deepEqual(asked, ["entries /r", "entries /r"]);
+		assert.deepEqual(page.errors, []);
+	});
+
+	// Mario: a tab shown in another group of the session's area (a history step) drew the tree again from loading.
+	it("keeps its listings across a history step: lists as the pane's own screen, never the history entry's", async () => {
+		await open(async (path) => [entry(path, "a.txt", "file")]);
+		page.render(
+			<>
+				<PaneScreen value={PANE}>
+					<Tree expanded={[]} root="/r" uploads={uploadsOf([], new Map())} />
+				</PaneScreen>
+				<HistoryListing />
+			</>,
+		);
+		await page.screen.findByText("a.txt");
+		// A listing held anew from here waits. A listing of the history entry's beside the tree is held anew at the step:
+		// once it is, the tree's would have been too, in the same commit.
+		page.frames.gate(FolderListing.name);
+		navigate("/elsewhere");
+		await waitFor(() =>
+			assert.ok(page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === FolderListing.name)),
+		);
+		const held = page.frames.held().flatMap((frame) => (frame.kind === "hold" ? [frame.params] : []));
+		assert.ok(
+			held.every((params) => !params.includes(PANE)),
+			`no listing of the pane's held anew: ${held.join(" ")}`,
+		);
+		assert.ok(page.screen.queryByText("a.txt") !== null, "its rows kept");
+		page.frames.release();
 		assert.deepEqual(page.errors, []);
 	});
 

@@ -8,8 +8,8 @@
 // (found from the agents' rows on the caller's places' paths and below, never every session: its reads counted), newest
 // first or by name from what is searched (only those the reader may name match a name). A party's put-ins are read one
 // at a time, the first that offers it ending the walk. A party the picker never offered (no such session's agents,
-// person or group) is refused at its turn. After random commits a fresh search of every open picker equals a fresh
-// `offeredTo` over the same caches. "inviteGroup" offers the groups managed at or above the workspace whose manager
+// person or group) is refused at its turn; a group a workspace manages is offered only at or below it. After random
+// commits a fresh search of every open picker equals a fresh `offeredTo` over the same caches. "inviteGroup" offers the groups managed at or above the workspace whose manager
 // check the caller passes (an owner also `people`'s).
 
 import assert from "node:assert/strict";
@@ -22,6 +22,7 @@ import {
 	type GroupId,
 	type ManagedBy,
 	matchesWords,
+	NO_TIME,
 	type P4Principal,
 	type Party,
 	type PartyKey,
@@ -43,6 +44,7 @@ import { AgentsPicker, PickerList } from "../../src/things/lists.ts";
 import { inviteGroupRows } from "../../src/things/picker.ts";
 import { thingsPlugin } from "../../src/things/plugin.ts";
 import { roleAt } from "../../src/things/role-at.ts";
+import { usableAt } from "../../src/things/role-rows.ts";
 import { NO_PARENT } from "../../src/things/tables.ts";
 import type { World as Engine } from "../../src/things/world.ts";
 import { collected } from "../until.ts";
@@ -265,6 +267,23 @@ describe("whom the picker offers", () => {
 		);
 	});
 
+	it("offers a workspace's group only at or below it, though the caller meets it with a role elsewhere", async () => {
+		// The role row a pick writes would be refused there (`groupOutsideSubtree`): a page offers nothing it refuses.
+		const a = await plain(pi, "A");
+		const b = await plain(pi, "B");
+		const ann = await person("Ann", a, b);
+		await give(a, ann.party, "admin");
+		await give(b, ann.party, "admin");
+		const crew = await store.makeGroup({ name: "Crew", managedBy: { kind: "workspace", workspace: a } }, context);
+		await give(a, { kind: "group", group: crew }, "viewer");
+		await picking(ann.principal, { workspace: a }, async (held) => {
+			assert.deepEqual(labels(held.rows()), ["Ann", "Ann", "Crew"], "Crew offered at A, which manages it");
+		});
+		await picking(ann.principal, { workspace: b }, async (held) => {
+			assert.deepEqual(labels(held.rows()), ["Ann", "Ann"], "Crew not offered at B");
+		});
+	});
+
 	// A party present where the caller sees people is present at one of the places the rule reads by key.
 	it("offers by keyed reads a party come down from above, put in where the caller sees people, or come down below a private put-in to the caller's place", async () => {
 		const team = await plain(pi, "Team");
@@ -399,6 +418,26 @@ describe("the agents' picker", () => {
 					partyKey({ kind: "agent", session: sessionOf(s) }),
 				].sort(),
 				"S's agents through their row in P, High's from Global; Elsewhere's not",
+			);
+		});
+	});
+
+	// Astra, ERNDL-1551 step 2: an elevation is an Admin row there; the picker read role rows only.
+	it("lists an agent elevated at a Private place, as that place's Admin sees it", async () => {
+		const p = await plain(pi, "P");
+		const q = await plain(pi, "Q");
+		const kim = await person("Kim", p);
+		await give(p, kim.party, "admin");
+		const c = await plain(p, "C");
+		await store.setPrivate({ workspace: c, private: true }, context);
+		const s = await session(q, "S", 1);
+		const agents = { kind: "agent", session: sessionOf(s) } as const;
+		await store.elevate({ workspace: c, party: agents, until: NO_TIME, by: BY }, context);
+		await picking(kim.principal, { workspace: c, purpose: "agents" }, async (held) => {
+			assert.deepEqual(
+				held.rows().map(({ partyKey: key }) => key),
+				[partyKey(agents)],
+				"S's agents through their elevation at C",
 			);
 		});
 	});
@@ -1118,13 +1157,22 @@ function offeredTo(caller: Caller): ReadonlySet<PartyKey> {
 		if (rules.roleAt(who, workspace).role === "none") continue;
 		const walk = rules.walkOf(workspace)!;
 		for (const key of named) {
-			const alone = roleAt({ own: key, groups: [] }, walk, (at, party) =>
-				c.roles.get({ at: at as WorkspaceId, partyKey: party as PartyKey }),
-			);
+			const alone = roleAt({ own: key, groups: [] }, walk, {
+				row: (at, party) => c.roles.get({ at: at as WorkspaceId, partyKey: party as PartyKey }),
+				elevated: rules.elevatedStep,
+			});
 			if (alone.role !== "none") offered.add(key);
 		}
 	}
 	return offered;
+}
+
+/** Whether party `key` may have a role row at `at`: anyone but a group a workspace manages off `at`'s path. */
+function usableHere(key: PartyKey, at: WorkspaceId): boolean {
+	const party = partyOf(key);
+	if (party.kind !== "group") return true;
+	const group = engine.c.groups.get({ group: party.group });
+	return group === undefined || usableAt(engine.c, at, group.managedBy);
 }
 
 /** The groups `workspace` manages (a put-in there offers them). */
@@ -1233,8 +1281,9 @@ async function randomRun(t: TestContext, seed: number, writes: number): Promise<
 	) => {
 		for (const { caller, at, picker, agents } of held) {
 			const expected = new Set([...offeredTo(caller), ...ownGroups(at)]);
-			// A party no longer there has no row (its label is gone): compared among the parties that exist.
-			const want = [...expected].filter(labelled).sort();
+			// A party no longer there has no row (its label is gone): compared among the parties that exist; a group a
+			// workspace manages only at or below it (its role row is refused elsewhere).
+			const want = [...expected].filter((key) => labelled(key) && usableHere(key, at)).sort();
 			await picker.search("");
 			await agents.search("");
 			const people = (await picker.all()).map(({ partyKey }) => partyKey);

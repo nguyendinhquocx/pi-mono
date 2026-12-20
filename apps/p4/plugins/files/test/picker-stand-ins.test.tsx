@@ -65,6 +65,7 @@ function served(m: Machine): readonly StandIn[] {
 				(_params, _principal, _admitted, self) =>
 					({
 						...Object.fromEntries(memberNames(Files).methods.map((name) => [name, refused])),
+						access: constant({ kind: "use" }),
 						home: self.follow(async () => {
 							asked.push("home");
 							return { value: { kind: "found", home: "/h", scratch: "/h/.scratch" }, detach: () => {} };
@@ -74,7 +75,7 @@ function served(m: Machine): readonly StandIn[] {
 							return answer(m.info[path]);
 						},
 					}) as never,
-				{ admit: () => constant(allow({})) },
+				{ admit: () => constant(allow({ access: "use" })) },
 			),
 	};
 	return [files, servedFolders((path) => answer(m.entries[path]), asked)];
@@ -174,12 +175,12 @@ describe("the pickers on stand-ins", () => {
 	it("keeps the rows More added across a change of language, More reading nothing", { timeout: 15_000 }, async () => {
 		const names = Array.from({ length: PAGE + 1 }, (_, at) => `d${String(at).padStart(3, "0")}`);
 		await open({ info: {}, entries: { "/h": names.map((name) => entry("/h", name, "directory")) } }, [
-			"translations-de",
+			"translations",
 		]);
 		page.render(
 			<FolderPickerSheet frame="inline" machine={machine} onClose={NO_CLOSE} onPick={pick} workspace={pi} />,
 		);
-		await page.user.click(await page.screen.findByText("More"));
+		await page.user.click(await page.screen.findByText("Load more"));
 		const last = names.at(-1)!;
 		await page.screen.findByText(last);
 		page.behavior.setLanguage("de");

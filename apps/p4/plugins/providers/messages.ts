@@ -21,7 +21,6 @@ function lifetime(seconds: number): string {
 /** The providers plugin's texts, by key. */
 export const messages = providersPlugin.messages({
 	en: {
-		modelProviders: "Model providers",
 		modelProvider: "Model provider",
 		tickRead: "See",
 		tickUse: "Use",
@@ -40,6 +39,7 @@ export const messages = providersPlugin.messages({
 		signInAgain: "Sign in again",
 		finishSignIn: "Finish signing in first.",
 		models: "Models",
+		hideModels: "Hide models",
 		noModels: "No models for this account.",
 		/** A model provider whose models can't be listed now (its provider's module won't load, say). */
 		modelsUnlisted: "Its models can't be listed right now.",
@@ -47,7 +47,7 @@ export const messages = providersPlugin.messages({
 		modelsRefreshedLabel: "Models last refreshed",
 		refreshedAt: (at: number) => formatTime(at, REFRESHED),
 		notRefreshedYet: "Not yet",
-		refreshModels: "Refresh",
+		refreshModels: "Refresh models",
 		refreshFailed: "Couldn't refresh the models. Try again later.",
 		noCatalog: "This provider's models aren't refreshed here.",
 		// The prompt cache settings.
@@ -101,16 +101,15 @@ export const messages = providersPlugin.messages({
 		noAttempt: "That attempt to sign in isn't yours, was used, or ran out. Try signing in again.",
 		notInSession: "Nothing of this session is given to you.",
 		modelsUnavailable: "The models here aren't given to you.",
-		notPresent: "You are not in this workspace.",
-		notOffered: "This model is not offered here.",
+		notPresent: "You aren't in this workspace.",
+		notOffered: "This model isn't offered here.",
 		signInFirst: "Sign in to this provider again.",
-		providersLine: "The model providers the sessions here sign in to for models.",
 		// A provider's configuration refused (`check-config.ts`, `compose.ts`): fields and rules, never a value.
 		checkName: "Not a provider name: 1 to 200 characters, no control characters.",
 		checkSchema: (problem: string) => `Not pi's provider entry: ${problem}`,
-		checkOauthIgnored: "OAuth sign-ins are made in the app: oauth is not applied.",
+		checkOauthIgnored: "OAuth sign-ins are made in the app: oauth isn't applied.",
 		checkAppKeys: "Set the key with Sign in, and headers in their rows: not in the configuration.",
-		checkAdminLiteral: 'A key in a file every user of this machine can read: use "$NAME" or "!command" instead.',
+		checkAdminLiteral: 'A key in a file anyone on this machine can read: use "$NAME" or "!command" instead.',
 		checkModelTwice: (at: number) => `Model ${at} is listed twice.`,
 		checkModelKey: "A model or an override takes no key: set it on the provider.",
 		checkModelHeaders: "A model's headers take plain values: a variable or a command goes on the provider.",
@@ -151,7 +150,20 @@ export const messages = providersPlugin.messages({
 		keeperWaiting: "Its provider can't be loaded now: kept as it was.",
 		keptPending: "Its entry in models.json isn't in force now: see `pi-roam config check`.",
 		configNoLongerFits: "Its configuration no longer fits: edit it as JSON.",
-		// A provider's configuration in its Settings (`config-sheets.tsx`).
+		// A provider's configuration in its Settings (`config-sheets.tsx`), under its heading.
+		connection: "Connection",
+		advanced: "Advanced",
+		retryRead: "Reload values",
+		savedReadFailed: "Saved, but the updated values couldn't be loaded.",
+		details: "Details",
+		copied: "Copied",
+		signInNeeded: "Sign-in required",
+		loading: "Loading…",
+		positiveInteger: "Enter a whole number above 0.",
+		requiredName: "Enter a name.",
+		removeModelHint: (name: string) => `Remove ${name} from this provider for everyone who uses it?`,
+		removeHeaderHint: (name: string) =>
+			`Requests to this provider will no longer include the configured ${name} header.`,
 		address: "Address",
 		providerDefault: "Provider default",
 		addressHint: "Requests go here instead of the provider's own address. Empty: the provider's own.",

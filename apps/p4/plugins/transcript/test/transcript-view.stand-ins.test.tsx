@@ -42,7 +42,7 @@ it("renders committed replies and neutral request status even with the ask refus
 		{
 			sessions: [{ session: deploy, name: "Deploy fix" }],
 			query: `?session=${deploy}`,
-			builtIns: ["things", "translations-de"],
+			builtIns: ["things", "translations"],
 			serve: [
 				{
 					serve: (host) =>
@@ -102,7 +102,7 @@ it("renders committed replies and neutral request status even with the ask refus
 	assert.doesNotMatch(document.body.textContent!, /serverOnly|only-on-disk/);
 	assert.ok(answer.closest("[data-transcript-user]") === null, "the reply has no attributed sender");
 	world.page.behavior.setLanguage("de");
-	await world.page.screen.findByText("Anfrage abgeschlossen");
+	await world.page.screen.findByText("Anfrage erledigt");
 	assert.deepEqual(world.page.errors, []);
 });
 
@@ -194,6 +194,11 @@ function userRows(): { align: string | null; label: string | null; sender: strin
 		sender: row.querySelector("[data-transcript-sender]")?.textContent ?? null,
 		said: [...row.querySelectorAll("p")].map((p) => p.textContent).join(" "),
 	}));
+}
+
+/** The note in message `row`'s bubble (a queued run's), or `null`. */
+function noteOf(row: Element | undefined): string | null {
+	return row?.querySelector("[data-transcript-note]")?.textContent ?? null;
 }
 
 describe("the transcript on page stand-ins", () => {
@@ -351,7 +356,7 @@ describe("the transcript on page stand-ins", () => {
 			"each by its author, from the harness's record",
 		);
 		assert.ok(
-			[...document.querySelectorAll("[data-transcript-user]")].at(-1)?.textContent?.includes("Queued"),
+			noteOf([...document.querySelectorAll("[data-transcript-user]")].at(-1))?.includes("Queued"),
 			"the queued one with its note",
 		);
 		assert.deepEqual(w!.page.errors, []);
@@ -369,9 +374,7 @@ describe("the transcript on page stand-ins", () => {
 		const rows = () =>
 			[...document.querySelectorAll("[data-transcript-user]")].map((row) => ({
 				said: [...row.querySelectorAll("p")].map((p) => p.textContent).join(" "),
-				note:
-					[...row.children].find((e) => /Queued/.test(e.textContent ?? "") && e.querySelector("p") === null)
-						?.textContent ?? null,
+				note: noteOf(row),
 				align: row.getAttribute("data-align"),
 			}));
 		// Once the page knows its reader (`Me`): before, every person's message is the reader's.
@@ -383,7 +386,7 @@ describe("the transcript on page stand-ins", () => {
 				{ said: "Leo two", note: "Queued (follow-up)", align: "start" },
 				{ said: "mine", note: "Queued (follow-up)", align: "end" },
 			],
-			"a note at the end of each sender's run",
+			"a note on the last of each sender's run",
 		);
 		assert.deepEqual(w!.page.errors, []);
 	});
@@ -453,7 +456,7 @@ describe("the transcript on page stand-ins", () => {
 		w!.page.frames.release();
 		assert.deepEqual(
 			skeleton,
-			{ role: "progressbar", label: "Loading the conversation", bubbles: 3, answers: 3 },
+			{ role: "progressbar", label: "Loading the conversation…", bubbles: 3, answers: 3 },
 			"the skeleton: a progress bar of three questions and answers",
 		);
 		await gone("[data-transcript-loading]");

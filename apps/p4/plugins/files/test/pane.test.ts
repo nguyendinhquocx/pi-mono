@@ -43,6 +43,7 @@ import {
 	filesWorld,
 	holdCall,
 	lists,
+	movedPiece,
 	noErrors,
 	PANE,
 	pick,
@@ -262,7 +263,7 @@ describe("the Files pane on a desktop", { skip: BROWSER_SKIP }, () => {
 			await showing(w, join(w.dir, "src"));
 			await settledArea(page);
 			await page.browser.click(`[data-files-crumb=${JSON.stringify(w.dir)}]`);
-			await at(page, address(w.path, piece(w, w.dir)));
+			await at(page, address(w.path, movedPiece(w, w.dir)));
 			await showing(w, w.dir);
 			await page.browser.back();
 			await at(page, address(w.path, piece(w, join(w.dir, "src"))));
@@ -896,6 +897,37 @@ describe("uploads in the Files pane", { skip: BROWSER_SKIP }, () => {
 				true,
 				"a link at the name is asked about",
 			);
+			noErrors(w);
+		} finally {
+			await w.close();
+		}
+	});
+});
+
+describe("the Files pane for a reader without Use", { skip: BROWSER_SKIP }, () => {
+	// Review: a saved address naming a link into the session's folder (`shortcut`, to `src/docs`) was judged by its
+	// spelling, sent back to the working folder with the outside line.
+	it("Files opens a linked folder by its resolved spot", async () => {
+		const w = await filesWorld(DESKTOP, "participant");
+		try {
+			const { page } = w;
+			const docs = join(w.dir, "src", "docs");
+			await page.open(address(w.path, piece(w, join(w.dir, "shortcut"))));
+			await showing(w, docs);
+			await lists(w, "guide.md");
+			assert.equal(
+				await page.browser.evaluate<boolean>(`document.querySelector("[data-files-outside]") === null`),
+				true,
+				"no outside line",
+			);
+			assert.equal(
+				await page.browser.evaluate<boolean>(
+					`document.querySelector(${JSON.stringify(`[data-files-crumb="${join(w.dir, "src")}"]`)}) !== null && document.querySelector(${JSON.stringify(`[data-files-crumb="${w.dir}"]`)}) === null`,
+				),
+				true,
+				"the crumbs go up to the session's folder, no further",
+			);
+			await at(page, address(w.path, piece(w, join(w.dir, "shortcut"))));
 			noErrors(w);
 		} finally {
 			await w.close();

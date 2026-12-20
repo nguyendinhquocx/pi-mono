@@ -1,13 +1,11 @@
-// The MCP server's Settings face: its status line (`McpServerStatus`) and its Settings part (`McpServerSettings`).
-// The sign-in's rows are the server's own while it has an HTTP address, its steps in place under them. A server signed in through a sign-in
-// source (Radius's) offers Reconnect alone: its address and sign-in are the source's. A server kept from an mcp.json file
-// (`kept`) shows how it is reached read only (the face's kept line says where it is set); its alias, sign-in and
-// Reconnect stay.
-// Tools comes first, then connection actions and Configuration. One Save action applies the edited transport and alias.
+// MCP server Settings: status, tools, connection actions and configuration. One Save writes the alias and transport.
+// A config file fixes the transport but leaves the alias, sign-in and Reconnect available. A managed server instead
+// uses its source's address and sign-in, with a link to Radius Settings when the reader can open it.
 
 import { Button, Chip, CodeSnippet, CopyButton, Form, Notice, Stack, Text } from "@earendil-works/elanor-react";
-import type { Context, KeptFrom } from "@earendil-works/p4/v1";
+import { type Context, type KeptFrom, PI_WORKSPACE, type WorkspaceId } from "@earendil-works/p4/v1";
 import type { AttemptId } from "@earendil-works/p4/v1/auth";
+import { RadiusAccount, messages as radiusMessages } from "@earendil-works/p4/v1/radius";
 import {
 	type Access,
 	type Action,
@@ -15,30 +13,31 @@ import {
 	ErrorLine,
 	InputRow,
 	LogoutIcon,
+	PlugConnectIcon,
 	RefreshIcon,
 	RowHeading,
 	RowList,
 	RowNote,
-	SheetFrame,
+	RowSheet,
 	TextRow,
 	type ThingSettingsProps,
 	useAction,
+	useLinks,
 	useMessages,
 	useMessageText,
-	useSheet,
+	useThings,
 	useWatch,
+	useWorkspace,
 	ValueRow,
 } from "@earendil-works/p4/v1/web";
 import { memo, useCallback, useMemo, useState } from "react";
 import type { McpServerId, McpServerKind, McpStatus, McpTool, McpTransport } from "./contract.ts";
 import { messages } from "./messages.ts";
 import { asksSignIn, MCP_FLOW, sameTransport, statusProblem } from "./own.ts";
+import styles from "./server-settings.module.css";
 import { type SignInAsk, SignInRow } from "./sign-in-row.tsx";
 import { checkedTransport, draftOf, nameOf } from "./transport-draft.ts";
 import { TransportFields, TransportRows } from "./transport-fields.tsx";
-
-/** The tools' sheet. */
-const TOOLS_SHEET = "tools";
 
 /** The status line under the server's name: see the file's head. */
 export function McpServerStatus({ held }: ThingSettingsProps<typeof McpServerKind>) {
@@ -50,8 +49,6 @@ export function McpServerStatus({ held }: ThingSettingsProps<typeof McpServerKin
 }
 
 const statusSemantics = {
-	connected: "positive",
-	connecting: "neutral",
 	signIn: "warning",
 	failed: "negative",
 } as const;
@@ -59,17 +56,29 @@ const statusSemantics = {
 /** A connection's status in one line, with its tool count when connected. */
 export function StatusLine({ status, count }: { readonly status: McpStatus["kind"]; readonly count: number }) {
 	const { t } = useMessages(messages);
+	if (status === "connecting" || status === "connected") {
+		return (
+			<Text data-mcp-status={status}>
+				<span aria-hidden="true" className={styles.dot} data-status={status} />
+				{status === "connected" ? t("connectedTools", count) : t("connecting")}
+			</Text>
+		);
+	}
 	return (
 		<Chip.Root data-mcp-status={status} density="compact" semantic={statusSemantics[status]} variant="soft">
-			<Chip.Label>{status === "connected" ? t("connectedTools", count) : t(status)}</Chip.Label>
+			<Chip.Label>{t(status)}</Chip.Label>
 		</Chip.Root>
 	);
 }
 
+// Read exposes the source's label, not its server-side ID. Match the registered message, not translated text.
+// `kept` identifies a config file, not a sign-in source.
+const RADIUS_SOURCE = radiusMessages.message("mcpSource");
+
 /** The Settings part: see the file's head. */
 export function McpServerSettings({ thing, held, readOnly, kept }: ThingSettingsProps<typeof McpServerKind>) {
 	const { t } = useMessages(messages);
-	const sheet = useSheet();
+	const [showTools, setShowTools] = useState(false);
 	const read = held.can.read;
 	const status = useWatch(read?.status);
 	const tools = useWatch(read?.tools);
@@ -92,13 +101,18 @@ export function McpServerSettings({ thing, held, readOnly, kept }: ThingSettings
 				<ValueRow
 					data={{ "data-mcp-tools-open": "" }}
 					label={t("tools")}
-					onChoose={() => sheet.open(TOOLS_SHEET)}
+					onChoose={() => setShowTools(true)}
 					value={String(tools.length)}
 				/>
 			</RowList>
 			<ConnectionNotice status={status} />
 			{source === undefined || source === null ? null : (
-				<RowNote data={{ "data-mcp-source": "" }}>{t("signedInThrough", text(source.label))}</RowNote>
+				<>
+					<RowNote data={{ "data-mcp-source": "" }}>{t("managedBy", text(source.label))}</RowNote>
+					{source.label.namespace === RADIUS_SOURCE.namespace && source.label.key === RADIUS_SOURCE.key ? (
+						<GlobalRadius />
+					) : null}
+				</>
 			)}
 			{edit === undefined || source === undefined || (source === null && configuration === null) ? null : (
 				<ConnectionActions
@@ -136,12 +150,41 @@ export function McpServerSettings({ thing, held, readOnly, kept }: ThingSettings
 					)}
 				</Stack>
 			)}
-			{sheet.isOpen(TOOLS_SHEET) ? (
-				<SheetFrame onClose={sheet.close} title={t("tools")}>
-					<ToolList tools={tools} />
-				</SheetFrame>
+			{showTools ? (
+				<RowSheet
+					Icon={PlugConnectIcon}
+					line={<StatusLine count={tools.length} status={status.kind} />}
+					onClose={() => setShowTools(false)}
+					title={t("tools")}
+				>
+					{() => <ToolList tools={tools} />}
+				</RowSheet>
 			) : null}
 		</Stack>
+	);
+}
+
+/** A shared server can be visible outside Global. Only list accounts for readers present there. */
+function GlobalRadius() {
+	const hold = useWorkspace(PI_WORKSPACE, ["info"]);
+	const info = hold.kind === "ready" ? hold.held.data.info : undefined;
+	return info?.present === true ? <OpenRadius pi={info.workspace} /> : null;
+}
+
+/** The Global listing only returns the Radius account if this reader can open it. */
+function OpenRadius({ pi }: { readonly pi: WorkspaceId }) {
+	const { t } = useMessages(radiusMessages);
+	const links = useLinks();
+	const accounts = useThings(pi, { kind: RadiusAccount });
+	const account = accounts.kind === "ready" ? accounts.rows[0] : undefined;
+	return account === undefined ? null : (
+		<RowList>
+			<ValueRow
+				data={{ "data-mcp-account": "" }}
+				label={t("openSettings")}
+				href={links.href({ kind: "thing", workspace: pi, thing: account.thing }, { kind: "settings" })}
+			/>
+		</RowList>
 	);
 }
 

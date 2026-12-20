@@ -26,15 +26,16 @@ import {
 	type Watchable,
 	withAbortSignal,
 } from "@earendil-works/p4/v1";
-import { type PublicAddress, WebSocket } from "@earendil-works/p4/v1/server";
+import { WebSocket } from "@earendil-works/p4/v1/server";
 import type { RadiusAccessValue } from "./contract.server.ts";
 import type { RemoteStatus } from "./contract.ts";
 import type { StoredForward } from "./device-forwards.ts";
+import { shellPageOf } from "./gateway.ts";
 import type { Principal } from "./identity.ts";
 import { messages } from "./messages.ts";
 import { problemOf, redacted } from "./problems.ts";
 import { connectTo, RelayDial } from "./relay-dial.ts";
-import { addressesOf, originsOf, type RemoteOrigins } from "./relay-origins.ts";
+import { addressesOf, originsOf, type RadiusAddresses, type RemoteOrigins } from "./relay-origins.ts";
 import type { Channel, ChannelSink } from "./remote-channel.ts";
 import { type ForwardCaller, forwardRoute, type LinkForward } from "./remote-forward.ts";
 import { httpChannel, type ResponsePass, textAnswer } from "./remote-http.ts";
@@ -75,7 +76,7 @@ export type LinkParts = {
 	/** Takes the forwards' origins the relay named at a connect. */
 	origins(origins: RemoteOrigins): void;
 	/** Takes the Pi's addresses at Radius the relay named at a connect (none named: none taken). */
-	addresses(addresses: PublicAddress): void;
+	addresses(addresses: RadiusAddresses): void;
 	/** Told at each connect, once the host socket is open, with the server id it connected as and the name it carried. */
 	connected(server: string, name: string): void;
 	/** The admissions p4 signed in, which its answer to a joining channel of that id takes. */
@@ -546,11 +547,11 @@ class HostLink implements ChannelSink {
 		this.#channels.clear();
 	}
 
-	/** The Pi's page in the Radius shell (the shell resolves an organization's id as its slug), `null` without one. */
+	/** The Pi's page in the Radius shell, `null` without one. */
 	#shellUrl(): string | null {
 		const shell = this.#parts.shell;
 		const { owner, server } = this.#connected;
-		return shell === undefined ? null : `${shell}/pi/${encodeURIComponent(owner.organization)}/${server}`;
+		return shell === undefined ? null : shellPageOf(shell, owner.organization, server);
 	}
 }
 

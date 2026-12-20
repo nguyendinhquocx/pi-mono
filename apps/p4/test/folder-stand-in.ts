@@ -113,7 +113,7 @@ export function servedFolders(
 						refresh: (args, ctx) => source.refresh(args, ctx),
 					};
 				},
-				{ admit: () => constant(allow({})) },
+				{ admit: () => constant(allow({ access: "use" })) },
 			);
 		},
 	};

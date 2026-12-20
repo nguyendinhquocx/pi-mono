@@ -5,15 +5,15 @@
 // ("Change folder"), the machine and the base folder: the project's folder in a group of its own, then Scratch folder,
 // Home with the home's full path, the person's recent folders there and Browse…; once Backspace removes the base
 // folder's chip, words search below the home (Backspace editing the query, the remaining chips kept); a path typed
-// lists its folder's subfolders under "Use", the arrows and Tab going into the highlighted
-// one (its path typed), Enter on "Use ~/code/" picking it and closing the menu (its entry traversed back), the pill
-// then naming the folder below the home ("~/code", no machine on This device), its full path its description and, on
-// a desktop, its tooltip; Browse… lists the subfolders of the folder shown; Backspace in the empty field takes the
-// base folder's chip away, then the machine's (the machines), then the page (the root page, the field focused again),
-// Escape closing the menu whole; a recent folder below the base shows by its relative path and picks at a press,
-// and so does Scratch folder ("a scratch folder"); the project's own folder, offered first in a group of its own,
-// picks it back ("Change folder" again); on a phone Back closes the menu, the address kept.
-// Screenshots of each state go to `SHOTS`. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
+// lists its folder's subfolders under "Use" (a path not there after them as "Create"), the arrows and Tab going into
+// the highlighted one (its path typed), Enter on "Use ~/code/" picking it and closing the menu (its entry traversed
+// back), the pill then naming the folder below the home ("~/code", no machine on This device), its full path its
+// description and, on a desktop, its tooltip; Browse… lists the subfolders of the folder shown; Backspace in the empty
+// field takes the base folder's chip away, then the machine's (the machines), then the page (the root page, the field
+// focused again), Escape closing the menu whole; a recent folder below the base shows by its relative path and picks at
+// a press, and so does Scratch folder ("a scratch folder"); the project's own folder, offered first in a group of its
+// own, picks it back ("Change folder" again); on a phone Back closes the menu, the address kept. Screenshots of each
+// state go to `SHOTS`. Skipped without `P4_BROWSER_TESTS=1` and `CHROMIUM_BIN`.
 
 import assert from "node:assert/strict";
 import { mkdir } from "node:fs/promises";
@@ -86,6 +86,7 @@ async function press(browser: Browser, key: Key): Promise<void> {
 type Key = { readonly key: string; readonly code: string; readonly keyCode: number; readonly commands?: string[] };
 
 const DOWN: Key = { key: "ArrowDown", code: "ArrowDown", keyCode: 40 };
+const UP: Key = { key: "ArrowUp", code: "ArrowUp", keyCode: 38 };
 const TAB: Key = { key: "Tab", code: "Tab", keyCode: 9 };
 const BACKSPACE: Key = { key: "Backspace", code: "Backspace", keyCode: 8, commands: ["deleteBackward"] };
 
@@ -212,6 +213,24 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 					new RegExp(`Home${home}`),
 					"Home with the home's full path",
 				);
+				await browser.settled("[data-command-close]");
+				const field = await browser.box("[data-command-menu] input");
+				const close = await browser.box("[data-command-close]");
+				const first = await browser.box("[data-command-chip]");
+				assert.ok(
+					Math.abs(close.y + close.height / 2 - (field.y + field.height / 2)) < 1,
+					"Close stays beside the query",
+				);
+				if (viewport.phone) {
+					assert.ok(field.width > viewport.width / 2, "the folder chips leave room to type a path");
+					assert.ok(first.y + first.height <= field.y, "the chips sit above the field");
+				} else {
+					assert.ok(
+						first.x + first.width < field.x &&
+							Math.abs(first.y + first.height / 2 - (field.y + field.height / 2)) < 1,
+						"chips precede the desktop query",
+					);
+				}
 				await browser.screenshot(join(SHOTS, `location-${name}-2-page.png`));
 				// Search below the home: code/pi is outside the project's notes folder.
 				await press(browser, BACKSPACE);
@@ -224,9 +243,12 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				await is(page, QUERY, "");
 				await is(page, CHIPS, "page:Change folder|own:This device");
 				await browser.type("[data-command-menu] input", "~/co");
-				await is(page, ROWS, "Use ~/co|~/code");
-				await is(page, HIGHLIGHTED, "Use ~/co");
+				// No ~/co: the folder its start names first, the path's Create after it.
+				await is(page, ROWS, "~/code|Create ~/co");
+				await is(page, HIGHLIGHTED, "~/code");
 				await press(browser, DOWN);
+				await is(page, HIGHLIGHTED, "Create ~/co");
+				await press(browser, UP);
 				await is(page, HIGHLIGHTED, "~/code");
 				await press(browser, TAB);
 				await is(page, QUERY, "~/code/");
@@ -277,9 +299,11 @@ describe("the folder picker", { skip: BROWSER_SKIP }, () => {
 				await browser.click(PILL);
 				await browser.wait(OPEN);
 				await browser.settled('[data-command-row="Scratch folder"]');
+				assert.match(await textOf(page, '[data-command-row="Scratch folder"]'), /New per session/);
 				await browser.click('[data-command-row="Scratch folder"]');
 				await browser.wait(CLOSED);
 				await is(page, PILL_TEXT, "a scratch folder");
+				await describedAs(page, "A new empty folder, made for each session");
 				// The project's own folder again, from its group: no pill, "Change folder" back.
 				await browser.click(PILL);
 				await browser.wait(OPEN);

@@ -8,9 +8,10 @@
 // file whole. A folder's entries are a list of their own (`FolderListing`, one per screen: the folder read once while
 // followed, read again after an upload landed in it or at `refresh`), what a shown path names a followed object
 // (`FileShown`: an upload landing on it shows). A followed read that fails answers why as its value (`ReadFailure`),
-// with a `refresh` to read again. For a person with Use on the machine there (the machine rule), live:
-// no Files kind, no ticks of its own. The routes' paths are the plugin's own (`own.ts`): others get the addresses from
-// `Files`. The MIME types file names say are a registry any plugin adds to (`FileTypes`, `fileTypes`), on the server
+// with a `refresh` to read again. For a person the machine's ticks there let in, live: one with Use reaches the whole
+// machine, one with Read only the place's folders and its uploads folder (`access` says which; the server checks every
+// path after following its links: `@earendil-works/p4/v1/server/files`). No Files kind, no ticks of its own. The
+// routes' paths are the plugin's own (`own.ts`): others get the addresses from `Files`. The MIME types file names say are a registry any plugin adds to (`FileTypes`, `fileTypes`), on the server
 // (the download route's types) and on the page (the File pane's foot).
 
 import {
@@ -42,7 +43,7 @@ import { MachineId } from "@earendil-works/p4/v1/environments";
 import { PlacedFilePath } from "./file-mention.ts";
 import { filesPlugin } from "./plugin.ts";
 
-// The plugin's message catalog, for translations (`translations-de`).
+// The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
 
 /** A full path on a machine as typed (`TypedPath`: either system's spelling), a file's or a folder's. */
@@ -127,6 +128,24 @@ export const FolderRead = union([
 /** How a folder listing's read stands (see `FolderRead`). */
 export type FolderRead = Static<typeof FolderRead>;
 
+/**
+ * What a person reaches on the machine as `Files.access` shows it: all of it (`use`), or only `folders` (`read`: full
+ * paths as the machine spells them, the place's folders, sorted, then the place's uploads folder).
+ */
+export const FilesReach = union([obj({ kind: lit("use") }), obj({ kind: lit("read"), folders: arr(str()) })]);
+
+/** What a person reaches on the machine (see `FilesReach`). */
+export type FilesReach = Static<typeof FilesReach>;
+
+/**
+ * What `Files`, `FolderListing` and `FileShown` admit a person with: their access, from the machine's ticks at the
+ * place alone (`placeAccess`); for Read the objects read the place's folders themselves, at each use.
+ */
+export const FilesAdmitted = obj({ access: oneOf("use", "read") });
+
+/** What a person is admitted with (see `FilesAdmitted`). */
+export type FilesAdmitted = Static<typeof FilesAdmitted>;
+
 /** A file's content: its text (at most `FILES_TEXT_MAX` bytes of UTF-8), or only its size (it must be downloaded). */
 export const FileContent = union([
 	obj({ kind: lit("text"), text: str(), size: int({ min: 0 }) }),
@@ -173,6 +192,15 @@ export const FilesCompleted = obj({
 	partial: bool(),
 });
 
+/**
+ * What of a folder's path isn't there (`Files.nearestFolder`): the names below the nearest folder that is, on the way
+ * to it, in order (none: the folder is there).
+ */
+export const NearestFolder = obj({ missing: arr(str()) });
+
+/** What of a folder's path isn't there (see `NearestFolder`). */
+export type NearestFolder = Static<typeof NearestFolder>;
+
 /** What a completion found (see `FilesCompleted`). */
 export type FilesCompleted = Static<typeof FilesCompleted>;
 
@@ -193,23 +221,31 @@ export const FILES_TEXT_MAX = 1024 * 1024;
 export const FILES_PAGE = 200;
 
 /**
- * One machine's files as a person reaches them from `workspace`: for a person with Use on `machine` there, live (Use
- * withdrawn ends the hold), else denied with the machine rule's message. Every path is placed first: full, resolved
- * through links.
+ * One machine's files as a person reaches them from `workspace`: for a person with Use or Read on `machine` there,
+ * live (both withdrawn end the hold), else denied with the machine rule's message. Every path is placed first: full,
+ * resolved through links; for Read it must then be in the place's folders or its uploads folder, else it is refused
+ * (`outsideFolders`), and `upload`, `makeFolder` and `nearestFolder` are refused (`viewOnly`, `makeNeedsUse`;
+ * `attach` lands a message's file all the same). A change of what the person reaches (a role, the place's folders)
+ * admits them afresh.
  */
 export const Files = filesPlugin.remote("files", {
 	// 2: `search`; 3: `complete`; 4: `page`; 5: `attach`; 6: `home` followed state (no method), a folder's entries a
 	// `FolderListing` of its own; 7: paths in either system's spelling (`FilePath`: a Windows one too), `folder`,
 	// `complete`'s placed folder; 8: `search`'s `only` (folders alone, a location picker's search); 9: `home`'s
-	// `scratch`. An older holder gets `contract_mismatch` (a page from before reloads).
-	version: 9,
+	// `scratch`; 10: `access`, the admission's reach; 11: `makeFolder`, `nearestFolder`. An older holder gets
+	// `contract_mismatch` (a page from before reloads).
+	version: 11,
 	params: { workspace: WorkspaceId, machine: MachineId },
 	hostAddress: () => Server(),
-	// An admitted person's admission carries no data.
-	admission: obj({}),
+	admission: FilesAdmitted,
 	state: {
 		/** The machine's home folder, resolved: read once while followed, again at `refresh` (a failure is its value). */
 		home: whileFollowed(HomeRead),
+		/**
+		 * What the person reaches on the machine (`FilesReach`): Read's folders then the place's uploads folder, read
+		 * from the machine once while followed (its first read failing: the folders alone).
+		 */
+		access: whileFollowed(FilesReach),
 	},
 	methods: {
 		/** Reads the machine's home folder again (a Retry after a failure). */
@@ -219,6 +255,18 @@ export const Files = filesPlugin.remote("files", {
 		 * location's folder (a picked one); refused when it is missing or no folder.
 		 */
 		folder: method(obj({ path: FilePath }), FolderPath),
+		/**
+		 * Folder `path` made, with every missing folder on its way (one there already kept as it is), then placed as
+		 * `folder` places it: a location picker's Create. Refused for Read (`makeNeedsUse`), for a path full by another
+		 * system than the machine's (`notFullPath`), and where the machine can't make it (a file on its way, no
+		 * permission).
+		 */
+		makeFolder: method(obj({ path: FilePath }), FolderPath),
+		/**
+		 * What of folder `path` isn't there (`NearestFolder`): what a `makeFolder` of it would make. Refused as
+		 * `makeFolder` is for Read, and where the nearest entry there is no folder (a file, a link leading nowhere).
+		 */
+		nearestFolder: method(obj({ path: FilePath }), NearestFolder),
 		/** What `path` names, resolved through links (never `symlink`): a one-off probe (a link's target, a place). */
 		info: method(obj({ path: FilePath }), FileEntry),
 		/**
@@ -276,7 +324,9 @@ export const FILES_UPLOAD_MAX = 2 * 1024 * 1024 * 1024;
  * `Files` is. The folder is read whole once while the list is followed and kept for every screen of it, read again
  * after an upload landed in it or at `refresh` (a Retry, a refresh asked): a change made otherwise shows at the next
  * read. `entries` shows `FILES_PAGE` at first, `more` adds as many (no read); `status` says how the read stands, a
- * failure with its words (so a holder never takes a failed read for an empty folder), and `refresh` reads again.
+ * failure with its words (so a holder never takes a failed read for an empty folder), and `refresh` reads again. For
+ * Read, a folder outside the place's folders and its uploads folder, or one whose path is no placed one (a link), fails
+ * its read with `outsideFolders` and lists nothing; the place's folders changing reads it again.
  */
 export const FolderListing = filesPlugin.remote("folder", {
 	// 2: a path in either system's spelling (`FilePath`: a Windows one too); 3: `hidden`.
@@ -290,8 +340,7 @@ export const FolderListing = filesPlugin.remote("folder", {
 		screen: str({ max: 200 }),
 	},
 	hostAddress: () => Server(),
-	// An admitted person's admission carries no data.
-	admission: obj({}),
+	admission: FilesAdmitted,
 	state: { entries: listOf(FolderEntry), status: whileFollowed(FolderRead) },
 	methods: {
 		/** Adds the next `FILES_PAGE` entries to the list. */
@@ -304,15 +353,15 @@ export const FolderListing = filesPlugin.remote("folder", {
 /**
  * What path `path` of one machine names, as a person reaches it from `workspace`, resolved through links: `entry`,
  * read while followed, again when an upload landed on it or at `refresh`; a path that names nothing, or a machine out
- * of reach, is its failure with its words. Admitted as `Files` is.
+ * of reach, is its failure with its words. Admitted as `Files` is; for Read, a path outside the place's folders and its
+ * uploads folder (its links followed) fails with `outsideFolders`, read again when the place's folders change.
  */
 export const FileShown = filesPlugin.remote("file", {
 	// 2: a path in either system's spelling (`FilePath`: a Windows one too).
 	version: 2,
 	params: { workspace: WorkspaceId, machine: MachineId, path: FilePath },
 	hostAddress: () => Server(),
-	// An admitted person's admission carries no data.
-	admission: obj({}),
+	admission: FilesAdmitted,
 	state: { entry: whileFollowed(ShownEntry) },
 	methods: {
 		/** Reads what the path names again. */

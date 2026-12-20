@@ -28,6 +28,7 @@ import {
 	type WorkspaceId,
 } from "@earendil-works/p4/v1";
 import { hashToken, matchesHash, newToken } from "@earendil-works/p4/v1/server";
+import type { Asks } from "./access-rules.ts";
 import type { Reads } from "./caches.ts";
 import { callerOf } from "./callers.ts";
 import { allOf, type Checked, type CheckIn, type Permission, shareCheck } from "./checks.ts";
@@ -36,7 +37,7 @@ import type { Caller, Source } from "./contract.ts";
 import { NO_GROUP, NO_PERSON, partyKey, sourceKey } from "./contract.ts";
 import type { InviteUses } from "./lists.ts";
 import { messages } from "./messages.ts";
-import { type InviteId, Invites, NO_TARGET, type PeopleTables, type PeopleWrites } from "./people.ts";
+import { type InviteId, Invites, linkOpen, NO_TARGET, type PeopleTables, type PeopleWrites } from "./people.ts";
 import { outsideSubtree, type RoleWrites, usableAt } from "./role-rows.ts";
 import { higherRole, type Rung } from "./rungs.ts";
 import { type Changes, pathOf, Roles, type Tables } from "./tables.ts";
@@ -147,9 +148,9 @@ export class InviteWrites {
 	/**
 	 * Ends link `invite`, made at `workspace` (`invalid` for one made elsewhere, or none), at once: a newcomer it marked
 	 * mid-sign-in is refused at their spend; with `removePeople`, the role rows it wrote and the group memberships it
-	 * added go too (index `by_source`), and the persons the link made of whom nothing else is left go with them, their
-	 * sign-ins ended (the link retired for the write's cleanup, `Cleanup.settle`: an automated source's rule). A person
-	 * who came through it but existed before keeps their account.
+	 * added go too (index `by_source_party`, in its order), and the persons the link made of whom nothing else is left
+	 * go with them, their sign-ins ended (the link retired for the write's cleanup, `Cleanup.settle`: an automated
+	 * source's rule). A person who came through it but existed before keeps their account.
 	 */
 	async revoke(
 		tx: Tx,
@@ -162,7 +163,10 @@ export class InviteWrites {
 		tx.delete(this.#t.invites, { invite: row.invite });
 		if (!removePeople) return null;
 		const key = sourceKey({ kind: "invite", invite: row.invite });
-		const written = query(Roles).where((r) => eq(r.sourceKey, key));
+		// Index `by_source_party` in its order: each page of the link's rows a seek, no sort.
+		const written = query(Roles)
+			.where((r) => eq(r.sourceKey, key))
+			.orderBy((r) => r.partyKey, "asc");
 		for await (const { at, partyKey: party } of tx.rows(this.#t.roles, written))
 			tx.delete(this.#t.roles, { at, partyKey: party });
 		tx.deleteWhere(this.#t.groupMembers, (m) => eq(m.sourceKey, key));
@@ -345,13 +349,29 @@ export function inviteRefusal(
 	if (group === undefined) return;
 	const row = c.groups.get({ group });
 	if (row === undefined) throw invalid("args", `things: no group ${group}`);
-	if (!usableAt(c, workspace, row.managedBy)) throw outsideSubtree({ kind: "group", group }, workspace);
+	if (!usableAt(c, workspace, row.managedBy)) throw outsideSubtree({ kind: "group", group });
 }
 
-/** Throws why link `invite` may not be revoked in `workspace`: no link of that id made there. */
-export function revokeRefusal(c: Reads, { workspace, invite }: { workspace: WorkspaceId; invite: string }): void {
-	if (c.invites.get({ invite: invite as InviteId })?.workspace !== workspace)
-		throw invalid("args", `things: no link ${invite} here`);
+/**
+ * Throws why link `invite` may not be revoked in `workspace`: no link of that id made there; for an agent taking its
+ * people, a link no longer open and shown (`linkNotOpen`).
+ */
+export function revokeRefusal(
+	asks: Pick<Asks, "reads" | "available">,
+	{ workspace, invite, removePeople }: { workspace: WorkspaceId; invite: string; removePeople: boolean },
+	caller: Caller | undefined,
+	now: number,
+): void {
+	const row = asks.reads.invites.get({ invite: invite as InviteId });
+	if (row?.workspace !== workspace) throw invalid("args", `things: no link ${invite} here`);
+	// An agent's revoke takes its people only while the link is open and shown, so it saw whom it removes
+	// (`InviteLink`, its `invite_link`): not one expired, used up or waiting on its newcomer's sign-in, nor one whose
+	// thing is no longer there. A person's revoke sheet cancels a newcomer mid-sign-in on purpose.
+	if (!removePeople || caller?.kind !== "agent") return;
+	if (linkOpen(row, now) && (row.target === NO_TARGET || asks.available(workspace, row.target) !== undefined)) return;
+	throw invalid("args", `things: link ${invite} is no longer open: its people can't be shown, so none are removed`, {
+		message: messages.message("linkNotOpen"),
+	});
 }
 
 /** An open link shown again (`InviteWrites.link`): the link, and its target and group, which `linkCheck` checks. */

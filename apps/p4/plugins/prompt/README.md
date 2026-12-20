@@ -10,11 +10,11 @@ of a message. Each is a configuration a place sets for the sessions below it.
   no length limit. They add up: every one from Global down reaches a session's agents, the farthest place's first,
   each place's by name, unless one is disabled at a place on the way. Any number per place; none ships.
 - **AGENTS.md files** (`pi.prompt.agents-files`, a configuration): three switches, all on unless set, for which files
-  reach the prompt: This Pi's machine (global), the session's machine (global), and From the working folder up. Pi has
+  reach the prompt: This Pi's machine (global), the session's machine (global), and Working folder and parents. Pi has
   one, seeded at Global (fixed there); a nearer one replaces it for its subtree (Override here).
-- **Skills** (`pi.prompt.skills`, a configuration): two switches, User skills and Project skills, for the skills offered
+- **Skills** (`pi.prompt.skills`, a configuration): two switches, Home folder skills and Project skills, for the skills offered
   to the agents. Seeded at Global; Override here.
-- **Prompt templates** (`pi.prompt.templates`, a configuration): two switches, User templates and Project templates,
+- **Prompt templates** (`pi.prompt.templates`, a configuration): two switches, Home folder templates and Project templates,
   for the templates a person picks with `/`. Seeded at Global; Override here. Templates never reach the agents' prompt.
 - **Skill mentions** (mention type `pi.prompt.skill`): `@` names a skill in a message, and the agent gets the skill's
   text with it.
@@ -32,8 +32,8 @@ What this plugin gives arrives in the prompt:
   `<skill name location>` with its text.
 - A message starting with `/name args` that names a template reaches you already filled in.
 
-The kinds' tools (`agent-tools.ts`), making and changing any of them only at Admin of the place (theirs on what they
-made); read them with Viewer:
+The kinds' tools (`agent-tools.ts`), making and changing any of them only at Admin of the place; read them with
+Viewer:
 - `pi__prompt__instructions`: `make({ workspace?, name, text })`, `read({ instructions })`, `write({ instructions,
   text })` (the whole text replaced: read it first).
 - `pi__prompt__agents_files`, `pi__prompt__skills`, `pi__prompt__templates`: `make({ workspace?, switches? })` (one per
@@ -45,7 +45,7 @@ The files you can write for this, on the machine you work on:
 - AGENTS.md: in `~/.config/pi` (the global file) and in each folder from `/` down to the working folder, the first of
   `AGENTS.override.md`, `AGENTS.md`, `AGENTS.MD`, `CLAUDE.md`, `CLAUDE.MD`.
 - Skills: a folder holding a `SKILL.md` (frontmatter `name`, else the folder's name; `description`, required;
-  `disable-model-invocation: true` offers it only when mentioned). User skills in `~/.config/pi/skills` and
+  `disable-model-invocation: true` offers it only when mentioned). Home folder skills in `~/.config/pi/skills` and
   `~/.agents/skills`; project skills in the working folder's `.pi/skills`, and `.agents/skills` in it and each folder
   above it up to the git root. Project ones come first; of one name the first is kept.
 - Prompt templates: the direct `.md` files of `~/.config/pi/prompts` (user) and the working folder's `.pi/prompts`
@@ -64,11 +64,10 @@ description: Cut a release: bump the version, write the changelog, tag.
 
 - A place's Settings, under Instructions ("What the agents here are told, inherited ones first."): the instructions
   in effect, each opening its editor in a sheet; it saves as you type.
-- Under AGENTS.md files, Skills and Prompt templates: the switches, each saved at once, and below them what an agent
-  there gets: in a session "This session's agent gets:" (where its main conversation works now), at a project or Global
-  "New sessions here get:" (where new sessions there start; for templates "This session offers:" and "New sessions
-  here offer:"), with each file's full path; skills and templates also list what was "Left out:" and why (no
-  description, a name taken, a name `/` can't type).
+- Under AGENTS.md files, Skills and Prompt templates, each switch saves immediately. The lists show the files, skills
+  or templates for this session (where its main conversation works now) or for new sessions (where they start at a
+  project or Global). Each file has its full path. Skills and templates show their source and list skipped files
+  separately with the reason (no description, a name taken, a name `/` can't type).
 - In the composer, `@` lists the skills where the agent works; `/` at the very start of a message lists the prompt
   templates, a pick inserting `/name ` with its arguments typed after it.
 - Disable here on AGENTS.md files, Skills or Prompt templates: none are read or offered at that place and below.
@@ -78,7 +77,13 @@ description: Cut a release: bump the version, write the changelog, tag.
 - Instructions add up; AGENTS.md files, skills and prompt templates override (the nearest one in effect applies).
 - An agent edits these only at Admin (a setup agent), since they change what agents get.
 - Skills and templates come only from the machine the conversation works on, never the server's unless that is the
-  machine. Listing them needs the machine rule: a person's Use, the agents' Work.
+  machine. Listing them needs a person's Use on the machine, or Read, or the agents' Work. With Read alone (a session's
+  Participant or Viewer) a list shows only what lies inside the place's folders: the lists of where the session works,
+  without a parent folder's AGENTS.md, the global one or a machine-wide skill or template, and nothing for the
+  machine's home or another folder; a folder whose path now leads elsewhere through a link shows as not readable (Use
+  and the agents look through it). Only Read's lists read the place's folders from `pi.files` (its `PlaceFoldersOf`),
+  so only they wait while it is off; the owner's, Use's and the agents' never do, which is why `pi.prompt` does not
+  require `pi.files`.
 - A template named `compact` is left out: `/compact` is the composer's own command. A name with a space is never
   offered. An unknown template, a file that can't be read or no machine: the text is sent as typed.
 - Not read: pi's `~/.pi/agent/skills` and `~/.pi/agent/prompts`, settings' paths, packages, ignore files.

@@ -5,6 +5,14 @@
  * only; the pane follows its own width (the side pane's body is a query container).
  */
 
+/* The pane's column: the conversation picker, a note, then what it shows. */
+.files {
+	display: flex;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-inline-size: 0;
+}
+
 .pane {
 	display: flex;
 	flex-direction: column;
@@ -100,7 +108,8 @@
 	inline-size: 100%;
 }
 
-/* A file's text as it is: its lines kept, scrolling across when long, in the code typeface. */
+/* A file's text as it is: its lines kept, scrolling across when long, in the code typeface, a tab two columns wide as
+ * everywhere code shows. */
 .text {
 	margin: 0;
 	padding-block: var(--semantic-dimension-space-padding-small);
@@ -108,6 +117,7 @@
 	font: var(--semantic-typography-code-secondary);
 	color: var(--semantic-color-text-primary);
 	white-space: pre;
+	tab-size: 2;
 }
 
 /* A text beside its line numbers: the numbers in a gutter that stays at the start as the text scrolls sideways, on the

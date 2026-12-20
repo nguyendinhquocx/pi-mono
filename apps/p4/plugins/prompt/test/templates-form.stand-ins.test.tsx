@@ -93,13 +93,13 @@ describe("the prompt templates a place's Settings list, at each place, on stand-
 				thing: thingAtPi(templates, TemplatesKind.name, ["read", "edit"]),
 				viewport,
 				serve: [
-					standIn(TemplatesKind, ({ self, answer }) => ({
+					standIn(TemplatesKind, ({ self }) => ({
 						user: () => switches.user.watch(self),
 						project: () => switches.project.watch(self),
-						set: async (args, ctx) => {
+						set: async (args) => {
 							if (args.user !== undefined) switches.user.set(args.user);
 							if (args.project !== undefined) switches.project.set(args.project);
-							return answer("set", args, ctx);
+							return null;
 						},
 					})),
 					...lists.served,
@@ -111,7 +111,7 @@ describe("the prompt templates a place's Settings list, at each place, on stand-
 									status: constant("found" as const),
 									templates: lists.at(folder).list(self, "templates").value,
 								}),
-								{ admit: () => constant(allow({ kind: ThisDevice.name })) },
+								{ admit: () => constant(allow({ kind: ThisDevice.name, within: "machine" })) },
 							),
 					},
 				],
@@ -144,19 +144,28 @@ describe("the prompt templates a place's Settings list, at each place, on stand-
 	it("lists the session's templates under the switches: name, description, argument hint, file; then those left out, `compact` the composer's own (desktop)", async () => {
 		const p = await open(SESSION);
 		assert.deepEqual(await rowLines('[data-templates-template="review"]'), [
-			"review",
+			"/review · Project templates",
 			"Reviews code.",
 			"Arguments: [focus]",
 			REVIEW,
 		]);
-		assert.deepEqual(await rowLines('[data-templates-template="commit"]'), ["commit", "Writes commits.", COMMIT]);
-		assert.equal(await heading(), "This session offers:");
+		assert.deepEqual(await rowLines('[data-templates-template="commit"]'), [
+			"/commit · Home folder templates",
+			"Writes commits.",
+			COMMIT,
+		]);
+		assert.equal(await heading(), "Templates for this session");
+		assert.deepEqual(
+			p.screen.getAllByRole("heading").map((item) => item.textContent),
+			["Templates for this session", "Skipped templates"],
+		);
+		assert.ok(p.screen.getAllByRole("switch").every((row) => row.hasAttribute("data-disabled")));
 		assert.deepEqual(await rowLines(`[data-templates-skipped="${TAKEN}"]`), [
-			TAKEN,
+			`Home folder templates · ${TAKEN}`,
 			`Its name is taken by ${REVIEW}.`,
 		]);
 		assert.deepEqual(await rowLines(`[data-templates-skipped="${COMPACT}"]`), [
-			COMPACT,
+			`Project templates · ${COMPACT}`,
 			"/compact is the composer's own command.",
 		]);
 		assert.deepEqual(
@@ -180,7 +189,35 @@ describe("the prompt templates a place's Settings list, at each place, on stand-
 		// Pi's thing is read only from the session: turned at its source.
 		switches.project.set(false);
 		await waitFor(() => assert.ok(document.querySelector("[data-templates-skipped]") === null, "nothing left out"));
-		assert.deepEqual(await rowLines('[data-templates-template="review"]'), ["review", "The user's review.", TAKEN]);
+		assert.deepEqual(await rowLines('[data-templates-template="review"]'), [
+			"/review · Home folder templates",
+			"The user's review.",
+			TAKEN,
+		]);
+		assert.equal(p.screen.getByRole("heading").textContent, "Templates for this session");
+		switches.user.set(false);
+		await rowLines('[data-templates-state="none"]');
+		assert.equal(p.screen.queryAllByRole("heading").length, 0);
+		assert.equal(document.querySelectorAll("[data-templates-template], [data-templates-skipped]").length, 0);
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("keeps showing the saved sources and their results when Edit is withdrawn", async () => {
+		const p = await open(PI, PHONE);
+		await heading();
+		p.behavior.setTicks(templates, ["read"]);
+		await waitFor(() => assert.equal(document.querySelectorAll("[data-templates-switch][data-disabled]").length, 2));
+		await p.user.click(p.screen.getByRole("switch", { name: "Home folder templates" }));
+		assert.equal(document.querySelectorAll("[data-templates-switch][data-checked]").length, 2);
+		assert.deepEqual(await rowLines('[data-templates-template="review"]'), [
+			"/review · Home folder templates",
+			"The user's review.",
+			TAKEN,
+		]);
+		assert.deepEqual(
+			p.log.calls.filter((call) => call.method === "set"),
+			[],
+		);
 		assert.deepEqual(p.errors, []);
 	});
 
@@ -190,7 +227,7 @@ describe("the prompt templates a place's Settings list, at each place, on stand-
 		it(`at Global, lists the home's templates and takes the user's out once their switch is turned off (${form})`, async () => {
 			const p = await open(PI, viewport);
 			await rowLines('[data-templates-template="commit"]');
-			assert.equal(await heading(), "New sessions here offer:");
+			assert.equal(await heading(), "Templates for new sessions");
 			assert.deepEqual(
 				listedAt(p),
 				[{ workspace: PI, machine: MACHINE, folder: HOME_FOLDER }],
@@ -203,13 +240,15 @@ describe("the prompt templates a place's Settings list, at each place, on stand-
 				[{ user: false }],
 				"the user's switch turned off",
 			);
+			await waitFor(() => assert.ok(!document.querySelector("[data-templates-switch][data-disabled]")));
+			assert.ok(!document.querySelector("[data-error-line]"));
 			assert.deepEqual(p.errors, []);
 		});
 
 		it(`lists what new sessions offer at a project, where its defaults start them (${form})`, async () => {
 			const p = await open(PROJECT, viewport);
 			await rowLines('[data-templates-template="review"]');
-			assert.equal(await heading(), "New sessions here offer:");
+			assert.equal(await heading(), "Templates for new sessions");
 			assert.deepEqual(
 				listedAt(p),
 				[{ workspace: PROJECT, machine: MACHINE, folder: WORK }],

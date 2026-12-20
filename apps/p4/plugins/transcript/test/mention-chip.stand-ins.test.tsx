@@ -3,13 +3,13 @@
 // people, the mention kind probe's cards, `test/plugins/mention-kind`): a generic chip that opens what it names is
 // named by the said words and what it is; what a person's chip is (its type's word) is no part of the message's text;
 // a mention typed after `> ` and sent is drawn as its chip in the quote (the send's parts written as the harness places
-// them); a dragged chip's address is at the Pi's public origin once the page knows it, the page's own before (the drag
+// them); a dragged chip's address is at the Pi's public base once the page knows it, the page's own before (the drag
 // never held back). In a browser (`mention-chip.test.ts`): a chip's whole label, sent and in the composer, its name, its
 // copy, its drag and the chips' one tooltip.
 
 import assert from "node:assert/strict";
 import { afterEach, describe, it } from "node:test";
-import { BACKGROUND_CONTEXT as context, PublicOrigin } from "@earendil-works/p4/v1";
+import { BACKGROUND_CONTEXT as context, PublicBase } from "@earendil-works/p4/v1";
 import { PartyMention, thingMentionType } from "@earendil-works/p4/v1/mentions";
 import type { SendPart } from "@earendil-works/p4/v1/sessions";
 import { ids } from "@earendil-works/p4/v1/testing";
@@ -42,11 +42,11 @@ afterEach(async () => {
 });
 
 /**
- * The probe's page on "Deploy fix", Leo among its people, the mention kind probe beside it, the Pi's public origin
- * `publicOrigin` (by default none), the frames from the first naming `gate` on held back; drawn.
+ * The probe's page on "Deploy fix", Leo among its people, the mention kind probe beside it, the Pi's public base
+ * `publicBase` (by default none), the frames from the first naming `gate` on held back; drawn.
  */
 async function opened(
-	options: { readonly publicOrigin?: string; readonly gate?: string } = {},
+	options: { readonly publicBase?: string; readonly gate?: string } = {},
 ): Promise<TranscriptWorld> {
 	w = await transcriptWorld(
 		{
@@ -54,7 +54,7 @@ async function opened(
 			query: `?session=${DEPLOY}`,
 			facets: [{ name: "mention-kind", facet: mentionKind }],
 			answers: ANSWERS,
-			...(options.publicOrigin === undefined ? {} : { publicOrigin: options.publicOrigin }),
+			...(options.publicBase === undefined ? {} : { publicBase: options.publicBase }),
 		},
 		context,
 	);
@@ -145,21 +145,21 @@ describe("a mention's chip on stand-ins", () => {
 			return { text: data.getData("text/plain"), href: (chip as HTMLAnchorElement).href };
 		}
 
-		it("carries its address at the Pi's public origin once known, the page's own before", async () => {
+		it("carries its address at the Pi's public base once known, the page's own before", async () => {
 			const origin = "https://pi.relay.test";
-			await opened({ publicOrigin: origin, gate: PublicOrigin.name });
+			await opened({ publicBase: origin, gate: PublicBase.name });
 			await conversation().writes.input({ author: READER, ...sent([CARD_MENTION]) }, context);
 			// Before the origin is known: the page's own address, the drag not held back.
 			const before = await dragged();
 			assert.ok(
-				w!.page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === PublicOrigin.name),
-				"the public origin's hold still held back",
+				w!.page.frames.held().some((frame) => frame.kind === "hold" && frame.contract === PublicBase.name),
+				"the public base's hold still held back",
 			);
 			assert.equal(before.text, before.href, "the page's own address");
 			assert.ok(before.text.startsWith(`${location.origin}/`), before.text);
 			w!.page.frames.release();
 			const path = new URL(before.href).pathname + new URL(before.href).search;
-			await waitFor(async () => assert.equal((await dragged()).text, `${origin}${path}`, "at the public origin"));
+			await waitFor(async () => assert.equal((await dragged()).text, `${origin}${path}`, "at the public base"));
 		});
 	});
 });

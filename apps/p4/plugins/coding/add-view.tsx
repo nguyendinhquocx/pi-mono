@@ -1,47 +1,39 @@
-// The "+" at the end of a group's tabs: side entries in plugin order, then Things here. A second page in the
-// same Elanor menu keeps a long list out of the first. The phone's strip-picker.tsx uses the same choices.
+// The "+" at the end of a group's tabs: side entries in plugin order, then the session's unopened things, then New…
+// where the reader may make a thing in the session (its add sheet; what is made opens in the area).
+// The phone's strip-picker.tsx uses the same choices and the same dot: a "+" offering a thing not open marks it in its
+// corner (`UnopenedDot`), so the person knows something of the session is hidden behind it; side entries alone don't.
 
 import { IconButton } from "@earendil-works/elanor-react";
-import type { ThingId } from "@earendil-works/p4/v1";
-import {
-	AddIcon,
-	CheckIcon,
-	ChevronLeftIcon,
-	ChevronRightIcon,
-	LayersIcon,
-	Menu,
-	useKindIcon,
-	useMessages,
-} from "@earendil-works/p4/v1/web";
+import { AddIcon, Menu, useKindIcon, useMessages } from "@earendil-works/p4/v1/web";
 import type { PaneGroupId } from "@earendil-works/p4/v1/web/layout";
-import { createContext, useContext, useState } from "react";
 import type { AddPick } from "./area-moves.ts";
-import coding from "./coding.module.css";
 import { messages } from "./messages.ts";
 import type { SidePart } from "./session-parts.ts";
-import type { SessionTabEntry, SessionTabThings } from "./session-tabs.ts";
+import type { SessionTabs, SessionTabThings } from "./session-tabs.ts";
 import styles from "./strip-picker.module.css";
 
-/** The session listing shared by the built-in desktop and phone menus, absent while empty or loading. */
-export type Inventory = Exclude<SessionTabThings, { kind: "loading" }> & { readonly open: ReadonlySet<ThingId> };
-export const ThingsHere = createContext<Inventory | undefined>(undefined);
+/** Both menus offer the same entries, unopened things and New… as the session's tabs model. */
+export type AddChoices = Pick<SessionTabs, "entries" | "things" | "make">;
 
-/** Keep the kind icon in both menus. Announce the check like the strip's unseen indicator. */
-export function useThingChoices(list: Inventory | undefined) {
-	const { t } = useMessages(messages);
-	const iconOf = useKindIcon();
-	if (list?.kind !== "ready") return [];
-	return list.rows.map(({ thing, kind, name }) => ({
-		thing,
-		name,
-		Icon: iconOf(kind),
-		check: list.open.has(thing) ? (
-			<>
-				<CheckIcon className={styles.openCheck} data-coding-open-thing="" />
-				<span className={coding.unseenLabel}>, {t("openInTab")}</span>
-			</>
-		) : undefined,
-	}));
+/** Keep the menu available on a failed listing so it can show the error. */
+export function hasAddChoices({ entries, things, make }: AddChoices): boolean {
+	return entries.length > 0 || hasThings(things) || make !== undefined;
+}
+
+function hasThings(things: SessionTabThings): boolean {
+	return things.kind === "failed" || hasUnopened(things);
+}
+
+/** Whether the choices hold a thing of the session that is not open: the "+" shows its dot then. */
+export function hasUnopened(things: SessionTabThings): boolean {
+	return things.kind === "ready" && things.rows.length > 0;
+}
+
+/** The dot in the "+"'s corner while it offers a thing not open; nothing else. */
+export function UnopenedDot({ things }: Pick<AddChoices, "things">) {
+	return hasUnopened(things) ? (
+		<span aria-hidden="true" className={styles.unopened} data-coding-add-unopened="" />
+	) : null;
 }
 
 /** Of the menu's entries (`menu`), those to offer now: each not in `open` unless it has a tab per piece. */
@@ -49,28 +41,43 @@ export function addable(menu: readonly SidePart[], open: ReadonlySet<string>): r
 	return menu.filter((entry) => entry.tabs === "each" || !open.has(entry.part));
 }
 
-/** The desktop's "+" opens from this group, or focuses a thing where it is already open. */
+/** The desktop's "+" opens a view from this group, or makes a thing that opens there (`onMake`, where `make` is). */
 export function AddViewButton({
 	group,
 	entries,
+	things,
+	make,
 	onAdd,
-}: {
+	onMake,
+}: AddChoices & {
 	readonly group: PaneGroupId;
-	readonly entries: readonly SessionTabEntry[];
 	readonly onAdd: (pick: AddPick, group: PaneGroupId) => void;
+	readonly onMake: (group: PaneGroupId) => void;
 }) {
 	const { t } = useMessages(messages);
-	const things = useContext(ThingsHere);
-	if (entries.length === 0 && !things) return null;
 	return (
 		<Menu.Root>
-			<Menu.Trigger render={<IconButton aria-label={t("addView")} data-coding-add={group} hierarchy="tertiary" />}>
+			<Menu.Trigger
+				render={
+					<IconButton
+						aria-label={t(hasUnopened(things) ? "addViewUnopened" : "addView")}
+						data-coding-add={group}
+						hierarchy="tertiary"
+					/>
+				}
+			>
 				<AddIcon />
+				<UnopenedDot things={things} />
 			</Menu.Trigger>
 			<Menu.Portal>
 				<Menu.Positioner align="start" sideOffset={4}>
 					<Menu.Popup className={styles.menu} data-coding-add-menu="">
-						<MenuChoices entries={entries} things={things} choose={(pick) => onAdd(pick, group)} />
+						<MenuChoices
+							choose={(pick) => onAdd(pick, group)}
+							entries={entries}
+							make={make === undefined ? undefined : () => onMake(group)}
+							things={things}
+						/>
 					</Menu.Popup>
 				</Menu.Positioner>
 			</Menu.Portal>
@@ -78,60 +85,54 @@ export function AddViewButton({
 	);
 }
 
-/** Mounted with the popup, so each open starts at the top. Keep the same item focused as it becomes Back. */
+/** Build the list only while the menu is open. */
 function MenuChoices({
 	entries,
 	things,
+	make,
 	choose,
-}: {
-	readonly entries: readonly SessionTabEntry[];
-	readonly things: Inventory | undefined;
+}: AddChoices & {
 	readonly choose: (pick: AddPick) => void;
 }) {
 	const { t } = useMessages(messages);
-	const [listing, setListing] = useState(false);
-	const list = listing ? things : undefined;
-	const choices = useThingChoices(list);
+	const iconOf = useKindIcon();
 	return (
 		<>
-			{!list &&
-				entries.map(({ part, title, icon: Icon }) => (
-					<Menu.Item
-						data-coding-add-item={part}
-						icon={<Icon />}
-						key={part}
-						onClick={() => choose({ kind: "part", part })}
-					>
-						{title}
-					</Menu.Item>
-				))}
-			{!list && things && entries.length > 0 && <Menu.Separator className={styles.separator} />}
-			{things && (
+			{entries.map(({ part, title, icon: Icon }) => (
 				<Menu.Item
-					aria-label={list ? t("backToAddView") : undefined}
-					closeOnClick={false}
-					data-coding-things-here=""
-					endAdornment={list ? undefined : <ChevronRightIcon />}
-					icon={list ? <ChevronLeftIcon /> : <LayersIcon />}
-					onClick={() => setListing(!list)}
-				>
-					{t("thingsHere")}
-				</Menu.Item>
-			)}
-			{list && <Menu.Separator className={styles.separator} />}
-			{list?.kind === "failed" && <Menu.Item disabled>{`${t("thingsFailed")} ${list.error}`}</Menu.Item>}
-			{choices.map(({ thing, name, Icon, check }) => (
-				<Menu.Item
-					data-coding-add-thing={thing}
-					endAdornment={check}
+					data-coding-add-item={part}
 					icon={<Icon />}
-					key={thing}
-					onClick={() => choose({ kind: "thing", thing })}
-					title={name}
+					key={part}
+					onClick={() => choose({ kind: "part", part })}
 				>
-					{name}
+					{title}
 				</Menu.Item>
 			))}
+			{entries.length > 0 && hasThings(things) && <Menu.Separator className={styles.separator} />}
+			{things.kind === "failed" && <Menu.Item disabled>{`${t("thingsFailed")} ${things.error}`}</Menu.Item>}
+			{things.kind === "ready" &&
+				things.rows.map(({ thing, kind, name }) => {
+					const Icon = iconOf(kind);
+					return (
+						<Menu.Item
+							data-coding-add-thing={thing}
+							icon={<Icon />}
+							key={thing}
+							onClick={() => choose({ kind: "thing", thing })}
+							title={name}
+						>
+							{name}
+						</Menu.Item>
+					);
+				})}
+			{make !== undefined && (entries.length > 0 || hasThings(things)) && (
+				<Menu.Separator className={styles.separator} />
+			)}
+			{make !== undefined && (
+				<Menu.Item data-coding-add-new="" icon={<AddIcon />} onClick={make}>
+					{t("newThing")}
+				</Menu.Item>
+			)}
 		</>
 	);
 }

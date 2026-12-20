@@ -61,7 +61,7 @@ const NO_CHOICES: readonly OpensWithChoice[] = [];
 
 /**
  * Opens with as a row of a Settings face (`PickRow`) over `choices` (`useOpensWithChoices`); nothing where there is
- * nothing to choose.
+ * nothing to choose. Both hosts let another pick supersede one still in flight.
  */
 export function OpensWithRow({
 	target,
@@ -94,6 +94,7 @@ export function OpensWithRow({
 				{ value: "", label: fallback },
 				...all.map((choice) => ({ value: choice.key, label: choice.label })),
 			]}
+			presentation="dropdown"
 			value={chosen}
 		/>
 	);

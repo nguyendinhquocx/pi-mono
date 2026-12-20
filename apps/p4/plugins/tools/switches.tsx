@@ -11,6 +11,7 @@ import {
 	ErrorLine,
 	type MakeProps,
 	type OverriddenStart,
+	RowHeading,
 	RowList,
 	RowNote,
 	SwitchRow,
@@ -21,7 +22,7 @@ import {
 	useOverriddenStart,
 	useWatch,
 } from "@earendil-works/p4/v1/web";
-import { LimitRow, ManageRow } from "@earendil-works/p4/v1/web/harness";
+import { LimitRow, type LimitRowProps, ManageRow } from "@earendil-works/p4/v1/web/harness";
 import { useState } from "react";
 import {
 	CODING_TOOLS,
@@ -91,6 +92,7 @@ const READ = ["disabled", "maxLines", "maxBytes"] as const;
  * with the first values), for a page test.
  */
 function MakeForm({
+	blocked,
 	onState,
 	prefill,
 	start,
@@ -112,10 +114,18 @@ function MakeForm({
 			<RowNote>{t("toolsNote")}</RowNote>
 			<ToolSwitches
 				off={fields.disabled}
-				onSwitch={(tool, on) => setFields({ ...fields, disabled: switched(fields.disabled, tool, on) })}
+				onSwitch={
+					blocked
+						? undefined
+						: (tool, on) => setFields({ ...fields, disabled: switched(fields.disabled, tool, on) })
+				}
 				row={CheckRow}
 			/>
-			<ToolLimits onChange={(change) => setFields({ ...fields, ...change })} values={fields} />
+			<ToolLimits
+				lines={{ pending: blocked, onPick: (maxLines) => setFields({ ...fields, maxLines }) }}
+				bytes={{ pending: blocked, onPick: (maxBytes) => setFields({ ...fields, maxBytes }) }}
+				values={fields}
+			/>
 		</div>
 	);
 }
@@ -129,30 +139,40 @@ export function CodingToolsSettings({ held, readOnly }: ThingSettingsProps<typeo
 	const maxLines = useWatch(held.can.read?.maxLines);
 	const maxBytes = useWatch(held.can.read?.maxBytes);
 	const edit = readOnly ? undefined : held.can.edit;
+	// Each write touches only its own field, so saves of different limits and tool flips can proceed together.
 	const action = useAction(held);
+	const lines = useAction(held);
+	const bytes = useAction(held);
 	const { t } = useMessages(messages);
 	if (off === undefined || maxLines === undefined || maxBytes === undefined) return null;
 	const editing = edit === undefined || action.pending ? undefined : edit;
 	return (
-		<Stack aria-busy={action.pending} data-tools-settings gap="xxSmall">
+		<Stack aria-busy={action.pending || lines.pending || bytes.pending} data-tools-settings gap="xxSmall">
 			<RowNote>{t("toolsNote")}</RowNote>
 			<ToolSwitches
 				off={off}
-				// One flip at a time on this page; each flips only its own tool in the store's commit (`switchTool`), so
-				// two people flipping different switches at once both hold.
 				onSwitch={
 					editing === undefined
 						? undefined
 						: (tool, on) => action.run((ctx) => editing.switchTool({ tool, on }, ctx))
 				}
 			/>
+			<ErrorLine text={action.error} />
 			<ToolLimits
-				onChange={
-					editing === undefined ? undefined : (change) => action.run((ctx) => editing.configure(change, ctx))
-				}
+				lines={{
+					pending: lines.pending,
+					error: lines.error,
+					onPick:
+						edit === undefined ? undefined : (maxLines) => lines.run((ctx) => edit.configure({ maxLines }, ctx)),
+				}}
+				bytes={{
+					pending: bytes.pending,
+					error: bytes.error,
+					onPick:
+						edit === undefined ? undefined : (maxBytes) => bytes.run((ctx) => edit.configure({ maxBytes }, ctx)),
+				}}
 				values={{ maxLines, maxBytes }}
 			/>
-			<ErrorLine text={action.error} />
 		</Stack>
 	);
 }
@@ -190,35 +210,49 @@ function ToolSwitches({
 	);
 }
 
-/** The two values read and bash return at most; read only without `onChange`. */
+/** Each limit saves independently. The make form edits both in its draft. */
+type LimitEdit = Pick<LimitRowProps, "pending" | "onPick"> & { readonly error?: string };
+
 function ToolLimits({
 	values,
-	onChange,
+	lines,
+	bytes,
 }: {
 	readonly values: CodingValues;
-	readonly onChange: ((change: Partial<CodingValues>) => void) | undefined;
+	readonly lines: LimitEdit;
+	readonly bytes: LimitEdit;
 }) {
 	const { t } = useMessages(messages);
 	return (
-		<RowList data={{ "data-tools-limits": "" }}>
-			<LimitRow
-				data={{ "data-tools-limit": "lines" }}
-				description={t("maxLinesLine")}
-				format={(lines) => t("lines", lines)}
-				label={t("maxLines")}
-				onPick={onChange === undefined ? undefined : (maxLines) => onChange({ maxLines })}
-				presets={LINES}
-				value={values.maxLines}
-			/>
-			<LimitRow
-				data={{ "data-tools-limit": "bytes" }}
-				description={t("maxBytesLine")}
-				format={(bytes) => t("kilobytes", bytes / 1024)}
-				label={t("maxBytes")}
-				onPick={onChange === undefined ? undefined : (maxBytes) => onChange({ maxBytes })}
-				presets={BYTES}
-				value={values.maxBytes}
-			/>
-		</RowList>
+		<>
+			<RowHeading>{t("outputLimits")}</RowHeading>
+			<RowList data={{ "data-tools-limits": "" }}>
+				<LimitRow
+					data={{ "data-tools-limit": "lines" }}
+					pending={lines.pending}
+					format={(lines) => t("lines", lines)}
+					label={t("maxLines")}
+					onPick={lines.onPick}
+					presets={LINES}
+					value={values.maxLines}
+				/>
+				{lines.error === undefined ? null : (
+					<li>
+						<ErrorLine text={lines.error} />
+					</li>
+				)}
+				<LimitRow
+					data={{ "data-tools-limit": "bytes" }}
+					pending={bytes.pending}
+					format={(bytes) => t("kilobytes", bytes / 1024)}
+					label={t("maxBytes")}
+					onPick={bytes.onPick}
+					presets={BYTES}
+					value={values.maxBytes}
+				/>
+			</RowList>
+			<ErrorLine text={bytes.error} />
+			<RowNote>{t("limitsNote")}</RowNote>
+		</>
 	);
 }

@@ -34,7 +34,7 @@ import { PAGE_VIEWER } from "./page-viewer.tsx";
 import { PDF_VIEWER } from "./pdf-viewer.tsx";
 import { FilePickerSheet, FolderPickerSheet } from "./picker.tsx";
 import { PICTURE_VIEWER } from "./picture-viewer.tsx";
-import { filesRoute } from "./spot.ts";
+import { filesPaneRoute, filesRoute } from "./spot.ts";
 
 export default defineFacet((host, self) => {
 	host.serve(FileViewers, {
@@ -52,8 +52,10 @@ export default defineFacet((host, self) => {
 			title: messages.message("title"),
 			icon: FolderIcon,
 			component: FilesPaneView,
-			route: filesRoute,
+			route: filesPaneRoute,
 			commands: FilesCommands,
+			// Drawing it again lists every open folder anew and drops the scroll: kept mounted while another view shows.
+			keepMounted: true,
 		}),
 		sidePart({
 			token: FilePane,

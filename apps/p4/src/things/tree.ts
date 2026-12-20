@@ -55,6 +55,7 @@ import type { Locks } from "./policy-locks.ts";
 import { outsideSubtree, type RoleWrites, usableAt } from "./role-rows.ts";
 import {
 	type Changes,
+	Elevations,
 	NO_PARENT,
 	NO_VIEW,
 	NOT_ARCHIVED,
@@ -215,7 +216,7 @@ export class TreeWrites {
 		if (line === undefined) return null;
 		if (line.parent === NO_PARENT) return invalid("args", "things: Pi is never removed");
 		tx.delete(this.#t.workspaces, { workspace });
-		changes.cut.push({ workspace, kind: line.kind });
+		changes.cut.push({ workspace, kind: line.kind, name: line.name });
 		// An archived one leaves the archive lists at and above its parent, and the pulses reading archived lines.
 		if (line.archivedAt !== NOT_ARCHIVED) {
 			changes.archivedUnder.add(line.parent);
@@ -266,12 +267,14 @@ export class TreeWrites {
 		await this.#cleanup.retireWorkspace(tx, changes, workspace);
 		for (const thing of going) await this.removeThing(tx, changes, thing);
 		tx.deleteWhere(t.roles, (r) => eq(r.at, workspace));
+		tx.deleteWhere(t.elevations, (e) => eq(e.at, workspace));
 		tx.deleteWhere(t.switches, (w) => eq(w.workspace, workspace));
 		// Its invite links: nobody can be brought into it any more (index `by_workspace`).
 		tx.deleteWhere(t.invites, (i) => eq(i.workspace, workspace));
 		// A session's id is its workspace's: the agents' rows elsewhere, if it is one (who is present there changed).
 		const agent = partyKey({ kind: "agent", session: sessionOf(workspace) });
 		tx.deleteWhere(t.roles, (r) => eq(r.partyKey, agent));
+		tx.deleteWhere(t.elevations, (e) => eq(e.partyKey, agent));
 		// Everyone's marks on it (index `by_row`).
 		tx.deleteWhere(t.marks, (m) => eq(m.row, workspace));
 		tx.delete(t.workspaces, { workspace });
@@ -329,6 +332,7 @@ export class TreeWrites {
 		const t = this.#t;
 		const { uses, from, into } = found;
 		for (const key of uses.roles) tx.delete(t.roles, key);
+		for (const key of uses.elevations) tx.delete(t.elevations, key);
 		for (const invite of uses.invites) tx.delete(t.invites, { invite });
 		tx.update(t.workspaces, { workspace }, { parent: to });
 		tx.updateWhere(
@@ -353,7 +357,7 @@ export class TreeWrites {
 		const leaving = pathOf(from)
 			.slice(0, -1)
 			.filter((at) => !staying.has(at));
-		const uses: GroupUses = { roles: [], invites: [] };
+		const uses: GroupUses = { roles: [], elevations: [], invites: [] };
 		if (leaving.length === 0) return uses;
 		const paths = new Map<WorkspaceId, WorkspacePath | undefined>();
 		const inside = async (workspace: WorkspaceId) => {
@@ -372,6 +376,12 @@ export class TreeWrites {
 					query(Roles).where((r) => eq(r.partyKey, party)),
 				)) {
 					if (await inside(await this.#placeOf(tx, row.at))) uses.roles.push({ at: row.at, partyKey: party });
+				}
+				for await (const row of tx.rows(
+					t.elevations,
+					query(Elevations).where((e) => eq(e.partyKey, party)),
+				)) {
+					if (await inside(row.at)) uses.elevations.push({ at: row.at, partyKey: party });
 				}
 				for await (const row of tx.rows(
 					t.invites,
@@ -764,7 +774,7 @@ export function moveRefusal(c: Reads, kinds: TreeKinds, { workspace, from, thing
 	for (const { party } of c.roles.index("here").get(thing).values()) {
 		if (party.kind !== "group") continue;
 		const group = c.groups.get({ group: party.group });
-		if (group !== undefined && !usableAt(c, workspace, group.managedBy)) throw outsideSubtree(party, workspace);
+		if (group !== undefined && !usableAt(c, workspace, group.managedBy)) throw outsideSubtree(party);
 	}
 }
 
@@ -772,6 +782,21 @@ export function moveRefusal(c: Reads, kinds: TreeKinds, { workspace, from, thing
 export function livesHereRefusal(c: Reads, workspace: WorkspaceId, thing: ThingId): void {
 	if (c.things.get({ thing }) === undefined || c.places.get({ thing })?.workspace !== workspace)
 		throw notHere(thing, workspace);
+}
+
+/** Whether `thing` lives in `workspace` (a thing there, of that place): what a removal or a move from there acts on. */
+export function livesAt(c: Reads, workspace: WorkspaceId, thing: ThingId): boolean {
+	return c.things.get({ thing }) !== undefined && c.places.get({ thing })?.workspace === workspace;
+}
+
+/**
+ * Whether `thing` comes down to live workspace `workspace` from above (available in the workspace above, whatever its
+ * switch here): what a switch there acts on.
+ */
+export function comesDownTo(asks: Asks, workspace: WorkspaceId, thing: ThingId): boolean {
+	const found = lineOf(asks.reads, workspace);
+	if (found.kind !== "live") return false;
+	return found.line.parent !== NO_PARENT && asks.available(found.line.parent, thing) !== undefined;
 }
 
 /**
@@ -786,8 +811,8 @@ export function switchRefusal(
 	{ workspace, item, shown }: { workspace: WorkspaceId; item: Item; shown?: boolean },
 	locks: Locks,
 ): void {
-	const line = mustBeLive(asks.reads, workspace);
-	if (line.parent === NO_PARENT || asks.available(line.parent, item.thing) === undefined)
+	mustBeLive(asks.reads, workspace);
+	if (!comesDownTo(asks, workspace, item.thing))
 		throw invalid("args", `things: ${item.thing} does not come down to ${workspace} from above`, {
 			message: messages.message("fromAboveOnly"),
 		});
@@ -810,7 +835,7 @@ export function removeRefusal(
 	caller: Caller | undefined,
 ): void {
 	const row = c.things.get({ thing });
-	if (row === undefined || c.places.get({ thing })?.workspace !== workspace) throw notHere(thing, workspace);
+	if (row === undefined || !livesAt(c, workspace, thing)) throw notHere(thing, workspace);
 	if (row.fixed) throw fixedStays(thing);
 	const kept = keptFromColumns(row);
 	if (kept !== null && caller !== undefined && caller.kind !== "server") throw keptStays(thing, kept);
@@ -837,6 +862,8 @@ const NOT_HERE = messages.message("notHere").key;
 /** The keys of the rows a move removes: role rows and invites naming a group outside its manager's subtree. */
 type GroupUses = {
 	readonly roles: { readonly at: ThingOrWorkspaceId; readonly partyKey: PartyKey }[];
+	/** Elevations of such a group: counted with its role rows (a use naming it at a place). */
+	readonly elevations: { readonly at: WorkspaceId; readonly partyKey: PartyKey }[];
 	readonly invites: InviteId[];
 };
 
@@ -859,7 +886,7 @@ const NO_USES: MovedUses = { roles: 0, invites: 0 };
 
 /** The counts of the group uses `uses` names (what a move answers and its report shows). */
 export function usesCount(uses: GroupUses): MovedUses {
-	return { roles: uses.roles.length, invites: uses.invites.length };
+	return { roles: uses.roles.length + uses.elevations.length, invites: uses.invites.length };
 }
 
 /** What a move asks for. */

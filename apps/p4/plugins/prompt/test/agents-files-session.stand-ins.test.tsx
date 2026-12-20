@@ -18,6 +18,7 @@ import { AgentsFilesSettings, FILE_SWITCHES } from "../agents-files-form.tsx";
 import { AgentsFilesList, FileOrder, type FoundFiles } from "../agents-files-list.ts";
 import { AgentsFilesKind } from "../contract.ts";
 import { HOME_FOLDER } from "../listed-location.ts";
+import type { LookStatus } from "../look-status.ts";
 import { listsByFolder } from "./list-stand-ins.ts";
 import { MACHINE, PI, PROJECT, placeStandIns, readOnlyAt, SESSION, thingAtPi, WORK } from "./place-stand-ins.tsx";
 
@@ -56,12 +57,18 @@ describe("the AGENTS.md files a place's Settings list, at each place, on stand-i
 	const open = async (
 		place: WorkspaceId,
 		viewport: Viewport,
-		options: { readonly workingFolder?: boolean; readonly global?: boolean; readonly nearer?: boolean } = {},
+		options: {
+			readonly workingFolder?: boolean;
+			readonly global?: boolean;
+			readonly nearer?: boolean;
+			readonly status?: ReturnType<typeof standInValue<LookStatus>>;
+			readonly beforeGlobal?: () => Promise<void>;
+		} = {},
 	) => {
 		const switches = {
-			serverGlobal: standInValue(true),
-			machineGlobal: standInValue(true),
-			workingFolder: standInValue(options.workingFolder ?? true),
+			serverGlobal: standInValue<boolean>(true),
+			machineGlobal: standInValue<boolean>(true),
+			workingFolder: standInValue<boolean>(options.workingFolder ?? true),
 		};
 		const global = options.global === false ? [] : [{ path: GLOBAL, source: "serverGlobal" as const, same: 0 }];
 		const foundAt = (folder: string): FoundFiles => {
@@ -84,11 +91,18 @@ describe("the AGENTS.md files a place's Settings list, at each place, on stand-i
 				...(nearer === undefined ? {} : { nearer }),
 				viewport,
 				serve: [
-					standIn(AgentsFilesKind, ({ self, answer }) => ({
+					standIn(AgentsFilesKind, ({ self }) => ({
 						serverGlobal: () => switches.serverGlobal.watch(self),
 						machineGlobal: () => switches.machineGlobal.watch(self),
 						workingFolder: () => switches.workingFolder.watch(self),
-						set: (args, ctx) => answer("set", args, ctx),
+						set: async (args) => {
+							if (args.serverGlobal !== undefined) await options.beforeGlobal?.();
+							for (const name of FILE_SWITCHES) {
+								const value = args[name];
+								if (value !== undefined) switches[name].set(value);
+							}
+							return null;
+						},
 					})),
 					...lists.served,
 					{
@@ -96,10 +110,10 @@ describe("the AGENTS.md files a place's Settings list, at each place, on stand-i
 							host.serve(
 								AgentsFilesList,
 								({ folder }, _principal, _admitted, self) => ({
-									status: constant("found" as const),
+									status: options.status?.watch(self) ?? constant("found" as const),
 									files: lists.at(folder).list(self, "files").value,
 								}),
-								{ admit: () => constant(allow({ kind: ThisDevice.name })) },
+								{ admit: () => constant(allow({ kind: ThisDevice.name, within: "machine" })) },
 							),
 					},
 				],
@@ -141,13 +155,67 @@ describe("the AGENTS.md files a place's Settings list, at each place, on stand-i
 			.filter((hold) => hold.contract === AgentsFilesList.name)
 			.map((hold) => JSON.parse(hold.params));
 
+	it("shows the session heading only with results and keeps inherited choices visible through a failed read", async () => {
+		const status = standInValue<LookStatus>("reading");
+		const p = await open(SESSION, PHONE, { status });
+		assert.equal(await line("reading", "initial read"), "Reading…");
+		assert.equal(p.screen.queryAllByRole("heading").length, 0);
+		status.set("found");
+		await p.screen.findByRole("heading", { name: "Files for this session" });
+		assert.deepEqual(await listing(WORK_FILE), [GLOBAL, WORK_FILE]);
+		status.set("failed");
+		assert.equal(await line("failed", "machine disconnected"), "The AGENTS.md files couldn't be read.");
+		assert.equal(p.screen.queryAllByRole("heading").length, 0);
+		assert.ok(!document.querySelector("[data-agents-files-files]"));
+		const rows = p.screen.getAllByRole("switch");
+		assert.deepEqual(
+			rows.map((row) => row.closest("label")?.textContent),
+			["This Pi's machine (global)", "The session's machine (global)", "Working folder and parents"],
+		);
+		assert.ok(rows.every((row) => row.hasAttribute("data-disabled") && row.hasAttribute("data-checked")));
+		assert.deepEqual(p.errors, []);
+	});
+
+	it("keeps the saved files during a pending or refused change and retries only that source", async () => {
+		const first = Promise.withResolvers<void>();
+		let attempts = 0;
+		const p = await open(PI, DESKTOP, {
+			beforeGlobal: async () => {
+				if (++attempts === 1) await first.promise;
+			},
+		});
+		await listing(GLOBAL);
+		const [global, machine, folder] = p.screen.getAllByRole("switch");
+		await p.user.click(global!);
+		await waitFor(() => assert.ok(global!.hasAttribute("data-disabled")));
+		assert.equal(machine!.hasAttribute("data-disabled"), false, "another source can still save");
+		await p.user.click(machine!);
+		await waitFor(() => assert.equal(machine!.getAttribute("aria-checked"), "false"));
+		assert.equal(global!.getAttribute("aria-checked"), "true");
+		first.reject(new Error("Refused"));
+		const refusal = () => global!.closest("li")?.nextElementSibling?.querySelector("[data-error-line]");
+		await waitFor(() => assert.ok(refusal(), "refusal by the source that failed"));
+		await p.user.click(folder!);
+		await waitFor(() => assert.equal(folder!.getAttribute("aria-checked"), "false"));
+		assert.ok(refusal(), "saving another source keeps the refusal");
+		assert.deepEqual(await listing(GLOBAL), [GLOBAL]);
+		await p.user.click(global!);
+		await line("none", "the global file leaves on retry");
+		assert.ok(!refusal());
+		assert.deepEqual(
+			p.log.calls.filter((call) => call.method === "set").map((call) => call.args),
+			[{ serverGlobal: false }, { machineGlobal: false }, { workingFolder: false }, { serverGlobal: false }],
+		);
+		assert.deepEqual(p.errors, []);
+	});
+
 	for (const viewport of [DESKTOP, PHONE]) {
 		const form = viewport.phone ? "phone" : "desktop";
 
 		it(`lists the session's files, leaving a switch's files out of the row when it is off (${form})`, async () => {
 			const p = await open(SESSION, viewport, { workingFolder: false });
 			assert.deepEqual(await listing(GLOBAL), [GLOBAL], "the working folder's file gone with its switch");
-			assert.equal(await heading(), "This session's agent gets:", "the session's heading");
+			assert.equal(await heading(), "Files for this session", "the session's heading");
 			assert.deepEqual(
 				listedAt(p),
 				[{ workspace: SESSION, machine: MACHINE, folder: WORK }],
@@ -174,7 +242,7 @@ describe("the AGENTS.md files a place's Settings list, at each place, on stand-i
 		it(`lists what new sessions get at a project, where its defaults start them (${form})`, async () => {
 			const p = await open(PROJECT, viewport);
 			assert.deepEqual(await listing(WORK_FILE), [GLOBAL, WORK_FILE], "the files");
-			assert.equal(await heading(), "New sessions here get:", "the new sessions' heading");
+			assert.equal(await heading(), "Files for new sessions", "the new sessions' heading");
 			assert.deepEqual(
 				listedAt(p),
 				[{ workspace: PROJECT, machine: MACHINE, folder: WORK }],

@@ -6,9 +6,12 @@
 // the session alone, its intro and composer in the middle of the screen, no map; on the anywhere step (`phone`) the
 // session shrunk into a phone in the middle of the screen, no map, the card filling it. The card: the step's sentence, its caption,
 // the hero's slot on a thing step (the thing big, its name under it, until it is placed, then the step's control in its
-// place; with none, the slot goes), the control. Back and Next (`nav`), Back left and Next right: on a screen wider
-// than a phone in the tour's bar, around its presses; on a phone at the top; in the session under the card. The lockup, the map and the card carry view transition
-// names: a step change (`morph`) glides them. The tour's bar (`TourBar`) at the window's bottom, End the tour in it.
+// place; with none, the slot goes), the control. Back and Next (`TourNav`), Back left and Next right: out of a talk in
+// the tour's bar, around its presses; in the session under the card. The lockup, the map and the card carry view
+// transition names: a step change (`morph`) glides them. The tour's bar (`TourBar`), End the tour in it: out of a talk
+// right under the card's room; before the first ask on the make step and on the anywhere step the frame keeps the same
+// room, unseen, the session or the phone in its middle, so the bar stands where it stands on every other step; else
+// at the window's bottom.
 
 import { Button, ButtonLink } from "@earendil-works/elanor-react";
 import { HomeApp } from "@earendil-works/p4/v1/home";
@@ -28,14 +31,14 @@ import { messages } from "./messages.ts";
 import { onboardingPlugin } from "./plugin.ts";
 import type { TourStep } from "./steps.ts";
 
-/** What the frame takes (see the file's head): the step shown, its layout, the box, the card, Back and Next. */
+/** What the frame takes (see the file's head): the step shown, its layout, the box, the card, the tour's bar. */
 export type TourFrameProps = {
 	readonly step: TourStep;
 	readonly layout: TourLayout;
 	readonly box: ReactNode;
 	readonly card: ReactNode;
-	/** Back and Next (`TourNav`; none while the session talks: they stand in it). */
-	readonly nav: ReactNode;
+	/** The tour's bar (`TourBar`) under the card's room (`null`: the page draws it at the window's bottom). */
+	readonly bar: ReactNode;
 };
 
 /**
@@ -45,33 +48,54 @@ export type TourFrameProps = {
 export type TourLayout = "page" | "talk" | "ask" | "phone";
 
 /** The frame (see the file's head). */
-export function TourFrame({ step, layout, box, card, nav }: TourFrameProps) {
+export function TourFrame({ step, layout, box, card, bar }: TourFrameProps) {
 	const talking = layout !== "page";
+	const alone = layout === "ask" || layout === "phone";
+	const body = (
+		<div className={styles.body}>
+			{alone ? null : (
+				<div className={styles.stage} data-tour-box="">
+					{box}
+				</div>
+			)}
+			<div className={styles.panel}>{card}</div>
+		</div>
+	);
 	return (
 		<div
 			className={styles.tour}
-			data-asking={layout === "ask" || layout === "phone" ? "" : undefined}
+			data-asking={alone ? "" : undefined}
 			data-phone={layout === "phone" ? "" : undefined}
 			data-talking={talking ? "" : undefined}
 			data-tour-frame={step}
 		>
-			{talking ? null : (
-				<header className={styles.head}>
-					<div className={styles.logo}>
-						<Hero />
+			{talking ? null : <Head />}
+			{alone ? (
+				// The page's room (its head and the box's and card's room, unseen), the session or the phone in its middle:
+				// the tour's bar under it stands where Back and Next stand on every other step.
+				<div className={styles.room}>
+					<div aria-hidden="true" className={styles.roomHead} data-tour-room-head="" inert>
+						<Head />
 					</div>
-				</header>
+					<div className={styles.roomRest} />
+					{body}
+				</div>
+			) : (
+				body
 			)}
-			<div className={styles.body}>
-				{layout === "ask" || layout === "phone" ? null : (
-					<div className={styles.stage} data-tour-box="">
-						{box}
-					</div>
-				)}
-				<div className={styles.panel}>{card}</div>
-				{nav}
-			</div>
+			{bar}
 		</div>
+	);
+}
+
+/** The head: Home's lockup with its tagline. */
+function Head() {
+	return (
+		<header className={styles.head}>
+			<div className={styles.logo}>
+				<Hero />
+			</div>
+		</header>
 	);
 }
 
@@ -197,7 +221,8 @@ export const EndTour: Command = {
 };
 
 /**
- * The tour's bar, fixed at the window's bottom on its own ground, in the middle (the app hides the chrome's title bar):
+ * The tour's bar on its own ground, in the middle (the app hides the chrome's title bar), at the window's bottom or under
+ * the card (see the file's head):
  * End the tour, always there: to Home, or where `end` says; Back and Next around them on a screen wider than a phone.
  * A press on End the tour leaves at once; its command (`EndTour`, Escape) asks first, a key pressed by mistake losing
  * the place, and goes the same way. A sheet or popup open over the tour is a scope of its own, so its Escape stays

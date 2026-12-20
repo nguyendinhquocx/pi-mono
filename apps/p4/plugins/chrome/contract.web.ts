@@ -8,7 +8,7 @@ import { plugin, type RouteShape } from "@earendil-works/p4/v1/web";
 import { type ComponentType, type ReactNode, useContext, useLayoutEffect } from "react";
 import { ChromeChoice, SharedPhoneBar } from "./chrome-choice.ts";
 
-// The plugin's message catalog, for translations (`translations-de`).
+// The plugin's message catalog, for translations (`translations`).
 export { messages } from "./messages.ts";
 export { Theme } from "./preferences.ts";
 export { rememberedTheme } from "./remembered-theme.ts";
@@ -63,12 +63,13 @@ export const HostNeedsSeparateBar = chromeWeb.registry<boolean, boolean>("host-n
 
 /**
  * A section of the person's own modal route: their profile (their name, role and groups), their preferences (every
- * `preferenceView`'s control, by group), their sign-ins, or a section a plugin adds under "Your preferences"
- * (`preferenceSection`), by its name.
+ * `preferenceView`'s control, by group), signing in another device (a one-time link), their sign-ins, or a section a
+ * plugin adds under "Your preferences" (`preferenceSection`), by its name.
  */
 export type MeSection =
 	| { readonly kind: "profile" }
 	| { readonly kind: "preferences" }
+	| { readonly kind: "another-device" }
 	| { readonly kind: "sign-ins" }
 	| { readonly kind: "section"; readonly name: string };
 
@@ -79,7 +80,7 @@ export type MeSection =
 export type MeRoute = { readonly kind: "start" } | MeSection;
 
 /** The modal route's own sections by their one segment, in the order it lists them. */
-const OWN: readonly Exclude<MeSection["kind"], "section">[] = ["profile", "preferences", "sign-ins"];
+const OWN: readonly Exclude<MeSection["kind"], "section">[] = ["profile", "preferences", "another-device", "sign-ins"];
 
 /** A plugin's section's name: kebab case, as every short name. */
 const SECTION_NAME = /^[a-z][a-z0-9]*(-[a-z0-9]+)*$/;
@@ -127,8 +128,11 @@ export type TitleBarEntry = { readonly id: string | undefined; readonly node: Re
  * tree order, folding into ⋯ what doesn't fit), `title` (the place the page's `TitleBarTitle` shows in: placed, or left
  * out for no title), and the chrome's own end pieces: `plugins` (the owner's Plugins chip, `null` for no status or no
  * owner), `connection` (the page's connection, empty while connected) and `account` (the person's account; in a phone
- * bar shared with the host, the menu of Home, Profile and the app's row). `BuiltIn` is the built-in view: a
- * replacement may render it with a model of its own (items left out or placed elsewhere, a piece dropped).
+ * bar shared with the host, the menu of Home, Profile and the app's row); and at its start `home`, the Pi mark, a link to
+ * Home (`null` where the app draws its own way there: an app sharing the top row or the phone bar, the coding app's
+ * rail; and in a host, the Radius shell or the macOS and Windows apps, which draws its own Home button). `BuiltIn` is
+ * the built-in view: a replacement may render it with a model of its own (items left out or placed elsewhere, a piece
+ * dropped).
  */
 export type TitleBarViewProps = {
 	readonly form: "desktop" | "phone" | "row";
@@ -137,6 +141,7 @@ export type TitleBarViewProps = {
 	readonly plugins: ReactNode;
 	readonly connection: ReactNode;
 	readonly account: ReactNode;
+	readonly home: ReactNode;
 	readonly BuiltIn: ComponentType<TitleBarViewProps>;
 };
 
@@ -149,12 +154,11 @@ export type TitleBarViewProps = {
 export const TitleBarView = chromeWeb.component<TitleBarViewProps>("title-bar-view");
 
 /**
- * What the page shows, named in the title bar after its items: its `icon`, its `title` (a heading) on the bar's text
- * baseline and a `subtitle` in the secondary colour; any content (a link to another place, a control). The title never
- * makes an item fold. A standalone phone shows `subtitle / title` on one line, omitting the subtitle and slash at
- * 11rem or less of room and the heading below 4rem. Other separate bars put the subtitle below the title, drop the
- * icon below 8rem and hide the whole title below 4rem. A shared desktop row lifts the title to fit the subtitle,
- * omitting the subtitle below 2.5rem of height. It takes its content's width up to eight large control heights (20rem)
+ * What the page shows, named in the title bar after its items: its `icon` and its `title` (a heading) centred on the
+ * bar; any content (a link to another place, a control). The title never makes an item fold. Only a standalone phone
+ * shows the `subtitle`: `subtitle / title` on one line, omitting the subtitle and slash at 11rem or less of room and
+ * the heading below 4rem. Other separate bars drop the icon below 8rem and hide the whole title below 4rem. A shared
+ * desktop row takes its content's width up to eight large control heights (20rem)
  * and truncates without either width cutoff. The shared phone bar omits the title. The latest mounted shows; with none mounted
  * the bar has no title. Not inside a hosted view, as `TitleBarItem`.
  */

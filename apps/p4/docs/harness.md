@@ -20,7 +20,9 @@ In `plugins/harness/`: `contract.ts` (`ConversationKey`, `Location`, `ModelChoic
 the agent, from `harness-part.ts` (what a part and a tool are made of): `thingHarness` and its parts' registries (`thing-harness.ts`), `thingTools` and
 `KindTools` (`thing-tools.ts`), `SessionObjects`, `defineTool`, `getThing`, `makeAsAgents`), the agents' things tools
 (`agent-tools.ts`, `open-tool.ts`, `rename-tool.ts`, `remove-tool.ts`, `archive-tool.ts`, `move-tool.ts`
-(`parent-move.ts`: a workspace's parent with Move): the places and things tools, given through `pi.harness.places`
+(`parent-move.ts`: a workspace's parent with Move), `hide-tools.ts`, `share-tools.ts`, `invite-tools.ts`,
+`group-tools.ts` (`place-with.ts`: a place's `Workspace` with the tick a tool needs; `list-reads.ts`: lists read for
+one call, a page of a paged one): the places and things tools, given through `pi.harness.places`
 (`places-kind.ts`), their cards in `web.tsx`), the agent tools pieces (`agent-tools-interface.ts`: `AgentToolsV1` and its
 heading; `tool-switches.ts`, `tool-switches-server.ts`, `tool-switches-worker.ts`, `tool-switches-page.tsx`: the block
 of a kind that only switches tools; `managed-tools.ts`, `manage-row.tsx`: the `manage` switch's part, guard and row), `shown-things.ts` (what the agents show the people viewing the session: the worker's `Shows`, which `open`
@@ -151,11 +153,11 @@ function edit() {
   no role there (`noPlace`), the kind's own `make` ("making it needs Admin there (agents)", "people only: ask a
   person", "s1 is a session, which holds no workspaces", for an `appliesOnlyBelow` kind with ": it shapes only
   workspaces made below its place" after it), and for an `override` kind (one per place) "if one lives there already,
-  change that one (find it with pi__things__workspace__things; api("<kind>") lists its tools)". End every make tool's
-  description with `MAKER_NOTE` (the maker is Admin of what it makes), and say where a `workspace` comes from with
-  `WORKSPACE_FROM`. `inEffectAt(here, workspace, Kind, ctx)` opens
-  the one in effect at a place (an Override here's prefill: what the tool is not given comes from it, the kind's first
-  values where none is).
+  change that one (find it with pi__things__workspace__things; api("<kind>") lists its tools)"; a Private workspace
+  where they aren't Admin of its parent "making it Private needs Admin there (agents)". End every make tool's
+  description with `MAKER_NOTE` (agents get no role of their own on what they make), and say where a `workspace`
+  comes from with `WORKSPACE_FROM`. `inEffectAt(here, workspace, Kind, ctx)` opens the one in effect at a place (an
+  Override here's prefill: what the tool is not given comes from it, the kind's first values where none is).
 - **Arguments are parsed JSON:** one left out is absent, never `undefined`. A make passes its input on by rest-spread
   (`execute: async ({ workspace, name, ...input }) => …`); an Override here merges `{ ...from, ...given }`.
 - **No list tool:** the agent finds things with `pi__things__workspace__things` and places with `__workspaces`. A
@@ -163,12 +165,14 @@ function edit() {
   interface (`toolsIn`): any such tool the kind's extension or its interface's installs makes it one, `thingTools`'
   verbs and a part's own `tools` alike (the model providers' `models` comes from the interface-wide part, so every
   provider row has `toolsIn: "pi__providers__model_provider"`).
-- **No rename, remove, archive or move tool per kind:** the harness's things tools' `pi__things__workspace__rename({
+- **No rename, remove, archive, move, hide or share tool per kind:** the harness's things tools' `pi__things__workspace__rename({
   name, workspace?, thing? })` and `__remove({ thing?, workspace? })` rename and delete the session (rename only), a
   place, or a thing living at a place, for every kind, `__archive({ workspace })` and `__restore({ workspace })` archive
   a place and bring it back by its id alone, and `__move({ to, workspace?, thing? })` moves a place (the session or one
   above it too) or a thing living at a place into `to`, its report read first with `__preview_move({ workspace, to })`
-  (target §6); a kind's tools leave them to it. The one exception: the agents' own session, which `__archive` refuses,
+  (target §6); `__hide` and `__show_things` hide what comes down to a place; Share is theirs too (`__roles`,
+  `__candidates`, `__set_role`, `__set_role_extra`, `__unset_role`, `__set_private`, invite links and groups: target
+  §6). A kind's tools leave all of it to them. The one exception: the agents' own session, which `__archive` refuses,
   is archived by the session kind's `pi__sessions__session__archive` once their run answered (target §9, "Archiving its
   own session").
 - **Every id parameter says where it comes from**, once in each description (one constant per file keeps the wording):
@@ -180,6 +184,10 @@ function edit() {
   | `machine` (a project's) | a row's `thing` from `pi__things__workspace__things({ kind: "pi__environments__machine" })` |
   | `under` (`workspaces`) | a row's `workspace` |
   | `to` (`move`, `preview-move`) | `pi__things__workspace__workspaces` (a row's `workspace`) |
+  | `party` (the Share tools) | `pi__things__workspace__candidates` or `__roles` (a row's `party`) |
+  | `group` | `pi__things__workspace__groups` (a row's `group`) or `__make_group`'s answer |
+  | `person` (`add_member`, `remove_member`) | a `candidates` row's party's `person`, or a `group` member's |
+  | `invite` | `pi__things__workspace__invite`'s answer or `__invites` (a row's `invite`) |
 
 ### A part (shaping)
 
@@ -190,7 +198,8 @@ with none. It is given only while the session's objects are live.
 - **`HeldThing`** is `{ thing, workspace, depth, kind, implements, ref, granted }`. `granted` is the grant as published:
   it decides what to offer. `ref` is the agent's live reference: it decides at the call.
 - **No tick, not held:** the agents need a tick on a thing to hold it: their rung there (Editor of their own session;
-  at most Participant on things from above, target §11) must reach a tick `for` agents. The party is `{ kind: "agent",
+  at most Participant on things from above, target §11, but for a kind's `here` ticks, read by Editor there) must reach
+  a tick `for` agents. The party is `{ kind: "agent",
   session }`, the session's agents (a role row, an author).
 - **No part:** `thingHarness(self, Kind)` registers a kind on the worker. A kind implementing an interface registers on
   every host. `thingHarness(self, Interface, part)` gives one part over every kind implementing it (`InterfaceHeld`).
@@ -338,15 +347,17 @@ server: its `send` is `SessionHarness.submit` with the author the server code de
 - **An object for one call:** `chord(async (ctx) => (await ctx.get(Contract, params)).method(...), context)` runs as the
   session's worker and releases what it took when it settles.
 - **Requests for people.** `pi__things__workspace__ask({ question, choices?, why?, to? })` asks eligible people in
-  this session. `__ask_role({ workspace, role, why })` asks an Admin to set the agents' role at a strict ancestor,
-  even if they already hold that rung or a higher one. A new or changed grant makes the session Private; an
-  identical direct grant is left as is. `__request({ kind, workspace?, why, prefill? })` asks someone to make a thing,
+  this session. `__ask_elevation({ workspace, why })` asks the Admins of the session or a place above it for Admin
+  there for a while (an elevation, target §11 "Elevations"): the approver chooses its end (an hour, until they take
+  it back, or later); approved outside the session it makes the session Private; the agents are told in their main
+  conversation when it ends. `__drop_elevation({ workspace })` gives one up when done. `__request({ kind, workspace?,
+  why, prefill? })` asks someone to make a thing,
   optionally by interface. Call `__request_schema({ kind })` to discover the JSON Schema for `prefill`. Suggest a
   `name` and, for a concrete kind, any known public Make fields in `input`. Each supplied field must match its full
   schema. The request stores suggestions, so keep credentials and sign-in handles out. The person reviews and edits
   the form before submitting. Each ask returns `{ request, status }` immediately. A Question's checked
-  answer goes to the asking conversation and is visible to anyone with transcript Read. Role and Make send only a
-  status update; the agent checks its current roles or reachable things through the ordinary lists. Settlement can
+  answer goes to the asking conversation and is visible to anyone with transcript Read. An elevation ask and Make send
+  only a status update; the agent checks its current roles or reachable things through the ordinary lists. Settlement can
   reach an active run as steering. `__requests({ closed?, after?, limit? })` lists session requests, and
   `__requests({ request })` reads one by id. Both return only ids, types, statuses and dates.
   `__withdraw({ request })` closes a pending request raised by this session's worker.
@@ -459,12 +470,20 @@ switchesPage(self, DocsToolsKind, {
 	title: messages.message("kindTitle"),
 	icon: DescriptionIcon,
 	makeRow: CheckRow,
-	note: messages.message("toolsNote"), // "Agents read Pi Roam's documentation and every plugin's, to learn …"
+	note: messages.message("toolsNote"), // "Agents can look up documentation for Pi Roam and its plugins."
 	hiddenLine: messages.message("toolsHidden"), // "Disabled here: agents here and below get no docs tools."
 	switches: DOCS_SWITCHES,
 	labels: { list: { label: messages.message("toolList") }, read: { label: messages.message("toolRead") } },
 });
 ```
+
+For a long list, give the first switch in each group a `heading` message alongside its `label`. Both forms use
+the same groups, with “Agents pick their own tools” in a separate group at the end. Settings shows the saved
+value and disables only the switch being saved. A refusal appears directly below that row until retry.
+Make stages all choices together and keeps its checkboxes fixed while the form submits.
+
+`switchesPage` also takes `more`, a component given the Settings part's props and drawn after the switches: the agent
+to agent kind's session inbox, shown where its thing's face is opened at a session.
 
 A tool added later is a switch more, and the switches are in the kind's schemas and its value's: the kind's next
 version (`Kind.evolve` with `switchSchemas(TOOLS)`'s `Tool` and `Disabled`: `state("disabled", Disabled)`,
@@ -477,8 +496,9 @@ each earlier version's switches, so a holder of one reads and is answered those 
 tool, and a call is checked again (its thing still the nearest, Use held, its switch on now). A section that must stay
 whatever the switches (docs' `identity`, the things tools' `where`) stays in an always-installed extension. The kind's
 own tools are always `make`, `config` (read its switches and values), `switch` (one tool on or off) and, for a kind with
-values, `configure` (the values given); made and switched by people at Editor and agents at Admin, so a session's own
-agents use the tools but don't switch them. One more switch, `manage` ("Agents pick their own tools"), gives or withholds the
+values, `configure` (the values given), and any more a `switchesTools` call gives in `own` (the agent to agent kind's
+`inbox`); its `scope: "main"` keeps them all to the main conversation; made and
+switched by people at Editor and agents at Admin, so a session's own agents use the tools but don't switch them. One more switch, `manage` ("Agents pick their own tools"), gives or withholds the
 kind's own tools where its thing is in effect (a call checks again); with nothing held they are given, so an agent may
 make the first. With every switch off, the namespace's line goes too. A kind's namespace instructions (`api()`'s) hold only
 what every tool of it needs (docs' ids); a tool's own rules go in its description, so they go with its switch and no
@@ -494,6 +514,14 @@ are a value per thing of its plugin (code mode's, context tools', port forwards'
 (coding tools, model tools, subagents). Every page opens with what the agents do with the tools ("Agents read, write
 and edit files and run commands on the machine their session works on."), one row per tool in a person's words, a line
 under a row only where there is something to know.
+
+For a numeric limit, use `LimitRow` from `/v1/web/harness` after the switches. It shows the formatted value, including
+its unit, and opens a checked list in place at both widths. Pass ascending presets; the row includes a non-preset
+current value. Put long explanations in a `RowNote` below the list so the value fits. Omit `onPick` for a read-only
+value. In Settings, show the watched value and give each limit its own `useAction(held)`: save just that field and
+use `run` with `pending` so two writes of the same field cannot land out of order. Other controls stay available
+and the trigger keeps focus. In a make form, update the draft
+instead and pass the form's `blocked` as `pending`. See `plugins/tools/switches.tsx` (`ToolLimits`).
 
 The kinds: coding tools (`pi.tools.coding`), model tools (`pi.model-tools.tools`), subagents (`pi.subagents.tools`),
 code mode (`pi.harness.codemode`), context tools (`pi.context.tools`: search, read, handoff), places and things
@@ -644,8 +672,11 @@ A subagent's tools allowlist (`SessionSettings.conversations[key].tools`, the ma
 conversation's Durable tools filter (`tool-allowlist.ts`), made from the tools installed now and again when they change
 (a namespace's tools only by its name, whole: an exact name selects only a tool the model calls, never a namespace's
 member; the subagent tools a subagent may call, `pi__subagents__tools__send`, `__answer` and `__list`, always, with
-code mode and its section, so every subagent can message the main agent and its siblings; else code mode only when the allowlist names `codemode` or a
-code-mode namespace);
+code mode and its section, so every subagent can message the main agent and its siblings; else code mode only when the
+allowlist names `codemode` or a code-mode namespace). No allowlist (`null`) is every tool the main agent has. Either way
+a tool kept to the main conversation (`scope: "main"`: the subagents' spawn, update and stop, the agent to agent tools,
+a kind's own tools so scoped) is never granted (`mainOnlyTool`), and the main agent's list of what it may give
+(`pi__subagents__tools__list`) leaves out a namespace whose tools all are;
 a one-shot subagent's reply schema (`reply`) becomes a direct `reply` tool in an extension only its conversation selects
 (`reply.ts`: the harness's base selection leaves every reply extension out), installed once and uninstalled when the
 subagent is archived; its `afterTools` hook ends the run after a round in which a `reply` call passed (the
@@ -804,11 +835,9 @@ Paths under `apps/p4/plugins/`.
 
 ## Planned (target-api §6, §13)
 
-- `pi__things__workspace__request` (target §13,
-  [ERNDL-1280 Inbox: requests](https://linear.app/earendil/issue/ERNDL-1280))
-  and `__ask_role` ([ERNDL-1551 Agents ask for a role](https://linear.app/earendil/issue/ERNDL-1551)) in the
-  harness's things tools' namespace (`pi__things__workspace`). Once they land, `getThingWith`'s refusal names them as
-  its fix (today "ask a person for a role there"), one place for every kind's tools.
+- `getThingWith`'s refusal naming `pi__things__workspace__ask_elevation` beside "ask a person for a role there", as the
+  things tools' own do (`place-with.ts`): [ERNDL-1921 Agents: a kind tool's refusal names ask_role as its fix, as the
+  things tools' do](https://linear.app/earendil/issue/ERNDL-1921).
 - A sleeping worker stops ([ERNDL-1414 The waker: sleeping workers stop, the server wakes them (takes over Durable's
   sleeps)](https://linear.app/earendil/issue/ERNDL-1414)).
 - Subagents: [sessions.md](sessions.md).

@@ -1,10 +1,16 @@
 // What the prompt plugin's server lists of a location share (`AgentsFilesList`, `SkillsList`, `TemplatesList`).
 // One server-local object per location finds what is there once for every holder, however many hold the list; each
-// list admits by the machine rule. What a look reads is watched before the look, and looked at again after each report
-// and each change of the keeper's machines. A watcher stops for good when the keeper drops its connection: the next
-// reach gives a new host, watched anew; on the same host the list stays as last found until the keeper changes. A
-// machine that can't be reached shows `failed` until the keeper's next change. The objects linger a minute after their
-// last holder, so Settings or the composer opened again finds them warm.
+// list admits by its caller's access to the machine at the place alone (`placeAccess`: Use, Work, or Read), so the
+// owner's and the agents' lists never wait on `pi.files`. For Read, a location's object is bound to the place
+// (`LookBound`): it follows the place's folders (`PlaceFoldersOf`), looks only at a placed folder (its own path, no link
+// on the way) inside them (else it fails: Read never lists what a link leads to, nor the home), and shows only what it
+// found inside them, so no path outside (a parent folder's AGENTS.md, a machine-wide skill) reaches a person with Read;
+// a location's object is kept per bound, so Use and the agents never pay for the check. What a look reads
+// is watched before the look, and looked at again after each report and each change of the keeper's machines. A
+// watcher stops for good when the keeper drops its connection: the next reach gives a new host, watched anew; on the
+// same host the list stays as last found until the keeper changes. A machine that can't be reached shows `failed`
+// until the keeper's next change. The objects linger a minute after their last holder, so Settings or the composer
+// opened again finds them warm.
 
 import {
 	type Admission,
@@ -16,6 +22,7 @@ import {
 	type Context,
 	constant,
 	deny,
+	type FolderPath,
 	type FollowObserver,
 	type KindName,
 	type NativeWatchable,
@@ -27,10 +34,11 @@ import {
 	type WorkspaceId,
 	type Writable,
 } from "@earendil-works/p4/v1";
-import { type MachineId, MachineV1 } from "@earendil-works/p4/v1/environments";
+import type { MachineId } from "@earendil-works/p4/v1/environments";
 import { callerOfPrincipal, type ExecutionEnv, givesTo } from "@earendil-works/p4/v1/server";
-import { type MachineHost, type MachineKeep, machineDenial } from "@earendil-works/p4/v1/server/environments";
-import { HOME_FOLDER } from "./listed-location.ts";
+import type { MachineHost, MachineKeep } from "@earendil-works/p4/v1/server/environments";
+import { inFolders, PlaceFoldersOf, placeAccess } from "@earendil-works/p4/v1/server/files";
+import { HOME_FOLDER, type LookWithin, NO_PLACE } from "./listed-location.ts";
 import type { LookStatus } from "./look-status.ts";
 import { promptPlugin } from "./plugin.ts";
 import type { WatchTarget } from "./project-context.ts";
@@ -59,6 +67,8 @@ export type Look<F extends { readonly kind: "found" }> = {
 	) => Promise<readonly (() => Promise<void>)[]>;
 	/** What is there; rejects when the machine can't answer. */
 	readonly look: (host: MachineHost, folder: string, context: Context) => Promise<F>;
+	/** What of `found` lies in `folders` (a look bound to a place: what a person with Read may see). */
+	readonly inside: (found: F, folders: readonly string[]) => F;
 	/**
 	 * Whether the watchers started for `covered` (the find they were started with; `undefined`: none yet) cover what
 	 * `found` reached (none given: always): a link or a root more or less asks for new ones.
@@ -72,9 +82,22 @@ export type Followed<F extends { readonly kind: "found" }> = {
 	readonly kind: KindName;
 	/** A full path (a stored location's, placed), or `HOME_FOLDER`: the host's home. */
 	readonly folder: string;
+	/** Where a look may go (see `LookBound`). */
+	readonly bound: LookBound;
 	readonly keep: NativeWatchable<MachineKeep>;
 	readonly shown: Writable<Looked<F>>;
 };
+
+/**
+ * Where a look may go: anywhere its folder leads (Use, Work), or only inside a place's folders (`folders`, followed: a
+ * person with Read), showing only what it found there.
+ */
+export type LookBound =
+	| { readonly kind: "machine" }
+	| { readonly kind: "place"; readonly folders: Watchable<readonly FolderPath[]> };
+
+/** Anywhere: one value. */
+export const ANYWHERE: LookBound = { kind: "machine" };
 
 /** Before the first look. */
 export const READING = { kind: "reading" } as const;
@@ -102,6 +125,16 @@ export async function followLocation<F extends { readonly kind: "found" }>(
 	};
 	const keeper = await at.keep.watch(ctx);
 	keeper.start(async () => poke());
+	// A place's folders: a change of them filters again (a failure: none, Read sees less).
+	let folders: readonly string[] = NONE;
+	const place = at.bound.kind === "place" ? await at.bound.folders.watch(ctx) : undefined;
+	if (place !== undefined) {
+		folders = place.value;
+		place.start(async (call) => {
+			folders = call.kind === "value" ? call.value : NONE;
+			reported();
+		});
+	}
 	let watched: Watched<F> | undefined;
 	let last: Looked<F> = READING;
 	try {
@@ -121,11 +154,14 @@ export async function followLocation<F extends { readonly kind: "found" }>(
 						changed = true;
 					}
 					if (!changed && last.kind === "found") next = last;
-					else {
+					else if (place !== undefined && !(await insideOn(host, at.folder, folders, ctx))) {
+						changed = false;
+						next = FAILED;
+					} else {
 						changed = false;
 						ctx.telemetry.metrics?.counter(LOOKS).add(1);
 						const found = await look.look(host, folder, ctx);
-						next = found;
+						next = place === undefined ? found : look.inside(found, folders);
 						if (look.sameWatch?.(watched.found, found) === false) {
 							// It reached beyond the watchers' cover (a link, a new root): new watchers, then a look
 							// again, so a change between the look and them is seen.
@@ -146,8 +182,27 @@ export async function followLocation<F extends { readonly kind: "found" }>(
 		}
 	} finally {
 		await keeper.stop();
+		await place?.stop();
 		await stop(watched);
 	}
+}
+
+/** No folders: one value. */
+const NONE: readonly string[] = [];
+
+/**
+ * Whether `folder` (a `ListedFolder`) may be looked at for a person with Read: a folder whose path is its own on `host`
+ * (no link on the way), inside `folders`; never the home.
+ */
+async function insideOn(
+	host: MachineHost,
+	folder: string,
+	folders: readonly string[],
+	context: Context,
+): Promise<boolean> {
+	if (folder === HOME_FOLDER || !inFolders(folders, folder)) return false;
+	const real = await host.env.canonicalPath(folder, context);
+	return real.ok && real.value === folder;
 }
 
 /** Counts the looks at locations (`pi.prompt.location-looks`): each one lists folders and reads files. */
@@ -214,29 +269,28 @@ export async function watchOn(
 	return started.ok ? [() => started.value.stop(BACKGROUND_CONTEXT)] : [];
 }
 
-/** A location list's admission: the machine's kind, from the server's answer. */
-export type MachineAdmission = { readonly kind: KindName };
+/**
+ * A location list's admission: the machine's kind, from the server's answer, and where its look may go (`within`:
+ * `place` for a person with Read alone).
+ */
+export type MachineAdmission = { readonly kind: KindName; readonly within: LookWithin };
 
 /**
- * A list's admission for `caller` (a person or a session's agents): the machine rule gives the machine at the workspace
- * (a person Use, the agents Work), live, with the machine's kind; else denied with the rule's message. An answer on a
- * thing that is no machine is none.
+ * A list's admission for `caller` (a person or a session's agents) on `machine` at `workspace`, live, with the
+ * machine's kind: their access there alone (`placeAccess`: a person's Use or Read, the agents' Work), else denied with
+ * the machine rule's words. Where a person with Read may look is the location's object's to keep (`LookBound`).
  */
 export function admitByMachineRule(
 	{ workspace, machine }: { readonly workspace: WorkspaceId; readonly machine: MachineId },
 	caller: Extract<Caller, { readonly kind: "person" | "agent" }>,
 	self: AdmitSelf,
 ): Watchable<Admission<MachineAdmission>> {
-	// The first admission, kept: a thing's kind never changes, and an unchanged admission re-admits nobody.
-	let admitted: Admission<MachineAdmission> | undefined;
-	return self.derive([givesTo(self, workspace, caller)], ([answers]) => {
-		// `machine` is the caller's text: an inherited property of the answers is no answer.
-		const answer = Object.hasOwn(answers, machine) ? answers[machine] : undefined;
-		const denial = machineDenial(machine, caller, answer?.implements === MachineV1.name ? answer : undefined);
-		if (denial !== undefined) return deny(denial.text, denial.message);
-		// The denial above is none only for an answer.
-		admitted ??= allow({ kind: answer!.kind });
-		return admitted;
+	const answers = givesTo(self, workspace, caller);
+	return self.derive([answers, placeAccess({ workspace, machine }, caller, self)], ([given, access]) => {
+		if (access.kind === "none") return deny(access.denial.text, access.denial.message);
+		// Not none: the access read an answer on the machine (`machine` is the caller's text: own keys only).
+		const kind = given[machine]!.kind;
+		return allow({ kind, within: access.kind === "read" ? "place" : "machine" });
 	});
 }
 
@@ -252,4 +306,19 @@ export function admitPartiesByMachineRule(
 ): Watchable<Admission<MachineAdmission>> {
 	const caller = callerOfPrincipal(principal);
 	return caller.kind === "server" ? constant(denial) : admitByMachineRule(params, caller, self);
+}
+
+/**
+ * Where a location's object bound to `place` may look on `machine` (`ListedPlace`: `""` anywhere, else the workspace a
+ * person with Read holds the list at), `self` the object's own.
+ */
+export function lookBound(place: string, machine: MachineId, self: { get: AdmitSelf["get"] }): LookBound {
+	if (place === NO_PLACE) return ANYWHERE;
+	// A list's admission puts its workspace there for Read (`listedPlace`): an id it read from its params.
+	return { kind: "place", folders: self.get(PlaceFoldersOf, { workspace: place as WorkspaceId, machine }).folders };
+}
+
+/** The place a location's object is bound to for an admission's `within` at `workspace` (see `ListedPlace`). */
+export function listedPlace(within: LookWithin, workspace: WorkspaceId): string {
+	return within === "place" ? workspace : NO_PLACE;
 }

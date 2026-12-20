@@ -38,12 +38,12 @@ import type { MakingAnswer, RegisteredHooks, WorkspaceMakingAnswer, WorkspaceThi
 import { staleConfig } from "./kept.ts";
 import type { KindFacts } from "./kind-facts.ts";
 import { type MakeRefusal, mayMake } from "./makes.ts";
-import { messages } from "./messages.ts";
+import { messages, NEEDS_RUNG } from "./messages.ts";
 import type { MadeAs, PendingMake, PendingMakesRun } from "./pending-makes.ts";
 import { makeBlock, type PolicyNow, policyRefusal } from "./policy.ts";
 import type { ThingRuns } from "./policy-compile.ts";
 import { type AsServer, checkRequirements, type Requirement, runChecks } from "./requires.ts";
-import type { Rung } from "./rungs.ts";
+import { admin } from "./rungs.ts";
 import { type Changes, NO_VIEW, opensColumnsOf } from "./tables.ts";
 import { belowRefusal, type Made, makeRefusal, makeWorkspaceRefusal, type TreeWrites } from "./tree.ts";
 import type { WorkspaceKindInfo } from "./workspace.ts";
@@ -301,6 +301,7 @@ export async function make<O extends "thing" | "workspace">(
 						allowed(store, part);
 					}
 					write.structure?.(asks.reads, made, target);
+					privateRefusal(asks, made);
 					checkRequirements(asks, answer.requires);
 				},
 			},
@@ -566,7 +567,7 @@ function mayNotMake(request: MakeRequest, why: MakeRefusal = { key: "mayNotMake"
 function refusalMessage(why: MakeRefusal): MessageData {
 	switch (why.key) {
 		case "makeNeedsRung":
-			return messages.message(NEEDS[why.rung]);
+			return messages.message(NEEDS_RUNG[why.rung]);
 		case "policyInvalid":
 		case "policyNoMake":
 		case "policyNotListed":
@@ -576,14 +577,6 @@ function refusalMessage(why: MakeRefusal): MessageData {
 			return messages.message(why.key);
 	}
 }
-
-/** The message of a make below the rung it needs: one per rung, each worded whole (translations name the rung). */
-const NEEDS = {
-	viewer: "makeNeedsViewer",
-	participant: "makeNeedsParticipant",
-	editor: "makeNeedsEditor",
-	admin: "makeNeedsAdmin",
-} as const satisfies Readonly<Record<Rung, string>>;
 
 /**
  * The commit's check for a caller over the wire (target §8): `makes` offers them the kind in the workspace, at the
@@ -597,6 +590,20 @@ function offered(request: MakeRequest, caller: Caller): Permission {
 		},
 		refusal: () => mayNotMake(request),
 	};
+}
+
+/**
+ * Refuses a Private workspace a session's agents make without Admin at its parent (target §8): rows from above stop at
+ * a Private place and agents get no maker row, so they would make a place they can't reach. The new session's own
+ * agents' Editor row is theirs, not the maker's: it counts for nothing here.
+ */
+function privateRefusal(asks: Asks, made: Made): void {
+	if (made.private !== true || made.by.kind !== "agent") return;
+	const agents = asks.who({ kind: "agent", session: made.by.session });
+	if (asks.roleAt(agents, made.workspace).role === admin) return;
+	throw forbidden(`things: making ${made.kind} Private in ${made.workspace} needs Admin there (agents)`, {
+		message: messages.message("makePrivateNeedsAdmin"),
+	});
 }
 
 /** The ordinary tree write and its structural checks, also used when a Make settles a request. */

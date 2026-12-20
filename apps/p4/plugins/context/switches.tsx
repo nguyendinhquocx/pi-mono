@@ -1,5 +1,5 @@
-// The context tools' Settings part and make form (target §18, §20 "Override here"): one switch per tool, a search's
-// default hit count, and last the harness's "Agents pick their own tools" (`manage`). A flip or a pick changes only its
+// The context tools' Settings part and make form (target §18, §20 "Override here"): one switch per tool, the harness's
+// "Agents pick their own tools" (`manage`), then a search's default hit count. A flip or a pick changes only its
 // own field in its value's transaction, so another person's change meanwhile stays. One column, desktop and phone alike.
 
 import { Stack } from "@earendil-works/elanor-react";
@@ -37,7 +37,7 @@ const LABELS = { search: "toolSearch", read: "toolRead", handoff: "toolHandoff" 
 >;
 
 /** The search hit counts offered. */
-const LIMITS = [5, 10, 20] as const;
+const LIMITS: readonly number[] = [5, 10, 20];
 
 /** The switches and values, as the form edits them. */
 type Fields = { readonly disabled: readonly ContextSwitch[]; readonly searchLimit: number };
@@ -70,8 +70,8 @@ function FromThing({ thing, ...props }: Props & { readonly thing: ThingId }) {
 }
 
 /** The make form over `start`, each change telling the frame. */
-function MakeForm({ onState, start }: Props & { readonly start: Fields }) {
-	const [fields, setFields] = useState(start);
+function MakeForm({ blocked, onState, prefill, start }: Props & { readonly start: Fields }) {
+	const [fields, setFields] = useState<Fields>({ ...start, ...prefill });
 	useMakeState(
 		onState,
 		() => ({ kind: "ready", input: { disabled: [...fields.disabled], searchLimit: fields.searchLimit } }),
@@ -80,8 +80,11 @@ function MakeForm({ onState, start }: Props & { readonly start: Fields }) {
 	return (
 		<ContextRows
 			fields={fields}
+			pending={blocked}
 			onLimit={(searchLimit) => setFields({ ...fields, searchLimit })}
-			onSwitch={(tool, on) => setFields({ ...fields, disabled: switched(fields.disabled, tool, on) })}
+			onSwitch={
+				blocked ? undefined : (tool, on) => setFields({ ...fields, disabled: switched(fields.disabled, tool, on) })
+			}
 			row={CheckRow}
 		/>
 	);
@@ -93,25 +96,26 @@ export function ContextToolsSettings({ held, readOnly }: ThingSettingsProps<type
 	const searchLimit = useWatch(held.can.read?.searchLimit);
 	const edit = readOnly ? undefined : held.can.edit;
 	const action = useAction(held);
+	const limit = useAction(held);
 	if (disabled === undefined || searchLimit === undefined) return null;
-	// One change at a time on this page; each changes only its own field in its value's transaction.
-	const editing = edit === undefined || action.pending ? undefined : edit;
 	return (
-		<Stack aria-busy={action.pending} data-context-settings gap="xxSmall">
+		<Stack aria-busy={action.pending || limit.pending} data-context-settings gap="xxSmall">
 			<ContextRows
 				fields={{ disabled, searchLimit }}
+				error={action.error}
+				limitError={limit.error}
+				pending={limit.pending}
 				onLimit={
-					editing === undefined
+					edit === undefined
 						? undefined
-						: (limit) => action.run((ctx) => editing.configure({ searchLimit: limit }, ctx))
+						: (searchLimit) => limit.run((ctx) => edit.configure({ searchLimit }, ctx))
 				}
 				onSwitch={
-					editing === undefined
+					edit === undefined || action.pending
 						? undefined
-						: (tool, on) => action.run((ctx) => editing.switchTool({ tool, on }, ctx))
+						: (tool, on) => action.run((ctx) => edit.switchTool({ tool, on }, ctx))
 				}
 			/>
-			<ErrorLine text={action.error} />
 		</Stack>
 	);
 }
@@ -121,16 +125,22 @@ function switched(off: readonly ContextSwitch[], tool: ContextSwitch, on: boolea
 	return on ? off.filter((name) => name !== tool) : [...off, tool];
 }
 
-/** The note, one switch row per tool the kind knows, the hit count and `manage`; read only without the handlers. */
+/** The note, one switch row per tool the kind knows, `manage` and the hit count; read only without the handlers. */
 function ContextRows({
 	fields,
+	error,
+	limitError,
 	onSwitch,
 	onLimit,
+	pending,
 	row: Row = SwitchRow,
 }: {
 	readonly fields: Fields;
+	readonly error?: string;
+	readonly limitError?: string;
 	readonly onSwitch: ((tool: ContextSwitch, on: boolean) => void) | undefined;
 	readonly onLimit: ((limit: number) => void) | undefined;
+	readonly pending: boolean;
 	readonly row?: typeof CheckRow;
 }) {
 	const { t } = useMessages(messages);
@@ -148,21 +158,28 @@ function ContextRows({
 						onChange={onSwitch === undefined ? undefined : (on) => onSwitch(tool, on)}
 					/>
 				))}
-				<LimitRow
-					data={{ "data-context-search-limit": "" }}
-					description={t("searchLimitLine")}
-					format={(count) => t("hits", count)}
-					label={t("searchLimit")}
-					onPick={onLimit}
-					presets={LIMITS}
-					value={fields.searchLimit}
-				/>
 				<ManageRow
 					row={Row}
 					off={fields.disabled}
 					onSwitch={onSwitch === undefined ? undefined : (on) => onSwitch(MANAGE, on)}
 				/>
+				{error === undefined ? null : (
+					<li>
+						<ErrorLine text={error} />
+					</li>
+				)}
+				<LimitRow
+					data={{ "data-context-search-limit": "" }}
+					label={t("searchLimit")}
+					format={(count) => t("hits", count)}
+					presets={LIMITS}
+					value={fields.searchLimit}
+					pending={pending}
+					onPick={onLimit}
+				/>
 			</RowList>
+			<ErrorLine text={limitError} />
+			<RowNote>{t("searchLimitLine")}</RowNote>
 		</>
 	);
 }

@@ -195,6 +195,62 @@ describe("the owner's Policy page, on stand-ins", () => {
 		});
 	}
 
+	for (const [read, expected] of [
+		["read", "No policy set"],
+		["held", "Using the last readable version of a policy file"],
+		["unreadable", "Can't read a policy file"],
+	] as const) {
+		it(`never reports success for a file with no policy (${read})`, async () => {
+			await opened(
+				true,
+				PHONE,
+				{ ...VALUES, entries: [] },
+				{
+					...REPORT,
+					layers: REPORT.layers.map((layer) => (layer.layer === "pi" ? { ...layer, read } : layer)),
+					kinds: [],
+				},
+			);
+			const status = await shown("[data-chrome-policy-status]");
+			assert.equal(status.textContent, expected);
+			assert.equal(status.getAttribute("aria-live"), "polite");
+		});
+	}
+
+	it("does not count an empty value or a kind without a restriction as policy", async () => {
+		await opened(
+			true,
+			PHONE,
+			{
+				...VALUES,
+				entries: [{ layer: "admin", key: "pi.mcp.files", fields: [], lock: null }],
+			},
+			{ ...REPORT, kinds: [{ name: ids.kind("pi.mcp.files"), problems: [] }] },
+		);
+		assert.equal((await shown("[data-chrome-policy-status]")).textContent, "No policy set");
+	});
+
+	it("reports a restriction without fields or locks as applied", async () => {
+		await opened(true, PHONE, { ...VALUES, entries: [] });
+		assert.equal((await shown("[data-chrome-policy-status]")).textContent, "All settings applied");
+	});
+
+	it("reports a lock without fields or restrictions as applied", async () => {
+		await opened(
+			true,
+			PHONE,
+			{
+				...VALUES,
+				entries: [
+					{ layer: "admin", key: "pi.mcp.files", fields: [], lock: { kind: "inForce", fields: ["machineFile"] } },
+				],
+			},
+			{ ...REPORT, kinds: [] },
+		);
+		assert.equal((await shown("[data-chrome-policy-status]")).textContent, "All settings applied");
+		assert.match((await shown("[data-chrome-policy-lock]")).textContent ?? "", /Locked: machineFile/);
+	});
+
 	for (const viewport of [DESKTOP, PHONE]) {
 		const at = viewport === DESKTOP ? "desktop" : "phone";
 		it(`shows each layer's file, entries and restrictions, counting what isn't applied (${at})`, async () => {
@@ -202,10 +258,10 @@ describe("the owner's Policy page, on stand-ins", () => {
 			assert.equal((await shown("[data-chrome-policy-status]")).textContent, "1 not applied");
 			assert.match((await shown('[data-chrome-policy-file="admin"]')).textContent ?? "", /\/etc\/pi\/pi\.json/);
 			const field = await shown('[data-chrome-policy-field="pi.mcp.files/machineFile"]');
-			assert.match(field.textContent ?? "", /Pushed/);
-			assert.match(field.textContent ?? "", /false/, "the shown value under it");
+			assert.equal(field.textContent, "pi.mcp.files › machineFile: false\nApplied");
 			const unknown = await shown('[data-chrome-policy-field="pi.mcp.files/colour"]');
 			assert.ok(!(unknown.textContent ?? "").includes("colour"), "a key the kind doesn't have unnamed");
+			assert.match(unknown.textContent ?? "", /Unknown field/);
 			assert.match(
 				(await shown('[data-chrome-policy-lock="pi.mcp.files"]')).textContent ?? "",
 				/Locked: machineFile, projectFile/,
@@ -226,6 +282,20 @@ describe("the owner's Policy page, on stand-ins", () => {
 			await opened(true, viewport, { ...VALUES, entries: VALUES.entries.slice(1) });
 			await shown('[data-chrome-policy-field="acme.lamps.dimmer/level"]');
 			assert.equal((await shown("[data-chrome-policy-status]")).textContent, "Being applied");
+		});
+
+		it(`distinguishes missing files from an applied policy (${at})`, async () => {
+			await opened(
+				true,
+				viewport,
+				{ ...VALUES, entries: [] },
+				{
+					...REPORT,
+					kinds: [],
+					layers: REPORT.layers.map((layer) => ({ ...layer, read: "absent" })),
+				},
+			);
+			assert.equal((await shown("[data-chrome-policy-status]")).textContent, "No policy set");
 		});
 
 		it(`counts a field both reports name as left out once (${at})`, async () => {

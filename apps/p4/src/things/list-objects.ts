@@ -35,6 +35,7 @@ import {
 	LocateAnswer,
 	ManagedThingsList,
 	method,
+	nul,
 	type OrderedRows,
 	obj,
 	oneOf,
@@ -45,9 +46,11 @@ import {
 	type RolePlaceRow,
 	RolePlaces,
 	type Self,
+	sessionOf,
 	str,
 	ThingId,
 	ThingsList,
+	union,
 	type Watchable,
 	WorkspaceId,
 } from "@earendil-works/p4/v1";
@@ -68,6 +71,7 @@ import {
 import { NO_WORKSPACE } from "./contract.ts";
 import type { ComputedSource } from "./list-rows.ts";
 import {
+	AgentElevationOrder,
 	type AgentPickRow,
 	AgentPickRowOrder,
 	AgentsPicker,
@@ -95,6 +99,7 @@ import {
 	PrivatePreview,
 	Query,
 	RolePlaceRowOrder,
+	SessionElevations,
 	ShareList,
 	ShareRowOrder,
 	ThingRowOrder,
@@ -104,8 +109,9 @@ import { admitOwner } from "./owner-access.ts";
 import type { InviteId } from "./people.ts";
 import { thingsPlugin } from "./plugin.ts";
 import type { PathAsker } from "./presence-paths.ts";
+import { Rung } from "./rungs.ts";
 import { idsOfText, TARGET_NAMES_CHUNK, TargetNames, TargetThingOrder, TargetWorkspaceOrder } from "./target-names.ts";
-import { PlacedAnswer, ThingPlace } from "./thing-place.ts";
+import { PlacedAnswer, PlaceNeeds, ThingPlace } from "./thing-place.ts";
 
 /** How many rows a paged list's first page and each `more` take (target §14: a page of 50). */
 export const PAGE = 50;
@@ -115,16 +121,16 @@ const From = oneOf("", "here", "above");
 
 /** The things a caller sees in a workspace (`ThingsList`), nearest last, one source per caller and filter. */
 const ThingRows = thingsPlugin.local("thing-rows", {
-	// 3: a row's `kept`. 4: a row's `blocked`.
-	version: 4,
+	// 3: a row's `kept`. 4: a row's `blocked`. 5: a row's `places`.
+	version: 5,
 	params: { workspace: WorkspaceId, callerKey: CallerKey, kind: KindName, from: From },
 	members: { rows: ThingRowOrder },
 });
 
 /** The parties with a role at a workspace, or on a thing there (`""`: none), as one caller sees them (`ShareList`). */
 const ShareRows = thingsPlugin.local("share-rows", {
-	// 2: rows without `inherited` and `whenPrivate`, with `extrasHere`.
-	version: 2,
+	// 2: rows without `inherited` and `whenPrivate`, with `extrasHere`. 3: a row's `elevation` (`ShareList` 3).
+	version: 3,
 	params: { workspace: WorkspaceId, callerKey: CallerKey, thing: ThingId },
 	members: { rows: ShareRowOrder },
 });
@@ -156,8 +162,8 @@ const AgentRows = thingsPlugin.local("agent-rows", {
 
 /** The management listing of a workspace for one caller and filter (`ManagedThingsList`). */
 const ManagedRows = thingsPlugin.local("managed-rows", {
-	// 3: a row's `kept`. 4: a row's `blocked`.
-	version: 4,
+	// 3: a row's `kept`. 4: a row's `blocked`. 5: a row's `places`.
+	version: 5,
 	params: { workspace: WorkspaceId, callerKey: CallerKey, kind: KindName, from: From },
 	members: { rows: ManagedRowOrder },
 });
@@ -244,6 +250,13 @@ const PrivateLeavingRows = thingsPlugin.local("private-leaving-rows", {
 	members: { rows: PrivateLeavingOrder },
 });
 
+/** The elevations a session's agents hold, for one caller present in the session (`SessionElevations`). */
+const SessionElevationRows = thingsPlugin.local("session-elevation-rows", {
+	version: 1,
+	params: { workspace: WorkspaceId, callerKey: CallerKey },
+	members: { rows: AgentElevationOrder },
+});
+
 /** What one party would have without its own row on one target, for one caller holding Share there (`PartyInherited`). */
 const InheritedValue = thingsPlugin.local("inherited-value", {
 	version: 1,
@@ -255,6 +268,7 @@ const InheritedValue = thingsPlugin.local("inherited-value", {
 export function serveLists(host: FacetHost<P4Principal>): void {
 	serveLocate(host);
 	servePlace(host);
+	servePlaceNeeds(host);
 	serveArchivedPlace(host);
 	serveTargetNames(host);
 	serveArchived(host);
@@ -475,8 +489,9 @@ function serveRolePlaces(host: FacetHost<P4Principal>): void {
 /** Where one target sits for one caller (`Locate`): the World's keyed answer, followed. */
 const Located = thingsPlugin.local("located", {
 	// 3: its answer's `group` placement (`Locate` 3). 4: a people row without `inherited` and `whenPrivate`, with
-	// `extrasHere` (`Locate` 4). 5: a thing row's `kept` (`Locate` 5). 6: a thing row's `blocked` (`Locate` 6).
-	version: 6,
+	// `extrasHere` (`Locate` 4). 5: a thing row's `kept` (`Locate` 5). 6: a thing row's `blocked` (`Locate` 6). 7: a
+	// thing row's `places` (`Locate` 7). 8: a people row's `elevation` (`Locate` 8).
+	version: 8,
 	params: {
 		workspace: WorkspaceId,
 		thing: ThingId,
@@ -640,6 +655,41 @@ function servePlace(host: FacetHost<P4Principal>): void {
 	);
 }
 
+/** What placing a thing of one kind at one workspace asks of one caller (`PlaceNeeds`): the World's answer, followed. */
+const PlacesNeeded = thingsPlugin.local("places-needed", {
+	version: 1,
+	params: { workspace: WorkspaceId, kind: KindName, callerKey: CallerKey },
+	members: { needs: union([Rung, nul()]) },
+});
+
+/** Serves `PlaceNeeds` on `host` over its source object `PlacesNeeded`, for a caller present at its workspace. */
+function servePlaceNeeds(host: FacetHost<P4Principal>): void {
+	host.serve(PlacesNeeded, ({ workspace, kind, callerKey: caller }, self) => {
+		const handles = self.registry(AccessHandles);
+		// As a list's source: a store object that ended ends the attachment, the next store's handle attaches again.
+		self.retryOn(handles);
+		const source = { kind: "places", workspace, thingKind: kind, asker: callerOfKey(caller) } as const;
+		return {
+			needs: self.follow<Rung | null>(
+				// The World answers a `places` source with `placesOf`'s value.
+				(observer, ctx) =>
+					attachToWorld(
+						handles,
+						async (handle) => (await handle.value(source, observer, ctx)) as FollowAttachment<Rung | null>,
+						ctx,
+					),
+			) as Watchable<Rung | null>,
+		};
+	});
+	host.serve(
+		PlaceNeeds,
+		({ workspace, kind }, principal, _admitted, self) => ({
+			needs: self.get(PlacesNeeded, { workspace, kind, callerKey: callerKey(principal) }).needs,
+		}),
+		{ admit: admitPresent },
+	);
+}
+
 /** `ThingPlace`'s state for a denied answer: no place (see `servePlace`). */
 const NOWHERE = "" as WorkspaceId;
 
@@ -787,6 +837,25 @@ function servePreviews(host: FacetHost<P4Principal>): void {
 				.value,
 		}),
 		{ admit: admitSharer },
+	);
+	host.serve(SessionElevationRows, ({ workspace, callerKey: caller }, self) => ({
+		rows: rowsOf(self, { list: "sessionElevations", workspace, asker: callerOfKey(caller) }),
+	}));
+	host.serve(
+		SessionElevations,
+		({ workspace: session }, principal, _admitted, self) => {
+			const store = self.get(ThingsStore, {});
+			const agents = { kind: "agent", session: sessionOf(session) } as const;
+			const caller = callerOfPrincipal(principal);
+			return {
+				elevations: self.list(
+					"rows",
+					self.get(SessionElevationRows, { workspace: session, callerKey: callerKey(principal) }).rows,
+				).value,
+				takeBack: ({ workspace }, ctx) => store.takeBack({ workspace, party: agents, caller }, ctx),
+			};
+		},
+		{ admit: admitPresent },
 	);
 }
 

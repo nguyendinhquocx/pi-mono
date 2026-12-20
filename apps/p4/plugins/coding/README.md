@@ -16,12 +16,12 @@ what the app shows: the rail, the start screen, a session's area, Settings and t
 - **Project view** (`pi.coding.project`): a project's own view, the start composer at the project.
 - **Pinned** (mark `pi.coding.pinned`, a person's own value on a session) and the Selection of a person's pinned
   sessions (`pi.coding.pinned-sessions`), which the rail's Pinned section lists.
-- **Commands** in Cmd+K include New session, New project…, New Thing…, Search messages…, Open settings, Open inbox,
+- **Commands** in Cmd+K include New session, New project…, New thing…, Open settings, Open Inbox,
   Pin session, Unpin session, Rename project…, Archive project, Delete project…, Restore project…, Show sidebar,
-  Hide sidebar, Show things, Hide things, Close side panel and Open row menu (Shift+F10 or the ContextMenu key on
+  Hide sidebar, Hide things, Show content, Show all things, Close side panel and Open row menu (Shift+F10 or the ContextMenu key on
   a focused rail row).
 - **Extension points** for other plugins' pages (`/v1/web/coding`; all of Pi Roam's: `pi:ui-extension-points`): rail
-  sections (use `slot: "header"` for an icon button, omit it for a group below New), row looks and menu items
+  sections (use `slot: "header"` for a labelled action below New and `slot: "body"` for a group), row looks and menu items
   (`CodingRailSections`, `CodingRailRows`, `CodingRailActions`), and the component tokens `RailView`, `RailRowView`,
   `RailFootView` (the rail's foot over its model), `SessionStripView` (a session's tabs on a phone, over
   `useSessionTabs()`, the area's tabs every part of it reads; `useDrawerSwipe` for a drawer of its own),
@@ -33,8 +33,8 @@ what the app shows: the rail, the start screen, a session's area, Settings and t
 - `make({ workspace, name, folder, machine?, model?, private? })`: a project right below `workspace` (from
   `pi__things__workspace__workspaces`). `machine` is a row's `thing` from
   `pi__things__workspace__things({ kind: "pi__environments__machine" })`, This device when left out; `model` what its
-  sessions start with; `private: true` hides it from people above. Answers `{ workspace }`; you are Admin of what you
-  make.
+  sessions start with; `private: true` hides it from people above (needs Admin at the place). Answers
+  `{ workspace }`; you get no role of your own on what you make: your role at its place decides.
 
 The agents need Editor at `workspace` (a session's agents are at most Participant on what comes from above, so a
 person gives it), Work on the machine, and a model their new sessions there are offered.
@@ -47,22 +47,28 @@ return workspace;
 ```
 
 ## For people
-- **The rail** (a sidebar on a desktop, a drawer behind the left button or a swipe on a phone) has **Search** and **Inbox** at
-  the top right. Search opens the same menu as Cmd+K. Type to find commands, sessions across projects and local
-  destinations. Choose **Search messages for “…”** to search message text across all sessions you can read.
+- **The rail** (a sidebar on a desktop, a drawer behind the left button or a swipe on a phone) starts with
+  **+ New** when you can create things. It starts a session at the rail's root. Its ⋯ offers New Project,
+  other recommended kinds and **New thing…**. **Search** has a row below it.
+  Search opens the same menu as Cmd+K. Type to find commands, sessions across projects and local
+  destinations. With Session search enabled, choose **Search messages for “…”** to search all sessions you can read.
   Session results show the containing workspace name when available. Message results show when the message was sent.
-  A blue dot on Inbox means requests are waiting for you. In the phone bar shared with Radius,
+  **Inbox** is a button in the rail's foot, left of Things; a blue dot on it means requests are waiting for you. In the phone bar shared with Radius,
   Inbox is in the menu on the right instead. A dot on the menu signals waiting requests.
-  Below, **+ New** starts a session at the rail's root. Its ⋯ offers New Project, other recommended kinds and
-  **New Thing…**. **Pinned** lists your pinned sessions by most recent activity. The tree follows, with each
+  **Pinned** lists your pinned sessions by most recent activity. The tree follows, with each
   place's sessions newest first, then its places by name. The root's **Archive** lists archived places and
   sessions with Restore and Delete.
+- **Content first**: a place's things with a view of their own (a document, a board, a widget) show at its top,
+  above the sessions, unless the things switch shows none; configuration (instructions, session defaults) only with
+  all things shown.
 - **A row's menu** (right click or ⋯; on a phone ⋯): Pin or Unpin, Open in <app>, New in <place>…, Rename, Move…,
-  Copy link, Share…, Disable here or Enable here (a thing from above), plugins' items, Settings, then apart Archive and
+  Share…, Disable here or Enable here (a thing from above), plugins' items, Settings, then apart Archive and
   Delete…. Each only where your role allows it.
 - **The rail's foot** has the Pi mark on the left, a link to Home, with Collapse beside it on desktop.
-  Things shows each level's things and Settings opens or closes Global settings.
-  The collapsed sidebar stacks Settings and Expand above the mark.
+  Inbox opens the Inbox; Things turns through none, content (things with a view of their own, the first value) and
+  all (each level's things, and a session folds open to list its own, each opening in the session's area); Settings
+  opens or closes Global settings.
+  The collapsed sidebar shows New and Search at its top and stacks Inbox, Settings and Expand above the mark.
   The sidebar's width and collapse are kept per person on the device.
 - **The start screen** ("What do you want to do?"): its Where says where the session is made and works: "Work without
   a project" (a scratch folder), "Work in <folder>", or "Work on <project>", with Change folder. Pick the model, write
@@ -74,9 +80,10 @@ return workspace;
   the start composer of its project (or wherever it was).
 - **A session's area**: the transcript (Chat) and the views opened beside it (Files, Terminals, things) in a pane grid
   you drag, split and resize, kept per session; on a phone one view under a strip of tabs. "+" after a pane's tabs
-  opens a view. **Things here** lists the session's things. A checkmark means the thing is already open.
-  Picking one opens it or focuses its existing tab. The ⋯ lists a pane group's tabs on desktop or all open tabs
-  on a phone, followed by close actions for the current tab. In a session frame with a header, **Things · N**
+  lists available views followed by the session's unopened things, then **New…** (a canvas, a document: made in
+  the session, opening as a tab) where you may make things there. Closing a tab returns its thing to the list.
+  The ⋯ lists a pane group's tabs on desktop or all open tabs on a phone, followed by close actions for the
+  current tab. In a session frame with a header, **Things · N**
   opens the list of things in that session in a popover on desktop or a sheet on a phone.
 - **Share**, at the right above the composer, shows who else has the session open. A blue dot marks their names:
   “Ann, Kim” or, with more people, “Ann + 2 others”. When nobody else is here, Share counts the people and groups
@@ -84,9 +91,9 @@ return workspace;
   A lock marks a Private session. Open Share to see the full list, with the people here now first.
 - **Settings**: a place's or thing's Settings show in the app's main area, reached from a row's ⋯ Settings or Cmd+K's
   Open settings.
-- **Inbox** (its rail button, or Cmd+K's Open inbox) opens in the main area and brings together requests from your
+- **Inbox** (its button in the rail's foot, or Cmd+K's Open Inbox) opens in the main area and brings together requests from your
   workspaces.
-  Its toolbar icon stays highlighted while open. Press it again to return to the tab you were using.
+  Its row stays highlighted while open. Press it again to return to the tab you were using.
   **Waiting for me** lists requests from all workspaces together, newest first. The badge appears when at least
   one request is waiting. The first line shows the request type's icon and session name. When a person
   asks, their initial and name come before the session in place of the icon. A named workspace appears

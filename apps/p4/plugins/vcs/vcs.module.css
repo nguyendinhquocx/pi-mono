@@ -6,6 +6,16 @@
  */
 
 /* The pane fills its view's height and never scrolls whole: its parts scroll (`.split`). */
+/* The pane's column: the conversation picker, then the review. */
+.changes {
+	display: flex;
+	flex: 1 1 0;
+	flex-direction: column;
+	gap: var(--semantic-dimension-space-gap-small);
+	min-block-size: 0;
+	min-inline-size: 0;
+}
+
 .pane {
 	container: vcs-pane / inline-size;
 	display: flex;
@@ -741,10 +751,11 @@
 	padding: var(--semantic-dimension-space-padding-small);
 }
 
-/* The diff: rows of the code typeface, scrolled sideways as one, each row as wide as the widest. */
+/* The diff: rows of the code typeface, scrolled sideways as one, each row as wide as the widest; a tab two columns
+ * wide, as everywhere code shows. */
 .diff {
 	overflow-x: auto;
-	tab-size: 4;
+	tab-size: 2;
 	font: var(--semantic-typography-code-secondary);
 	color: var(--semantic-color-text-primary);
 	-webkit-user-select: text;
@@ -1023,7 +1034,7 @@ button.number:hover {
 	overflow-x: auto;
 	font: var(--semantic-typography-code-secondary);
 	white-space: pre;
-	tab-size: 4;
+	tab-size: 2;
 	-webkit-user-select: text;
 	user-select: text;
 }

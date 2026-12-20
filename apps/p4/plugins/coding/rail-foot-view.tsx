@@ -1,12 +1,13 @@
 // The coding app's default `RailFootView` (target §20, "The rail"): the Pi mark (a link home), Collapse on
-// desktop, the things switch and Settings, over the model the frame gathers (`rail-foot.tsx`). In the compact rail,
-// Settings sits above Expand. A plugin can replace this view (`componentOf(RailFootView, MyFoot, { replaces: true })`).
+// desktop, Inbox, the things switch and Settings, over the model the frame gathers (`rail-foot.tsx`). In the compact
+// rail, Inbox and Settings sit above Expand. A plugin can replace this view
+// (`componentOf(RailFootView, MyFoot, { replaces: true })`).
 
 import { Sidebar, Stack, Tooltip } from "@earendil-works/elanor-react";
 import {
 	DockToRightIcon,
 	homePath,
-	LayersIcon,
+	InboxIcon,
 	PiMark,
 	SettingsIcon,
 	useLinkHref,
@@ -17,13 +18,39 @@ import { messages } from "./messages.ts";
 import rail from "./rail.module.css";
 import type { RailFootModel } from "./rail-foot.tsx";
 import { RailIconButton } from "./rail-icon-button.tsx";
+import type { RailThings } from "./rail-model.ts";
+import { THINGS_ICONS } from "./rail-things-icons.tsx";
 
 /** The foot over `model` (see the file's head). */
 export function RailFootViewImpl({ model }: { readonly model: RailFootModel }) {
 	const { t } = useMessages(messages);
 	const href = useLinkHref();
-	const { frame, settings, things } = model;
+	const { frame, settings, inbox, things } = model;
 	const compact = frame.kind === "sidebar" && frame.collapsed;
+	const side = compact ? "inline-end" : "top";
+	const inboxButton =
+		inbox === undefined ? null : (
+			<RailIconButton
+				aria-current={inbox.pressed ? "page" : undefined}
+				aria-pressed={inbox.pressed}
+				data-coding-inbox-entry=""
+				label={inbox.label}
+				onClick={inbox.toggle}
+				side={side}
+				tip={inbox.tip}
+			>
+				<span className={styles.inboxGlyph}>
+					<InboxIcon />
+					{inbox.waiting ? (
+						<span
+							aria-hidden="true"
+							className={`${styles.unseen} ${styles.inboxDot}`}
+							data-coding-inbox-badge=""
+						/>
+					) : null}
+				</span>
+			</RailIconButton>
+		);
 	const gear =
 		settings === undefined ? null : (
 			<RailIconButton
@@ -31,7 +58,7 @@ export function RailFootViewImpl({ model }: { readonly model: RailFootModel }) {
 				data-coding-pi-settings={settings.pressed ? "on" : "off"}
 				label={t("settings")}
 				onClick={settings.toggle}
-				side={compact ? "inline-end" : "top"}
+				side={side}
 			>
 				<SettingsIcon />
 			</RailIconButton>
@@ -48,12 +75,13 @@ export function RailFootViewImpl({ model }: { readonly model: RailFootModel }) {
 				<PiMark size={20} />
 			</Tooltip.Trigger>
 			<Tooltip.Portal>
-				<Tooltip.Positioner side={compact ? "inline-end" : "top"}>
+				<Tooltip.Positioner side={side}>
 					<Tooltip.Popup data-coding-tip="">{t("home")}</Tooltip.Popup>
 				</Tooltip.Positioner>
 			</Tooltip.Portal>
 		</Tooltip.Root>
 	);
+	const ThingsIcon = THINGS_ICONS[things.shown];
 	// The collapse control keeps its JSX slot in both states, so React keeps the element and its focus.
 	return (
 		<Stack
@@ -64,24 +92,35 @@ export function RailFootViewImpl({ model }: { readonly model: RailFootModel }) {
 			gap="small"
 		>
 			{compact ? null : mark}
+			{compact ? inboxButton : null}
 			{compact ? gear : null}
 			{frame.kind === "sidebar" ? <Collapse collapsed={compact} /> : null}
 			{compact ? mark : null}
+			{compact ? null : inboxButton}
 			{compact ? null : (
 				<RailIconButton
-					aria-pressed={things.on}
-					data-coding-things-switch={things.on ? "on" : "off"}
-					label={t(things.on ? "hideThings" : "showThings")}
-					onClick={() => things.set(!things.on)}
+					data-coding-things-switch={things.shown}
+					label={t(TURN[things.shown].label)}
+					onClick={() => things.show(TURN[things.shown].next)}
 					side="top"
 				>
-					<LayersIcon />
+					<ThingsIcon />
 				</RailIconButton>
 			)}
 			{compact ? null : gear}
 		</Stack>
 	);
 }
+
+/**
+ * The things switch's turn from each state: none, content, all, none again; its label says what a press does, its icon
+ * what it shows (one, two or three layers: `THINGS_ICONS`).
+ */
+const TURN = {
+	none: { next: "content", label: "showContent" },
+	content: { next: "all", label: "showAllThings" },
+	all: { next: "none", label: "hideThings" },
+} as const satisfies Record<RailThings, { readonly next: RailThings; readonly label: string }>;
 
 /** Keep the same trigger focused when the sidebar opens or closes. */
 function Collapse({ collapsed }: { readonly collapsed: boolean }) {
