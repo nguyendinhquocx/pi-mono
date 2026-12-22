@@ -2,6 +2,8 @@
 
 ## [Unreleased]
 
+## [1.11.0] - 2026-12-21
+
 ### Added
 
 - Exported `mergeHeaders()`: one set of request headers over another, names compared case-insensitively, as `Models` merges an auth's and a request's headers
@@ -16,18 +18,19 @@
 - Added a classifier API registry to `@earendil-works/pi-ai/compat` (`registerClassifierApiProvider()`, `getClassifierApiProvider()`), next to the chat and image ones, with every built-in classifier API registered. The image registry now also holds `pi-image`
 - Added `oauthPageHtml()` (with `OAuthPageOptions`) and `OAUTH_PAGE_STYLE` to `@earendil-works/pi-ai/utils/oauth-page`: the OAuth landing page with Pi's logo and custom texts, and its one inline stylesheet, so a server can allow it in a Content-Security-Policy by hash.
 - Added optional `product` to `radiusProvider()` and `createRadiusOAuth()` (`RadiusOAuthOptions`): the app signing in, as Radius names its products (`pi-roam`). Sign-in sends it on the authorization request and the device flow, and Radius decides what it offers a new or unfunded account; it grants nothing, and a Radius that doesn't know it ignores it
-- Added `ClientIdentity.client`: a product token appended to `"detailed"` and `"short"` `User-Agent` values (default `pi-ai`; an empty string appends none); `getClientName()` returns it. `mergeClientIdentity` merges it field by field, and custom `User-Agent` values are sent unchanged
 - Added Gemini Helium (`gemini-helium`) to the `google-ai-ultra` provider, with thinking levels `minimal` to `xhigh`. Hydrogen, Neon and Carbon are now named without the 4 (`Gemini Hydrogen`), as Google names them; their IDs are unchanged
 - Added `thinkingConfig` (`"level"` or `"budget"`) and `requiresToolCallId` to the compat of `google-generative-ai` and `google-vertex` models. The built-in catalog sets them and `supportsStrictMode` on every model of these APIs from its models.dev thinking levels and its model ID, instead of the API code guessing them from the model ID alone. Without them, the model ID decides as before; set them in `models.json` for Gemini 3+ models whose IDs have no version
 - Added optional `Provider.getDefaultModelId()` for providers that recommend a default model for the current account. Dynamic providers can update their recommendation whenever they refresh their model catalog.
+- Added Claude Opus 5.6 (`claude-opus-5-6`) and Claude Sonnet 5.6 (`claude-sonnet-5-6`) to the `anthropic` provider, with effort levels `low` to `max`, per-message effort changes, and system prompt and tool changes mid-conversation, as on Claude 5.5. Sonnet 5.6 is defined in the catalog until models.dev lists it
 
 ### Changed
 
 - The OAuth landing page follows the system's light or dark appearance (was dark only), and the ChatGPT sign-in's page says "Signed in to ChatGPT" like the other sign-ins
-- The `User-Agent` sent to providers ends in the client token: `pi/<version> (<platform>; <runtime>; <arch>) pi-ai` (detailed) and `pi pi-ai` (short, was `pi`). On Bedrock the token is appended to the AWS SDK user agent
 
 ### Fixed
 
+- Fixed Claude Opus 5.6 and Sonnet 5.6 rejecting a whole request when a `strict: "prefer"` tool's schema has a keyword outside JSON Schema, such as OpenAPI's `nullable`: the Anthropic and Bedrock adapters send such tools non-strict and try again, as for Claude's strict tool limits
+- Fixed the `schema_enforcement_failed` stop reason of Claude 5.6 and later failing with "Unhandled stop reason": it is a retryable error, and the session's `strict: "prefer"` tools are sent non-strict from the next request on
 - Fixed Radius credentials being sent to another gateway than the one that issued them (after `PI_RADIUS_GATEWAY` changed, for example): refresh, request auth and the catalog refresh refuse such a credential with "Sign in to Radius again" before sending anything. Credentials without the field, from before, work as before and gain it at their next refresh
 - Fixed a cached Radius catalog of another gateway being restored, which could send the configured gateway's bearer to that catalog's `baseUrl`: the catalog is stored with its gateway and only the configured gateway's is restored. A catalog cached before without a gateway, also one a pre-ModelsStore credential carries (`gatewayConfig`), is discarded and fetched again
 - Fixed `Models.checkAuth()` and `getAvailable()` able to refresh an expired OAuth token, which checking must never do: for a provider with an API key and OAuth, the check read the credential a second time and could find an OAuth credential written after the first read ([#11692](https://github.com/earendil-works/pi/issues/11692))
