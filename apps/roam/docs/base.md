@@ -21,7 +21,8 @@ after 1, 2, 4, 8 and 16 s, then it gives up), the
 | `src/` | What |
 | --- | --- |
 | `start-check.ts` | whether a restart would start: a checkout's lockfile installed, the built files its bases load not older than their sources, its server's and workers' entries loading (`ServerRuntime.startCheck`) |
-| `bin.ts`, `supervisor.ts` | the command (`start`, `server`, `status`, `stop`, `restart`, `apply`, `list`, `paths`, `config`, `restore`) |
+| `bin.ts`, `supervisor.ts` | the command (`start`, `server`, `status`, `stop`, `restart`, `apply`, `list`, `paths`, `config`, `login`, `logout`, `restore`) |
+| `login-command.ts`, `terminal-menu.ts`, `terminal-qr.ts` | `pi-roam login` and `logout` over the plugins' commands; a choice by arrow keys and a QR code on a terminal |
 | `stall-watch.ts` | `pi-roam server`'s watch on its own event loop: a check 5 s late or more is logged |
 | `renamed-env.ts` | the environment variables people set, by their names before the rename to Pi Roam (`P4_RADIUS_GATEWAY`, ...): no longer read; each one set gives a warning line at `pi-roam server`'s start naming the `PI_ROAM_*` variable that took its place, its value never read |
 | `local-socket.ts`, `local-pipe.ts` | `server.sock`, `supervisor.sock`: each a lock and the command's channel; the short link a socket path too long is bound and connected through (`socketAddress`, `shortLink`); on Windows each a named pipe whose holder proves itself (`local-pipe.ts`) |
@@ -94,9 +95,11 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
   config is not, so an agent can work on the owner's plugins (with `--dir` the config is in the data directory, so
   hidden too).
 - **`server.sock` is taken first:** it is the lock (a second server on the directory fails) and the channel, one JSON
-  request and answer. `{ kind: "status" }` answers `ServerStatus` (pid, workers' pids, port, version, `startedAt`); a
-  running server of an earlier build answers without the fields added since (`applying`, `failedStarts`, `failing`),
-  and every reader (`askServer`) takes it as running, waiting on no apply, with no failed start and nothing failing.
+  request and answer. `{ kind: "status" }` answers `ServerStatus` (pid, workers' pids, port, the address it listens on
+  `host`, the start's host names `publicHosts`, version, `startedAt`); a running server of an earlier build answers
+  without the fields added since (`applying`, `failedStarts`, `failing`, `host`, `publicHosts`), and every reader
+  (`askServer`) takes it as running, waiting on no apply, with no failed start and nothing failing, on `127.0.0.1` with
+  no host name of its start's.
   `{ kind: "command", name, args? }` runs that entry of `ServerCommands`, `args` the command line's (JSON, which the
   command checks). The trust boundary is the OS user: no token travels.
 - **Taking a socket** renames it into place under Chord's `processLock` guard: two starters after a crash cannot
@@ -142,6 +145,16 @@ The route to workers (`admitRoute`) lets the server in, never a worker, and a pe
 - **`pi-roam migrate [--dry-run]`** converts a stopped Pi's data from the last build before the first release's reset
   to version 1 (main at `4b44326bab`): a checked copy swapped in, the old data kept as `<data>.pre-reset-<time>`
   (`src/migrate/`, [migrate.md](migrate.md)). A start refuses a Pi still in that build's shape and names the command.
+- **`pi-roam login [--radius | --link]`** gets a person into the Pi, started unless it runs (`src/login-command.ts`). It
+  asks how on a terminal (`src/terminal-menu.ts`, the installer's keys) unless a flag says; a Pi signed in to Radius asks
+  whether to keep that account (the Pi's address, as a QR code too) or to sign in again. Without a terminal a flag is
+  needed, except for a Pi signed in already, which keeps its account. `--link` makes a fresh owner link (`owner-link`) and
+  asks nothing about Radius. `--radius` signs in through the Radius plugin's `radius-login`, remote access included: the
+  device code is printed with its address and, on a terminal wide enough, as a QR code (`src/terminal-qr.ts`), a new one
+  when it runs out; then the Pi's address at Radius once it is online. The command gives each sign-in an id and follows
+  that one alone: the account from before stays signed in meanwhile, so the account never says how the new one went. A
+  server older than the command is told by its answer, and the command says to restart it.
+- **`pi-roam logout`** signs the running Pi out of Radius (`radius-logout`); a stopped Pi is not started for it.
 - **`pi-roam restore [--from <folder> | --radius] [--device <id>]`** makes a new Pi from a backup through the Pi itself,
   as its page does: it starts the new Pi (or uses the one running), asks where the backup is unless `--from` (a folder
   on this computer) or `--radius` says it (a folder on this computer; the owner's Radius account: the Radius plugin's
@@ -236,6 +249,7 @@ contribute(host, controlPlugin.id("stop"), (self) => {
 | Changed | What happens |
 | --- | --- |
 | a plugin's files | **Live reload:** server, running workers (the runner's `reload` step), page. Running calls finish on the old code; tables stay; a plugin whose new code fails keeps its old code. Each apply also finds plugins added to or removed from a root. |
+| a folder plugin's `package.json` (its author ran `npm install` there) | **Apply accepts the install:** the plugin is marked for install until an Apply, which counts it as installed and rebuilds it from `node_modules` ("Plugin sources" below); a `chord.external` package needs a restart |
 | the base | **Restart needed:** the apply changes nothing of it and names the files; while a file the page's base read changed, it publishes no page scripts either (its `web` host fails `base code changed: restart first`, then those files; the page plugins stay changed): scripts built against the new `/v1` would fail on the page's old base. `pi-roam restart`, or the Plugins page's Restart on a supervised server (the agents' `pi__control__plugins__restart`), applies them: workers resume through Durable, pages reload if the page base changed. The loop around it: [developing.md](developing.md). |
 | a base file that won't resolve | **Base not compared**, with why; compared again next apply |
 | a base's recording that hangs | **Base not compared** past its deadline (3 minutes); the rollout goes on |
@@ -459,7 +473,12 @@ followed: each generation makes the list again, republished and reported (`pi.pl
 `PiConfigFile` declares, so `pi-roam config check` waits for it: each `/plugins/sources/<i>` applied, held, waiting or
 not applied, value-free; one the device policy's entry shadows not applied; a failure of what the entry asks now
 reported again under the generation then, an older one ignored). Chord's marks are followed too: a folder source whose
-dependencies Chord marks for install is listed `deps_changed` without a change of the source. Every change of a record
+dependencies Chord marks for install (its `package.json` changed) is listed `deps_changed` without a change of the
+source, until an Apply accepts the install its author ran (`src/accepted-installs.ts`: before the build, each marked
+plugin the apply takes counts as installed through Chord's `installed`, which dirties it, so the build bundles from
+`node_modules` as it is; Pi Roam never runs npm in the folder). A plugin whose install top lists `chord.external`
+packages stays marked, `deps_changed` with `next: "restart"`: Node keeps the version it loaded, and only a restart,
+whose discovery counts what it finds as installed, runs the new one. Every change of a record
 goes through `submit` (one change per source in a batch: a second is refused before anything installs, and never takes a
 copy the first keeps; stopped before its turn, it discards every copy of its batch once, those it didn't reach too): a
 staged copy's dependencies installed first (never a folder source's), then at its turn of `ServerRuntime.plugins.change`

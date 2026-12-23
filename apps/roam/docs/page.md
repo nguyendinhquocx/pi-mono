@@ -135,9 +135,8 @@ its own still gives `title` and `icon` (`views: []`, `plugins/tools/web.tsx`), s
 `thingPage(self, Kind)` registers it without them, as content (`thingPage` in `src/things/thing-page.ts`). A
 configuration kind says so: `configuration: true` (coding tools, instructions, a model provider: what shapes how the
 places below work, against content people open, a document; left out, content). It decides, never the views, that the
-kind gets no Share of its own (shared through its place), that a session's "+ New" folds it, and that the coding
-rail's content state leaves it out (content shows there at the top of its place, and gives its place's row a fold;
-`isConfiguration`, target-api.md §5). A Settings part's and a status line's `read` names members every reader of the part has (a part never
+kind gets no Share of its own (shared through its place) and that a session's "+ New" folds it (`isConfiguration`,
+target-api.md §5). A Settings part's and a status line's `read` names members every reader of the part has (a part never
 shows "Not available" on a Settings face, it draws nothing there). Where the order ends at Settings: [apps.md](apps.md).
 
 **A view whose state lives only in the page** (an HTML widget's frame: what the person typed in it, what its script
@@ -1173,9 +1172,9 @@ useCommand(NewTerminal, canMake ? () => create.run((ctx) => terminals.create({ a
   focus's path (a hidden tab's view keeps its handler but holds no focus), so a command of a view nobody shows does
   nothing and the key goes on to the browser. A handler that asks first answers `{ page: <MovePage … /> }`: Cmd+K opens
   on that page, which draws its choices with the commands plugin's `CommandGroup` and `CommandItem` (`/v1/web/commands`;
-  a choice's `onPick` answers as a handler does, another `{ page }` going deeper, Backspace in the empty field back up;
-  `onContinue` goes on within the page, Tab on the highlighted choice; `disabled` prevents both) and filters them by
-  `useCommandMenuQuery()` (`useCommandMenuInput().setQuery` sets the query, `useCommandMenuChip` adds a chip of the
+  a choice's `onPick` answers as a handler does, another `{ page }` going deeper, Backspace in the empty field back up,
+  closing a menu opened on that page; `onContinue` goes on within the page, Tab on the highlighted choice; `disabled`
+  prevents both) and filters them by `useCommandMenuQuery()` (`useCommandMenuInput().setQuery` sets the query, `useCommandMenuChip` adds a chip of the
   page's own to the field, a parent's before its parts').
   A control opens the menu on a titled page with `useOpenCommandMenu()`.
 - **Query actions** use the same command declaration and handler. Add

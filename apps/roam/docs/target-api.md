@@ -156,7 +156,7 @@ options, the stylesheet modules' types; no `customConditions`: types come from P
 | `/v1/worker` | worker only: the worker's process values (`WorkerRuntime`) and what keeps it alive (`WorkerBusy`), `chord` and `hold` (a tool's Chord scope, section 6), `admitBySessionAccess`, `loadProvider`, `piEnvDaemons`, `placedFolder` (the server's placing, for a worker's make that takes a placed folder), `PI_ROAM_CODE` (where Pi Roam's code is on this machine, as `/v1/server`'s). Re-exported: Durable's and pi-ai's roots whole (but pi-ai's `uuidv7`: `/v1`'s, Chord's, takes its place) with Durable's store storage, environments, image fitting and code mode, pi-codemode's sandbox, pi-env's client, pi-mcp's tool helpers, its client over a program's pipes and over HTTP (the servers of `mcp.json` files: a program, or an address reached through the machine's fetch with tokens from the server) and its check of an `mcpServers` entry, Chord's sync uploads, pi-ai's lazy request code of the APIs a compatible endpoint
 speaks. Its own names: `admitBySessionAccess`, `anthropicMessagesApi`, `chord`, `CODEMODE_TOOL_NAME`, `CodemodeSandbox`, `Connection`, `connectionFetch`, `createCodemodeExtension`, `createCodingTools`, `createFitImagesExtension`, `createMcpResultSchema`, `createMcpToolName`, `DaemonCommandsExecutionEnv`, `FileSyncStateStore`, `fitImages`, `FlushScheduler`, `googleGenerativeAIApi`, `hold`, `imageLimits`, `isMcpServerOverride`, `loadProvider`, `LocalExecutionEnv`, `McpAuthRequiredError`, `McpClient`, `McpConnectionClosedError`, `McpError`, `McpHttpError`, `McpInitializeRejectedError`, `McpAuthProvider` (a type), `mcpNamespace`, `McpOAuthAuthorizationRequiredError`, `mcpServerSummary`, `McpSessionExpiredError`, `McpTimeoutError`, `mistralConversationsApi`, `namespacesOf`, `NodeExecutionEnv`, `normalizeMcpInputSchema`, `openAICompletionsApi`, `openAIResponsesApi`, `openProcess`, `PI_ROAM_CODE`, `piEnvDaemons`, `PipeTransport`, `PiRoamCode` (a type), `placedFolder`, `RemoteExecutionEnv`, `sshConnection`, `STATELESS_PROTOCOL_VERSION`, `StoreStorage`, `StreamableHttpTransport`, `toCodemodeIdentifier`, `toMcpModelContent`, `uploadSession`, `validateMcpServerConfig`, `withChordHost`, `WorkerBusy`, `WorkerRuntime`. |
 | `/v1/web` | page only, what a plugin's pages use (the page host's own parts are `/v1/web/kit`'s): component tokens (`plugin(...).component`, `Components`, `useComponent`), page slots (`plugin(...).pageSlot`, `usePageSlot`, `slotOf`), named contexts (`namedContext`: one context per name, whichever copy of a contract asks; its fallback data, `JsonValue` or `undefined`), the page's address (`homePath`, `navigate`, `ViewRoute`, `RouteShape`, ...), links and moves to a target (`useLinks`), the things layer's page side (`thingPage`, `workspacePage`, `appView` with `frame`, the view host, the hooks, the row components and sheets of section 18), sheets, popups (Elanor's `Menu`, `ContextMenu` and `Popover` with the page's rules), commands and their keys (section 21, "Commands and keys"), the viewport, code colored by its language, a translated sentence with parts of the page among its words (`slot(index)` as a message's value, `Sentence { text, slots }` putting each part in its slot's place, `sentenceParts` cutting the text into words and slots), a shared text's session and editor (`useCollabText`, `TextEditor`) and the icon set. Re-exported: Chord's React bindings a page uses (`useWatch`, `useEvents`, `useHost`, `useRegistry`, `useMessages`; no raw-reference hooks; their host provider is the base's own; not `useSettled`: Chord's reader hooks and the base's held store settle after a plugin apply by themselves, and the page mounts its UI anew at each apply's end, section 21 "Plugins"), React DOM's `createPortal`, the transcript's message types and Durable's client-side transcript (types). Its own names (icons left out): `Access`, `Action`, `ActionRow`, `AddThing`, `AppCannotShow`, `AppProps`, `Apps`, `appView`, `CheckRow`, `ChoiceRow`, `CodeColors`, `codeLanguage`, `CodeLines`, `CodeText`, `CollabText`, `Command`, `command`, `CommandResult`, `CommandScope`, `componentOf`, `Components`, `ConfirmPopover`, `ConfirmSheet`, `ContextMenu`, `Destination`, `ErrorLine`, `GroupedRows`, `groupRows`, `groupView`, `GroupViewProps`, `Held`, `HereRows`, `Hold`, `homePath`, `HostedView`, `inEffectOf`, `InputRow`, `InterfaceHeading`, `interfaceHeading`, `Invite`, `KeyBinding`, `KindGrouping`, `kindGrouping`, `LinkBase`, `Links`, `locatedThing`, `MakeElsewhere`, `MakeProps`, `MakeState`, `ManageDialog`, `Menu`, `messageOf`, `MoveDialog`, `MoveOfferArgs`, `MoveOption`, `moveOption`, `namedContext`, `Names`, `navigate`, `NotAvailable`, `OnPiece`, `OverriddenStart`, `overrideStateOf`, `Owned`, `PageConnection`, `PagedHold`, `pageHold`, `PageSlot`, `PageSlotOptions`, `PageView`, `PersonDetails`, `personView`, `PersonViewProps`, `PickerShell`, `PickRow`, `PiMark`, `PiSetting`, `PiSettings`, `PlainAccess`, `plugin`, `PluginTexts`, `PluginTextsEntry`, `Popover`, `Popup`, `PopupRootProps`, `PreHold`, `preHoldLocate`, `PrivateChoice`, `Read`, `ReadData`, `Recommended`, `redirect`, `RegisteredApp`, `RegisteredApps`, `Result`, `RouteShape`, `RowHeading`, `RowList`, `RowNote`, `RowSheet`, `SearchField`, `Sentence`, `SentencePart`, `sentenceParts`, `SentenceProps`, `Settings`, `SettingsManage`, `SettingsTarget`, `Share`, `Sheet`, `SheetFrame`, `ShownLines`, `SidePartToken`, `slot`, `SlotHandle`, `slotOf`, `SlotStorage`, `SlotValue`, `StoredSlotValue`, `SwitchRow`, `Target`, `TargetNamesAnswer`, `TextEditor`, `TextEditorProps`, `TextRow`, `thingPage`, `ThingPart`, `ThingSettingsProps`, `ThingViewProps`, `TitleRow`, `useAction`, `useArchived`, `useCodeColors`, `useCollabText`, `useCommand`, `useCommandKeys`, `useCommandTakes`, `useComponent`, `useErrorText`, `useHeld`, `useHeldEach`, `useHostedRoute`, `useKeyMatch`, `useKindGrouping`, `useKindIcon`, `useLinkHref`, `useLinks`, `useLocate`, `useMakeIn`, `useMakeState`, `useManagedThings`, `useMe`, `useMessageText`, `useNames`, `useNarrowViewport`, `useOverriddenStart`, `usePageCommands`, `usePageSlot`, `usePageView`, `usePreHold`, `usePeople`, `usePerson`, `usePopup`, `usePublicHref`, `useRolePlaces`, `useScreenId`, `useSelection`, `useSheet`, `useTargetNames`, `useThing`, `useThings`, `useWarmCodeColors`, `useWorkspace`, `ValueOf`, `ValueRow`, `ViewHost`, `ViewHostProvider`, `ViewRoute`, `WebPlugin`, `WholeHold`, `workspacePage`, `workspaceView`, `WorkspaceViewProps`. |
-| `/v1/web/kit` | page only, beside `/v1/web` (one instance per page): what only the base's component implementations and the page host use (the things and chrome plugins, coding's Settings face, a third party replacing a token): the registries of kinds' pages, faces and headings, the page host's parts (`PageRoot`, `PageShown`, `usePageStep`, ...), the modal routes and their host's parts (`modalRouteView`, `useModalRouteView`, `useModalRouteHref`, `openModalRoute`, `closeModalRoute`), the view order, the pickers' and the owners' lists, the things plugin's own dialogs and moves. A plugin drawing its own pages never needs it. Its own names: `ActionRowProps`, `Added`, `AppChoice`, `appleDevice`, `Bindings`, `bindingsOf`, `BoundKey`, `CheckRowProps`, `ChoiceRowProps`, `closeModalRoute`, `CommandMenu`, `CommandMenuValue`, `Commands`, `commandsAt`, `CommandScopeMark`, `CommandScopeProvider`, `comparePersonRoles`, `ComponentEntry`, `ComponentToken`, `ConfirmPopoverProps`, `ConfirmSheetProps`, `DeclaredCommands`, `ElementCommandScope`, `EVERY_MANAGE`, `FromLabel`, `HandledCommand`, `Handler`, `headingOf`, `HostedViewProps`, `IndexedKey`, `InHostedView`, `InputRowProps`, `InterfaceHeadings`, `isConfiguration`, `isModifierKey`, `isTextField`, `KeyChange`, `KeyDecision`, `keyLabel`, `KeyLayer`, `KeyLog`, `KeyLogValue`, `KeyPress`, `KeyProblem`, `KeyRules`, `KeyRulesValue`, `KindGroup`, `KindMake`, `ListKind`, `MakeElsewhereEntry`, `ManifestWords`, `ModalRouteProps`, `ModalRoutes`, `ModalRouteShown`, `modalRouteView`, `ModalRouteView`, `More`, `Move`, `MoveDialogProps`, `MoveOffer`, `MoveRead`, `NamedCommandScope`, `openModalRoute`, `PageContent`, `PageCurrent`, `PageHolds`, `pageOf`, `PageRoot`, `PageShown`, `Pending`, `PersonName`, `PickerShellProps`, `PickOption`, `PickRowProps`, `pluginIcon`, `PluginTextsIndex`, `Pressed`, `pressedOf`, `pressedStep`, `recommendedAt`, `Refusal`, `RegisteredModalRoute`, `RegisteredModalRouteProps`, `Route`, `RowData`, `RowListProps`, `RowNoteProps`, `RowSheetProps`, `runCommand`, `Scope`, `ScopeKind`, `SearchFieldProps`, `SheetFrameProps`, `Shown`, `ShownPlugin`, `stepIndexKey`, `stepParts`, `StepParts`, `SwitchRowProps`, `takeResult`, `targetKey`, `TextRowProps`, `thingFaceOf`, `ThingFaceShown`, `ThingPages`, `TitleRowProps`, `useAgentsPicker`, `useAllGroups`, `useAllInviteLinks`, `useAllPeople`, `useCommandScopeMark`, `useCommandsVersion`, `useDefaultCommandScope`, `useDialog`, `useDrawingApp`, `useDrawnPage`, `useHostedView`, `useInviteLink`, `useInviteLinks`, `useKeyedCommandScopes`, `useMainCommandScope`, `useModalRouteHref`, `useModalRouteView`, `useMove`, `useMoveRead`, `useOpensWith`, `useOpenThing`, `useOverlayCommandScope`, `usePageStep`, `usePersonRoles`, `usePicker`, `usePlaceAt`, `usePluginInfo`, `usePluginWords`, `usePrivatePreview`, `useRoute`, `useThingFaces`, `useViewChoices`, `useViewOrder`, `ValueRowProps`, `ViewChoice`, `ViewPick`, `workspaceFaceOf`, `WorkspaceFaceShown`, `WorkspacePages`. |
+| `/v1/web/kit` | page only, beside `/v1/web` (one instance per page): what only the base's component implementations and the page host use (the things and chrome plugins, coding's Settings face, a third party replacing a token): the registries of kinds' pages, faces and headings, the page host's parts (`PageRoot`, `PageShown`, `usePageStep`, ...), the modal routes and their host's parts (`modalRouteView`, `useModalRouteView`, `useModalRouteHref`, `openModalRoute`, `closeModalRoute`), the view order, the pickers' and the owners' lists, the things plugin's own dialogs and moves. A plugin drawing its own pages never needs it. Its own names: `ActionRowProps`, `Added`, `AppChoice`, `appleDevice`, `Bindings`, `bindingsOf`, `BoundKey`, `CheckRowProps`, `ChoiceRowProps`, `closeModalRoute`, `CommandMenu`, `CommandMenuValue`, `Commands`, `commandsAt`, `CommandScopeMark`, `CommandScopeProvider`, `comparePersonRoles`, `ComponentEntry`, `ComponentToken`, `ConfirmPopoverProps`, `ConfirmSheetProps`, `DeclaredCommands`, `ElementCommandScope`, `EVERY_MANAGE`, `FromLabel`, `HandledCommand`, `Handler`, `headingOf`, `HostedViewProps`, `IndexedKey`, `InHostedView`, `InputRowProps`, `InterfaceHeadings`, `isConfiguration`, `isModifierKey`, `isTextField`, `KeyChange`, `KeyDecision`, `keyLabel`, `KeyLayer`, `KeyLog`, `KeyLogValue`, `KeyPress`, `KeyProblem`, `KeyRules`, `KeyRulesValue`, `KindGroup`, `KindMake`, `ListKind`, `MakeElsewhereEntry`, `ManifestWords`, `ModalRouteProps`, `ModalRoutes`, `ModalRouteShown`, `modalRouteView`, `ModalRouteView`, `More`, `Move`, `MoveDialogProps`, `MoveOffer`, `MoveRead`, `NamedCommandScope`, `openModalRoute`, `PageContent`, `PageCurrent`, `PageHolds`, `pageOf`, `PageRoot`, `PageShown`, `Pending`, `PersonName`, `PickerShellProps`, `PickOption`, `PickRowProps`, `pluginIcon`, `PluginTextsIndex`, `Pressed`, `pressedOf`, `pressedStep`, `qrCode`, `recommendedAt`, `Refusal`, `RegisteredModalRoute`, `RegisteredModalRouteProps`, `Route`, `RowData`, `RowListProps`, `RowNoteProps`, `RowSheetProps`, `runCommand`, `Scope`, `ScopeKind`, `SearchFieldProps`, `SheetFrameProps`, `Shown`, `ShownPlugin`, `stepIndexKey`, `stepParts`, `StepParts`, `SwitchRowProps`, `takeResult`, `targetKey`, `TextRowProps`, `thingFaceOf`, `ThingFaceShown`, `ThingPages`, `TitleRowProps`, `useAgentsPicker`, `useAllGroups`, `useAllInviteLinks`, `useAllPeople`, `useCommandScopeMark`, `useCommandsVersion`, `useDefaultCommandScope`, `useDialog`, `useDrawingApp`, `useDrawnPage`, `useHostedView`, `useInviteLink`, `useInviteLinks`, `useKeyedCommandScopes`, `useMainCommandScope`, `useModalRouteHref`, `useModalRouteView`, `useMove`, `useMoveRead`, `useOpensWith`, `useOpenThing`, `useOverlayCommandScope`, `usePageStep`, `usePersonRoles`, `usePicker`, `usePlaceAt`, `usePluginInfo`, `usePluginWords`, `usePrivatePreview`, `useRoute`, `useThingFaces`, `useViewChoices`, `useViewOrder`, `ValueRowProps`, `ViewChoice`, `ViewPick`, `workspaceFaceOf`, `WorkspaceFaceShown`, `WorkspacePages`. |
 | `/v1/testing` | a plugin's tests (tests never reload, so this entry may run built-in plugins' code): `testPlugin`, `testServer`, `workerScripts`, `testHarness`, `testModelProvider` with `TEST_MODEL_PROVIDER`, `person`, `owner`, `openPage` with `Browser`, `ids`, `within` (a named wait), a kind's server tier (`kindServer` with `refused`, `runTool`, `toolNames`), the things layer as server code (`thingsStore`: `TestThings` and its rows), a page test's world (`pageWorld`), the places test plugin (`Place`, `TEST_PLACES`), another plugin's facet built as a Pi builds it (`pluginFacet`, `builtInPlugin`), the contract test kits of the interfaces plugins implement (`machineConnectorCases`, `modelProviderCases`, `vaultBackendCases`: cases a plugin's test runs against its own implementation), and the hot-swap probe (`hotSwapProbe`: a plugin applied again and again on a real server, worker and page, every replaced generation collected, a retained one reported with what holds it; testing.md "Hot swap"), the agents' places and things tools as a worker makes them (`placesTools`, for a test world assembling a harness), and the base's policy registry (`PolicySnapshots`, for a host served without the things plugin's facet). Its own names: `Browser`, `BROWSER_SKIP`, `builtInPlugin`, `callAnswer`, `callsAnswer`, `DESKTOP`, `HotSwapProbeOptions`, `hotSwapProbe`, `HotSwapReport`, `ids`, `kindServer`, `machineConnectorCases`, `modelProviderCases`, `openPage`, `owner`, `pageWorld`, `person`, `PHONE`, `Place`, `placesTools`, `pluginFacet`, `PolicySnapshots`, `refused`, `ROOT_CONVERSATION`, `runTool`, `SHOTS`, `TEST_MODEL_PROVIDER`, `TEST_PLACES`, `testHarness`, `testModelProvider`, `testPlugin`, `testServer`, `thingsStore`, `toolNames`, `vaultBackendCases`, `within`, `workerScripts`. |
 | `/v1/testing/page` | a plugin's page tests, page stand-ins (`*.test.tsx`; the entry is loaded first, `node --import @earendil-works/pi-roam/v1/testing/page`, its register making `.tsx` files, CSS modules and jsdom's window ready before React DOM loads): the plugin's own components and every `/v1/web` hook on a real page host in jsdom, under React's StrictMode (every component rendered twice, every mount replayed, the recorded renders one per commit; no opt-out), linked in memory to a stand-in server the test seeds and changes live (the things layer's objects from a seeded model, its people lists among them: a place's or a thing's parties, invite links, archive, the person's role places, the pickers, the Pi's people and groups for an owner, a person and a group; `filePolicy` for `FilePolicy` (by default no rows) and `publicBase?: string` and `publicHost?: string` for `PublicBase`'s `base` and `host` (by default `base` the host name's origin and `host` none); a kind's object and its lists' rows as the test serves them, a session's worker's objects on that session's stand-in worker host, `StandIn.session`; the page's holds of a contract failed with the test's words by `behavior.failHolds(Contract, words)`), with the history's moves, the calls, the frames the page sends (and a gate holding them back) and the renders recorded, and a size for the elements a test names (`sizes`, `ElementSize`). Testing Library's waits have no deadline of their own; one fails at once once React reported an error on the page (uncaught, or caught by an error boundary: a view that crashed), naming it, unless `expectErrors: "<why>"` says the test crashes a view on purpose (beside `allowWarnings: "<why>"`), and ends with its case. Re-exported: none; Testing Library and jsdom are Pi Roam's optional peers, the test's own. Its own names: `ElementSize`, `insertText`, `Move`, `PageStandIns`, `pageStandIns`, `PageStandInsOptions`, `PlaceTick`, `SentFrame`, `SentHold`, `StandIn`, `standIn`, `StandInAnswers`, `StandInBehavior`, `StandInCall`, `StandInAgent`, `StandInFacts`, `StandInFrames`, `StandInGroup`, `StandInLink`, `StandInList`, `StandInPiPerson`, `StandInPlace`, `StandInPreference`, `StandInRows`, `standInRows`, `StandInSelection`, `StandInShareRow`, `StandInThing`, `StandInThingArgs`, `StandInValue`, `standInValue`, `Standing` (the runtime ones `insertText`, `pageStandIns`, `standIn`, `standInRows`, `standInValue`; the rest types). |
 | `/v1/testing/register` | a plugin's tests, loaded first (`node --import @earendil-works/pi-roam/v1/testing/register --test …`; `/v1/testing/page` loads it too): a load hook that strips the types of an ESM TypeScript file under a `node_modules` folder (a `.mts`, or a `.ts` of a `type: module` package) with Node's `stripTypeScriptTypes`, which Node refuses there by itself, so a test can import another plugin's contract installed from npm (plugins ship as source). CommonJS TypeScript, JavaScript and files outside `node_modules` go to Node's loader unchanged. Re-exported: none. Its own names: none. |
@@ -215,7 +215,7 @@ The contracts' names (each described in its section):
 | onboarding | `messages`, `Onboarding`, `OnboardingApp`, `TOUR_STEPS`, `TourStep`, `Track`, `TrackProgress` |  |  | `ShowAround`, `ShowAroundProps` |
 | preferences | `messages`, `MyPreferences`, `PreferenceKey`, `readPreferenceValue` | `Preferences` |  | `ChoiceOption`, `PreferenceChoice`, `PreferenceChoiceProps`, `PreferenceControlProps`, `PreferenceSection`, `preferenceSection`, `PreferenceSectionProps`, `PreferenceSections`, `PreferenceView`, `preferenceView`, `PreferenceViews`, `ProfileRow`, `profileRow`, `ProfileRows`, `usePreference` |
 | prompt | `AgentsFilesId`, `AgentsFilesKind`, `AgentsFilesSwitches`, `InstructionsId`, `InstructionsKind`, `InstructionsText`, `messages`, `SkillsId`, `SkillsKind`, `SkillsSwitches`, `SomeSkillsSwitches`, `SomeSwitches`, `SomeTemplatesSwitches`, `TemplatesId`, `TemplatesKind`, `TemplatesSwitches` |  |  |  |
-| providers | `builtInModelProviders()` (the built-in kinds, each made at its first ask: `builtInKindOf` makes one), `BUILT_IN_PROVIDERS`, `builtInKindOf`, `builtInModelProvider` (the kind of one pi-ai provider, for a kind of a test provider), `LoginSourceInfo`, `NO_CONFIG`, `messages`, `ModelCost`, `ModelId`, `ModelInfo`, `ModelProviderInfo`, `ModelCatalog`, `ModelProviderInput`, `ModelProvider`, `ConfigRevision`, `ConnectionPatch`, `HeaderShown`, `ModelFields`, `ModelView`, `ProviderConfigView`, `RequestProblem`, `KeyProblem`, `COMPATIBLE_APIS`, `CompatibleApi`, `CompatibleKind`, `COMPATIBLE_NAME`, `COMPATIBLE_TYPE`, `ModelsRefreshedAt`, `PromptCache`, `PromptCacheChange`, `PromptCacheRetention`, `PromptCacheTier`, `ModelProviderPromptCache`, `DEFAULT_PROMPT_CACHE`, `ProviderId`, `ProviderRows`, `ProviderTypeId`, `providerTypeOf`, `RequestAuth`, `SessionModels`, `ListedProvider`, `SignInMethod`, `TypedModelType`, `TypedModelInfo`, `TypedProviderRows` | `AccountCatalog`, `authorizeStored`, `CheckSchedule`, `CredentialChange`, `CredentialRow`, `listOffers`, `ModelDefinitions`, `ModelDefinitionSource`, `modelDefinition`, `modelInfo`, `typedModelInfo`, `ModelProviderType`, `ModelProviderTypes`, `ModelRows`, `modelRows`, `piAiFlow`, `redactedAnswer`, `setPromptCache`, `settleStored`, `StoredCredential`, `usableModels` | `ModelProviderCode`, `ModelProviderRequests`, `TypedModels`, `TypedModelAccess` | `firstOffered`, `ModelPicker`, `ModelPickerHandle`, `ModelPickerProps`, `ModelPickerVariant`, `ModelsRefreshedRow`, `ModelsRefreshedRowProps`, `ModelsRow`, `ModelsRowProps`, `preHoldSessionModels`, `PromptCacheSettings`, `PromptCacheSettingsProps`, `ProviderMark`, `ProviderMarkProps`, `SessionModelsHold`, `useModelNotice`, `useSessionModels` |
+| providers | `builtInModelProviders()` (the built-in kinds, each made at its first ask: `builtInKindOf` makes one), `BUILT_IN_PROVIDERS`, `builtInKindOf`, `builtInModelProvider` (the kind of one pi-ai provider, for a kind of a test provider), `LoginSourceInfo`, `NO_CONFIG`, `messages`, `ModelCost`, `ModelId`, `ModelInfo`, `ModelProviderInfo`, `ModelCatalog`, `ModelProviderInput`, `ModelProvider`, `ConfigRevision`, `ConnectionPatch`, `HeaderShown`, `ModelFields`, `ModelView`, `ProviderConfigView`, `RequestProblem`, `KeyProblem`, `COMPATIBLE_APIS`, `CompatibleApi`, `CompatibleKind`, `COMPATIBLE_NAME`, `COMPATIBLE_TYPE`, `ModelsRefreshedAt`, `PromptCache`, `PromptCacheChange`, `PromptCacheRetention`, `PromptCacheTier`, `ModelProviderPromptCache`, `DEFAULT_PROMPT_CACHE`, `ProviderId`, `ProviderRows`, `ProviderTypeId`, `providerTypeOf`, `RequestAuth`, `SessionModels`, `ListedProvider`, `SignInMethod`, `TypedModelType`, `TypedModelInfo`, `TypedProviderRows` | `AccountCatalog`, `authorizeStored`, `CheckSchedule`, `CredentialChange`, `CredentialRow`, `listOffers`, `ModelDefinitions`, `ModelDefinitionSource`, `modelDefinition`, `modelInfo`, `typedModelInfo`, `ModelProviderType`, `ModelProviderTypes`, `ModelRows`, `modelRows`, `piAiFlow`, `redactedAnswer`, `setPromptCache`, `settleStored`, `StoredCredential`, `usableModels` | `ModelProviderCode`, `ModelProviderRequests`, `TypedModels`, `TypedModelAccess` | `firstOffered`, `ModelPicker`, `ModelPickerHandle`, `ModelPickerProps`, `ModelPickerVariant`, `ModelsRefreshedRow`, `ModelsRefreshedRowProps`, `ModelsRow`, `ModelsRowProps`, `preHoldSessionModels`, `PromptCacheSettings`, `PromptCacheSettingsProps`, `ProviderMark`, `ProviderMarkProps`, `SessionModelsHold`, `shownChoice`, `useModelNotice`, `useSessionModels` |
 | radius | `AccountState`, `Enrollment`, `InPi`, `ListedMachine`, `Listing`, `MachineFacts`, `messages`, `RadiusAccount`, `RadiusAccountId`, `RadiusMachine`, `RadiusMachineId`, `RadiusMachineInput`, `RadiusMachineRow`, `RadiusModels`, `RadiusServerId`, `RemoteStatus`, `SignInAgainWhy` | `RadiusAccess`, `RadiusAccessValue` |  | `RadiusMark`, `RadiusSignIn`, `RadiusSignInProps` |
 | secrets | `FileVaultKind`, `messages`, `VaultRecovery`, `Vault` | `MAX_SECRET_VALUE_BYTES`, `SECRET_KEY_BYTES`, `Sealed`, `secretError`, `Secrets`, `valueDamaged`, `valueUnavailable`, `VaultBackend`, `VaultBackends`, `withSecret` |  | `RecoveryKeyRow` |
 | shell-env |  | `ProgramFailed`, `ProgramFailure`, `ProgramOptions`, `ProgramOutput`, `ProgramTexts`, `runProgram`, `ShellEnv`, `ShellVariableFollower`, `ShellVariableFollowers` |  |  |
@@ -2303,8 +2303,8 @@ places the expansions after the said text; pages draw chips from the data, never
   it unavailable): `<mention n type="pi.providers.model" provider model name providerName label/>`, each name cut to
   200 characters, no content; else unavailable, its tag its provider and model, no names, saying why (`reason`: not
   offered to the session's agents, and
-  that a person can give them a model provider that offers it). A level is always readable (the harness clamps it to the
-  model): `<mention n type="pi.providers.thinking" level label/>`. A mention switches nothing: the agent's own
+  that a person can give them a model provider that offers it). A level is always readable (a request is clamped to its
+  model as it is sent): `<mention n type="pi.providers.thinking" level label/>`. A mention switches nothing: the agent's own
   `pi__sessions__session__configure` does, when asked (section 9, "Models and locations: one writer").
 - **Skills** (the prompt plugin's `skill` type, `pi.prompt.skill`): a skill by its name, as the skills found where the
   agent works name it, so a message asks for one ("@commit the staged files"). Its source looks in the composer's own
@@ -2892,7 +2892,7 @@ kinds as uninstalled ones; turning it on brings them back.
 | Interface | Kinds | What each kind supplies |
 |---|---|---|
 | `pi.environments.machine` | `pi.environments.this-device`, `pi.ssh.host` (the ssh plugin), `pi.radius.machine` (the Radius plugin) | server: its `MachineHosts` connector; worker: its execution environment (`MachineEnvs`); page: title, icon, Settings, Make (none for a Radius machine: the sync makes them) ([ERNDL-1261 p4: environments reimplemented](https://linear.app/earendil/issue/ERNDL-1261)) |
-| `pi.providers.model-provider` | one per pi-ai built-in provider (`pi.providers.<id>`, `builtInModelProviders()`), `pi.radius.models` (the Radius plugin: Radius's models over the Pi's sign-in to Radius, section 15), a compatible endpoint (`pi.providers.compatible`, `CompatibleKind`: below) | server: its sign-in flow (`CredentialFlows`; none for Radius's models) and its models' definitions (`ModelDefinitions`); worker: the provider's request code (`ModelProviderCode`); page: the sign-in form as Make (none for Radius's models: the plugin makes them), Settings ([ERNDL-1260 p4: providers reimplemented](https://linear.app/earendil/issue/ERNDL-1260)) |
+| `pi.providers.model-provider` | one per pi-ai built-in provider and one for the Google AI Ultra plan (`pi.providers.<id>`, `builtInModelProviders()`), `pi.radius.models` (the Radius plugin: Radius's models over the Pi's sign-in to Radius, section 15), a compatible endpoint (`pi.providers.compatible`, `CompatibleKind`: below) | server: its sign-in flow (`CredentialFlows`; none for Radius's models) and its models' definitions (`ModelDefinitions`); worker: the provider's request code (`ModelProviderCode`); page: the sign-in form as Make (none for Radius's models: the plugin makes them), Settings ([ERNDL-1260 p4: providers reimplemented](https://linear.app/earendil/issue/ERNDL-1260)) |
 | `pi.secrets.vault` | `pi.secrets.file`, its one thing fixed in Pi | server: its built-in file key custody ([ERNDL-1282 p4: The vault](https://linear.app/earendil/issue/ERNDL-1282)) |
 
 `Vault` identifies the built-in key-custodian role so Things can record `pi.secrets.file`; it is not
@@ -2912,7 +2912,8 @@ drawn again for a reader of `info` alone, such as a status line); Use,
 for agents, gives `authorize` (one request's `RequestAuth`, refreshed on the server when it expired, one refresh at a
 time per model provider); Manage, for people, gives `signInAgain({ attempt })` (the caller's finished sign-in of the
 kind's flow replaces the credential); Use at Viewer (agents use a login that comes down at any rung), Manage Admin's
-(its maker is Admin of it). One kind per pi-ai built-in provider (`pi.providers.<id>`, `make: { atLeast: editor, for:
+(its maker is Admin of it). One kind per pi-ai built-in provider and one for the
+Google AI Ultra plan (`pi.providers.<id>`, `make: { atLeast: editor, for:
 "people" }`, input `{ attempt }`, no ticks of its own), made with the maker's own finished sign-in (section 15).
 Each model provider also says when its models were last refreshed from their live catalog (`modelsRefreshedAt`, plain,
 `ModelsRefreshedAt`: `{ kind: "none" }` for models without a live catalog, whose Settings part shows no row and no
@@ -2928,7 +2929,8 @@ definition (`authorize({ model?, revision? })`, both or neither): a kind whose d
 `pi.providers.stale`; a model it no longer offers: `pi.providers.not-offered`; a configured provider asked with
 neither: `pi.providers.needs-model`, never paired with another configuration's auth); a kind without one ignores both
 (`pi.radius.models`, the test kind). A kind implements `ModelProvider` (`implements: ModelProvider`) to be offered to
-agents: a session's worker, `SessionModels` and the model lists (`ModelProviderModels`) hold it. Every kind's
+agents: a session's worker, `SessionModels` and the model lists (`ModelProviderModels`) hold it, at version 2, which
+added `ModelInfo`'s `thinkingLevels` (older plugins' rows: section 14). Every kind's
 `source` (`LoginSourceInfo`, plain) says where its login's key comes from (below).
 **The built-in kinds** are configurable: a configuration is pi's `models.json`
 provider entry less its key (connection `baseUrl`, `api`, `compat`, `authHeader`; custom `models`; `modelOverrides` by
@@ -3029,9 +3031,10 @@ Refresh: a new catalog (an empty list is one with no models), or its absence (40
 the time moves once the file holds the answer; a failed check (an error, a body that is no list or a non-empty list
 with no usable model, pi.dev not reached, a file not written) keeps the file and the time and is tried again after a
 quarter of an hour while there is no catalog at all, else after 4 h, a background one reported. Models Pi Roam can't use
-(no id, no summary: `ModelInfo`'s fields) are left out of pi.dev's answer and of the file, each id listed once. A
-provider that cuts an account's models (`filterModels`, Copilot's) cuts them from the live catalog at sign-in and at a
-token's rotation. Radius's provider has no pi.dev catalog (its gateway lists its models); with `modelCatalogOrigin`
+(no id, no summary: `ModelInfo`'s fields, or a malformed `thinkingLevelMap`) are left out of pi.dev's answer and of the
+file, each id listed once. A provider that cuts an account's models (`filterModels`, Copilot's) cuts them from the live
+catalog at sign-in and at a token's rotation. Radius's provider has no pi.dev catalog (its gateway lists its models);
+with `modelCatalogOrigin`
 `null` no pi.dev catalog is fetched or refreshed, the models are the shipped ones and the saved catalog (a login's own
 list below is fetched still). An OpenRouter or Radius login has a catalog of its
 own (`plugins/providers/account-catalog.ts`, on its account), saved in the store's table `account-catalogs` (one row
@@ -3612,7 +3615,8 @@ the server: the workspace kind's own question about what no commit can read, its
 the parts' `deleted`; the things layer knows nothing of what it checks. The sessions plugin's `modelOfferedCheck(
 workspace, model)` (`/v1/server/sessions`) is one: the providers plugin's `SessionModels { workspace, agents: "new" }` held until it
 is complete (bounded by the make's context), its model provider listed and offering the model, else `forbidden`,
-`modelNotOfferedHere`; the thinking level is not checked (the harness clamps it at use). The types (`WorkspaceHooks`, `WorkspaceMade`, `WorkspaceMakingAnswer`,
+`modelNotOfferedHere`; the thinking level is not checked (the held model provider clamps it to the
+model as it sends a request, by pi-ai's `clampThinkingLevel`; the level saved stays as chosen). The types (`WorkspaceHooks`, `WorkspaceMade`, `WorkspaceMakingAnswer`,
 `WorkspaceThing`, `Requirement`) come from `/v1/server`.
 
 **A workspace kind and the apps.** Every app is global (section 21): a place picks its app with Opens with (`{ kind:
@@ -4065,7 +4069,7 @@ update and stop are the main agent's (`scope: "main"`):
 tools.pi__subagents__tools__spawn({ name, task, context: "fresh" | "fork", model, location: { machine, folder }, tools, wait | once, schema })   // main only
 tools.pi__subagents__tools__send({ to: "reviewer" | "main", message, wait })   // main → subagent (restores an archived one); a steer
 tools.pi__subagents__tools__answer({ name })   // now, never waiting: { state: working | idle | failed | stopped, text?, result? }
-tools.pi__subagents__tools__update({ name, model, location, tools })             // main only; null: inherited again
+tools.pi__subagents__tools__update({ name, model, location, tools })             // main only; null: yours again
 tools.pi__subagents__tools__stop({ name, archive })                               // main only; no report of its own stop
 tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools the main agent may give, one line each
 ```
@@ -4078,8 +4082,9 @@ tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools
   it; a script's waiting spawn leaves it to the carrier). A model the session's model providers don't offer is refused
   by `addAgent` (at `update`, by `setModel`): "model … is not offered to session …". One they offer that the session
   hasn't used yet needs nothing more: once A's row names it, the worker fetches its definition, as for any model its
-  settings name, and readiness waits for it. A subagent never runs on another model than the one asked for: a model
-  still missing on the worker once it is ready (a kind without request code there) is never submitted; the spawn
+  settings name, and readiness waits for it. A spawn never runs on another model than its row names (after a
+  later choice the worker can't load yet, the subagent stays on its previous model until it loads): a model still
+  missing on the worker once it is ready (a kind without request code there) is never submitted; the spawn
   answers "It never ran: … the task was not sent." and the carrier reports it, as after a restart. A spawn cut off
   before A's row leaves an anchor no row
   names: the worker ends it, its carrier with it, when the harness opens. Names are unique among the subagents not
@@ -4139,8 +4144,13 @@ tools.pi__subagents__tools__list({ archived })       // { agents, tools }: tools
   passed (whatever else that round called: an `afterTools` hook's task ends it) and the call resolves with
   `{ result }`; a run without it is asked once more. Without `schema` there is no `reply` and no second ask: the
   answer is its final text.
-- **Settings:** `update({ model: null })` drops the subagent's own model: it takes its owner conversation's model
-  again, as at its spawn.
+- **Model:** a subagent's row names a real model, and it changes only when someone changes that subagent's: a switch
+  nobody asked for costs a prompt cache miss, and a worker loads only the models rows name. So A copies main's model as
+  it is then (the session row's, which every pick for main writes) into the subagent's row, in the write itself:
+  at `addAgent` without a model (left out or `null`; a fork too, whatever main ran on at the fork point), and at
+  `setModel` with `null` (`update({ model: null })`, the subagent's own `configure({ model: null })`). While main has no
+  model there is none to copy: a `null` row takes its owner's agent's. `location: null` is no copy: the subagent works
+  where its owner does.
 - **Archive** stops a subagent's work as a person's Stop does (`stopConversation` on the worker, when a run is under
   way), then withdraws what stays queued, kept inputs too (`emptyQueue`: nobody places a put-away conversation's
   queue; queued writes stay); Durable's Stop of the main conversation never reaches a subagent (the background anchor
@@ -4300,7 +4310,7 @@ What the session does with it:
   model the calling conversation runs on now (Durable's `agent()`, which follows A's row once the worker applied it), as
   the composer's picker writes the whole choice from A's row and its pick in flight; of two changes at once the last
   commit wins, so the tool asks for model and level in one call. `model` takes a model mention's `provider` and `model`
-  with a level, `thinking` a level. It answers the settings as written and `note`, when they apply: a model and a
+  with a level, `thinking` a level. It answers the settings as `config` does and `note`, when they apply: a model and a
   location from the conversation's next tool call or request, later calls of the same script too (a move "You work in
   <folder> on <machine> from your next tool call or request."); an agent's move records no recent folder (a person's does). `config` and `configure` give
   `model` and `location` as the calling conversation's own, else the main conversation's, else the session's. No
@@ -5618,8 +5628,8 @@ other page hooks above are `/v1/web`'s.
 - **Child row** (`ChildRow`, `Workspace.children`): `{ workspace, kind, name, leaf, presence }`, `leaf` whether it holds
   no workspaces (a leaf kind's, or one no plugin registers now: a move takes nothing into it), decided from the server's
   catalog, live as a workspace kind is installed or uninstalled; `presence` tagged: `{ kind:
-  "present", touchedAt, attention, summary, access, kinds, marks }` (its facts, below, its own access, the kinds
-  living there, and the marks the caller has stored on it) or `{ kind: "inert" }` (a workspace on the caller's way to where they are present: its id, kind and name only, section
+  "present", touchedAt, attention, summary, access, marks }` (its facts, below, its own access, and the marks the
+  caller has stored on it) or `{ kind: "inert" }` (a workspace on the caller's way to where they are present: its id, kind and name only, section
   8). A level lists every live workspace right below that the caller is present in or on their way through, of a
   registered kind or not (a workspace whose kind's plugin is gone keeps its place, the way to what is below it).
   Whether it is archived is the archive list's (a workspace anyone holds is live). **Its own access** (`RowAccess`,
@@ -5627,13 +5637,7 @@ other page hooks above are `/v1/web`'s.
   (not from above; not None), owners (they reach every place), agents and the caller left out: Share's list of the
   place shows the caller the same rows, so it reveals nothing more, counted, with no names; and how many elevations
   its agents hold if it is a session (`elevated`, section 11, the rail's mark). Live for every viewer of the level: a
-  role row at it, its Private, an owner flag given or taken, an elevation of its agents granted or gone. **The kinds
-  living there** (`kinds`): the kinds of the things living right in it (not below it) that the caller is let in on
-  there, as its things list would list them (a thing device policy holds back, or one with a None row for the caller,
-  left out; a kind no plugin registers kept), fixed things left out; sorted, each once; kinds only, never ids or
-  names, so a page knows what a workspace holds before it lists its things (the coding rail folds a session only where
-  it holds what its things switch shows). Live for its viewer: a thing made there, moved in or out or removed, a role
-  row on one, a thing judged otherwise; a row whose kinds stay as they were sends nothing. The caller's topmost places are
+  role row at it, its Private, an owner flag given or taken, an elevation of its agents granted or gone. The caller's topmost places are
   Pi's children: `useWorkspace(PI_WORKSPACE, ["children"])` holds Pi (`Workspace { workspace: "" }`, whatever its id),
   and a page lists its present children and, in place of each inert one, the places below it.
 - **Archive list:** `useArchived(workspace)` (`ArchivedList { workspace, screen }`, rows `ArchivedRow { workspace,
@@ -5925,12 +5929,11 @@ const list = await ctx.get(SelectionList,
   view built after a restart measures from its own now. The list's params never move with time: screens with equal
   params share the World's view of that key. There is no list of kept ids: a screen that also shows rows it has open
   (a session's tab) merges them with the Selection's rows itself.
-- **A row** (`SelectionRow`) is `{ row, kind, name, parent, touchedAt, attention, summary, kinds, marks, g, m1, n1, s1, m2, n2,
+- **A row** (`SelectionRow`) is `{ row, kind, name, parent, touchedAt, attention, summary, marks, g, m1, n1, s1, m2, n2,
   s2, t }`: its key `row` (a workspace's id or a thing's, a `SelectionRowKey`: the ids share one space; typed by the
   Selection's kinds, `SelectionRow<WorkspaceId>` over workspace kinds only, `SelectionRow<ThingId>` over thing kinds
   only, either over both, an interface or every kind), its kind and name, the workspace it sits in (`parent`), its
-  facts, its summary in its kind's current shape, the kinds living there (`kinds`: a workspace's as its children row has
-  them, live by the same changes, section 14 "Child row"; none for a thing), the marks the viewer has stored on it, and its place in the order as
+  facts, its summary in its kind's current shape, the marks the viewer has stored on it, and its place in the order as
   fields of its own (`SelectionRowOrder`: `g`, `m1`, `n1`, `s1`, `m2`, `n2`, `s2`, `t`, `row`), so a list's kept end is
   restored exactly after a restart: `g` the group, each fact, summary or mark key three fields (`m` true when missing,
   so a missing one sorts last both ways; `n` a number's value, negated when descending; `s` a text summary field's value
@@ -5953,8 +5956,12 @@ Pickers use actor projections, not raw rows:
     listOf(ModelInfo) }` (`refreshedAt` the thing's `modelsRefreshedAt`: a refresh may change the models' definitions,
     their prompt cache tiers say, and no row, so a worker fetches the models it uses again and the prompt cache tiers
     are read again)
-    (`ModelInfo { model, name, reasoning, contextWindow, cost }`, `model` a `ModelId`; a list read whole, by name, so an
-    unchanged model keeps its row and sends nothing; the thing's own `models` list as the server reads it, in its order,
+    (`ModelInfo { model, name, reasoning, thinkingLevels, contextWindow, cost }`, `model` a `ModelId`, `thinkingLevels`
+    the levels it runs at, pi-ai's `getSupportedThinkingLevels`. `ModelProvider`'s version 2 added them and
+    serves no version 1: a plugin is built against the running Pi's contracts, so one written before them implements
+    version 2, its rows without levels, which get them where this reads them: every level when the model reasons, else
+    `off` alone. A list read whole, by name, so an unchanged model keeps its row and sends nothing;
+    the thing's own `models` list as the server reads it, in its order,
     followed only while this list is read, the value after a failure told whole; none while its thing is removed or its
     place archived, as the thing's `ThingPlace` held as the server says, also when that came before the list was read,
     and its models again once the thing is restored or remade under its id), one object per model
@@ -6125,17 +6132,26 @@ and clears the returned buffer in `finally`; a caller that uses `get` directly c
   pi-ai refuses a different one before request auth, credential refresh or catalog refresh. A non-default gateway lists
   Radius's models once its `/v1/config` answered (below: pi-ai ships Radius's models for Radius's own gateway only).
   The owner's commands are `radius-status`, `radius-login` (the same pi-ai OAuth flow, held with
-  `CredentialSignIns.hold`: by device code, answering `{ status: "signingIn", way: "code", code, uri, expiresAt }`; with
+  `CredentialSignIns.hold`: by device code, answering `{ status: "signingIn", way: "code", code, uri, link, expiresAt }`, `link` being `uri` with
+  the code filled in or `null`; with the arguments `{ attempt, remote, renews? }` the same
+  under an id its command follows it by (`attempt`, below), `remote` also turning remote access on once the sign-in is
+  approved, before it reads done (a lock that keeps it off is logged, the sign-in stands),
+  and `renews` naming the attempt whose code ran out (none starts over a newer one); with
   the arguments `{ "way": "browser" }` by the system browser, answering `{ status: "signingIn", way: "browser", url }`,
   Radius's address: the owner's attempt through Auth (`CredentialSignIns.start`, `browserOrigin` the Pi's own
   `http://127.0.0.1:<port>`), as a page's, which Auth's callback finishes and its deadline ends, and which the owner's
-  pages show; other arguments are refused, `invalid`) and `radius-logout`. `radius-status` shows the one under way. Signing in on the page or signing out ends a pending command sign-in. Every page of the owner showing
+  pages show; other arguments are refused, `invalid`), `radius-logout` and `radius-remote { on, signIn? }` (remote access on or
+  off; refused when `signIn` names another sign-in than the Pi has). `radius-status` shows the one under way. Signing in on the page or signing out ends a pending command sign-in. Every page of the owner showing
   their finished sign-in hands it to `signIn` (two windows, a tab): one attempt signs the Pi in once, a second hand-over
   of it waits for the first and gets its outcome; one no longer the owner's finished attempt (used, cancelled, replaced,
   run out) is refused saying so (`signInEnded`), one of another flow or method saying only OAuth signs in (`apiKey`).
   Each answers the sign-in with the Radius server id the Pi last registered as for remote access (`server`, `null`
   before its first link), the name an owner gave the Pi at Radius (`name`, `null` while Radius has the device's) and
-  the arrival address of Global Radius's Settings face (`settings`). For the desktop apps,
+  the arrival address of Global Radius's Settings face (`settings`), the sign-in the Pi has and works with, also while a
+  new one waits (`signedIn`: `{ signIn, user, organization }` or `null`), the last sign-in started with an id (`attempt`:
+  `{ id, outcome, reason }`, `outcome` `waiting`, `done`, `expired` or `failed`; `null` once another sign-in or a sign-out
+  took its place) and remote access (`remote`: `{ on, status, reason }`, `status` a `RemoteStatus`); the reasons are in
+  English for a terminal, `null` for none. For the desktop apps,
   which list and open the owner's other Pis through this Pi's sign-in (the bearer never leaves the Pi):
   `radius-pis` answers the owner's own Pis in the sign-in's organization and the Pis other people share with the owner
   in any organization, as Radius lists them (`GET /v1/pi/servers`), each with its server id, name, status and
@@ -6467,7 +6483,7 @@ order (section 2, "Names": by `PluginPath`, the folder path).
 | `RailView { model }`, `RailRowView { row, model }`, `RailFootView { model }` | the coding app's views of its rail over its headless model and of the rail's foot over its model (`RailFootModel`: the frame, Pi's Settings, the things switch) (section 20), replaceable like any token |
 | `Invite { workspace, thing?, note?, onClose }` | the invite sheet, its link to the place or to `thing` (a thing's own Share): a name (the link's for its Admins; a one-use link offers it to the newcomer), role (any rung, Participant at first; an Admin link of more than one use says that everyone who opens it becomes an Admin here), and folded under Options with its line ("Unlimited uses · valid for 1 day"): uses (unlimited at first, one, a number), how long it is valid (an hour to 90 days, a day at first), an optional group (`usePicker`'s `inviteGroup`); for a session, the machines its own agents work on now (`InviteAgents { workspace, agentsOn: Machine }`, held once per sheet); the link to copy (`Workspace.invite`), shown again from its row (`Workspace.inviteLink`) |
 | `ManageDialog { workspace, thing?, onClose }` | Share (of the workspace, or of `thing`) in a modal or a phone sheet |
-| `ModelPicker { models, value, onChange?, returnFocus?, variant? }` | picks a `ModelChoice` (a model and its thinking level) from the `ProviderRows[]` that `useSessionModels` answers; the one picker wherever a model is chosen (the composer's footer, the new-session and project forms, session defaults), on Elanor's `SearchableDropdown` and `Dropdown` as they are. Two triggers, each naming itself: the model ("Claude Sonnet (Anthropic)": its name, its provider's own name in brackets in the secondary text colour, `ProviderRows`' `name`: "Claude Sonnet 5.5 (Personal Radius)") and, for a reasoning model or one not offered, the thinking level. `variant` `"field"` (the default: Elanor's field triggers in a group named "Model", a `fieldset`, which a caller captions with a legend and never wraps as a field's one control), `"ghost"` (the composer's footer, Max's Composer spec: compact ghost triggers in the secondary text, 14px/20px, with no chevron and no group, the footer's own controls; in a composer up to 40rem wide the provider is left out, the model's name is cut first, then the thinking level) or `"rows"` ("Model" and "Thinking" in a `RowList`, each a whole row rather than a trigger as wide as its value). The model's list opens in a popover except from a row on a phone: there it opens in a `RowSheet` headed "Model" with the current model and provider or "No model chosen" beneath. The list has a search field at its top that takes the focus as it opens (not on a touch screen, where it would raise the keyboard), over the models grouped by model provider, each group headed by the provider's own name (two logins of one provider apart) (the one in use first, then those the person chose last on this device, then by nearness; in a group by name); typing ranks one list (section 14), each model with its provider, Enter taking the first; nothing matching says "No models found." where the first result would be. The thinking level's: a popover of the levels. A check centred at the end of the chosen row. Back closes the sheet first; a popover closes as the page goes back (no history entry of its own). A model picked keeps the thinking level (`medium` without one), a level keeps the model; the choice there is, picked again, changes nothing (no `onChange`). While `models` is `undefined`: both triggers in place, nothing to open, each with a skeleton (a ghost trigger's for its text, as the spec shows; a field trigger's over the whole trigger, whose fill would hide a text's). Read-only without `onChange`: the choice as plain text, "No model chosen" for `null` (a toolbar's in its secondary text, standing where a trigger's text would). With `onChange`, `null` reads "Choose a model". A chosen model not offered: in a form marked "Not available here", also with no models at all (then plain text, nothing to open); in a toolbar plain, its composer saying why above the field (`useModelNotice`). No models and no choice: the no-models line in a form, nothing in a toolbar. `returnFocus`: where the focus goes when a list closes (a pick, Escape, its trigger) instead of the trigger, the new value announced from the trigger (the composer gives its text, not on a touch screen) |
+| `ModelPicker { models, value, onChange?, returnFocus?, variant? }` | picks a `ModelChoice` (a model and its thinking level) from the `ProviderRows[]` that `useSessionModels` answers; the one picker wherever a model is chosen (the composer's footer, the new-session and project forms, session defaults), on Elanor's `SearchableDropdown` and `Dropdown` as they are. Two triggers, each naming itself: the model ("Claude Sonnet (Anthropic)": its name, its provider's own name in brackets in the secondary text colour, `ProviderRows`' `name`: "Claude Sonnet 5.5 (Personal Radius)") and, for a reasoning model or one not offered, the thinking level. `variant` `"field"` (the default: Elanor's field triggers in a group named "Model", a `fieldset`, which a caller captions with a legend and never wraps as a field's one control), `"ghost"` (the composer's footer, Max's Composer spec: compact ghost triggers in the secondary text, 14px/20px, with no chevron and no group, the footer's own controls; in a composer up to 40rem wide the provider is left out, the model's name is cut first, then the thinking level) or `"rows"` ("Model" and "Thinking" in a `RowList`, each a whole row rather than a trigger as wide as its value). The model's list opens in a popover except from a row on a phone: there it opens in a `RowSheet` headed "Model" with the current model and provider or "No model chosen" beneath. The list has a search field at its top that takes the focus as it opens (not on a touch screen, where it would raise the keyboard), over the models grouped by model provider, each group headed by the provider's own name (two logins of one provider apart) (the one in use first, then those the person chose last on this device, then by nearness; in a group by name); typing ranks one list (section 14), each model with its provider, Enter taking the first; nothing matching says "No models found." where the first result would be. The thinking level's: a popover of the levels the model runs at (its `thinkingLevels`; every level for one not offered). The level shown, checked and read-only too, is the one the choice runs at: its own where the model has it, else the next higher one it has, else its highest (pi-ai's clamping); the choice keeps its own, so a model picked later that has it shows it again. A check centred at the end of the chosen row. Back closes the sheet first; a popover closes as the page goes back (no history entry of its own). A model picked keeps the thinking level (`medium` without one), a level keeps the model; the choice there is, picked again, changes nothing (no `onChange`). While `models` is `undefined`: both triggers in place, nothing to open, each with a skeleton (a ghost trigger's for its text, as the spec shows; a field trigger's over the whole trigger, whose fill would hide a text's). Read-only without `onChange`: the choice as plain text, "No model chosen" for `null` (a toolbar's in its secondary text, standing where a trigger's text would). With `onChange`, `null` reads "Choose a model". A chosen model not offered: in a form marked "Not available here", also with no models at all (then plain text, nothing to open); in a toolbar plain, its composer saying why above the field (`useModelNotice`). No models and no choice: the no-models line in a form, nothing in a toolbar. `returnFocus`: where the focus goes when a list closes (a pick, Escape, its trigger) instead of the trigger, the new value announced from the trigger (the composer gives its text, not on a touch screen) |
 | `FilePane` (the files plugin's) | a path a tool card names (full, or relative to the session's location; a tool's spelling: `@`, `file://`), placed on the session's start machine. Its chip, opening the file in the File pane's pending tab, is the transcript's `PathChip` (section 18, "An answer's mentions"); a file is never shown in place in the transcript. The File pane (`FilePane`, a side entry opened only by `open`, placed `grouped`, a tab per file titled by its name; piece `<machine>/<path…>`: the path's names, a Windows path's root first as a segment of its own, `C:` or `\\server\share`, each with a `\` as `%5C` and a `%` as `%25`): one file by its viewers, flat, its media whole, a foot of one height (its size and type, its viewers' menu, Download, a "…" menu: Show in Files, the Files pane at the file, inside a session's area; Copy path, the file's full path on its machine), a text numbered by line; a folder there says so and offers the Files pane at it. The Files pane opens a file tapped in it there as the pending tab, a double-clicked one kept, the file its tree's current row. A picture in the File pane opens full screen at a press (Elanor's `ImageViewer`, the transcript's look, as a sheet Back closes), with Download. The tab is the file's alone: a line asked for it (below) changes no tab and no address |
 | `FileLinks { session, children }`, `useFileLink(path)`, `FileLinking`, `FileLinkingContext`, `FileLinksProvider` (the files plugin's) | links to a session's files for what `FileLinks` holds: `useFileLink(path)` (a path as a tool names it, placed as `FilePane` places it) answers its opening, `(line?, origin?) => void`, from the path's form alone, asking nothing while it draws; `undefined` where it can't be placed, outside `FileLinks` and where the session shows without an area. The opening asks the machine (`Files.info`, as the reader; a found file kept per path per `FileLinks`), a path naming no file there searched for below the session's folder (the one file ending in it opened, several offered and none said in a popover at `origin`, the pressed link), and opens the file it named in the File pane's pending tab, and a `line` (1-based) is asked for it first (page state, `AskedLines`): its viewers mark it (`FileViewerProps.line`; the text viewer a band behind it in the gutter and the text, `[data-files-line-mark]`), a file shown otherwise (a page, Markdown rendered) shows its text for it, and the pane brings the mark into sight once. `FileLinks` places its token, `FileLinksProvider`, and keeps what it holds as it is while no page facet implements it. The coding tools' steps link through it (section 18, "Tool cards") |
 | `FileTypes`, `fileTypes(self, types)` (the files plugin's, `/v1/files`) | the MIME types file names say, any plugin's, on each host from its facets there (the server's and the page's): `FileType { extension, type }` (`extension` lower case without the dot), by extension in plugin order (the first by plugin name keeping one, a second reported); the files plugin's own are the extensions it knows, from its one table (`file-type.ts`: each with its type and how Pi treats it: media an element shows, an HTML page, or only named), on both. The download route types a file by the server's (a name none says: `application/octet-stream`), the File pane's foot says the page's. A download is an attachment with `nosniff`, never shown on Pi's origin, so no type makes a file run there; how a file shows is its viewers' (an HTML file's page in a sandboxed frame of the page route) |
@@ -6874,9 +6890,9 @@ wait on a session's worker): the page holds the prompt plugin's `AgentsFilesList
 reaches on the machine at `workspace` (`placeAccess`: Use or Read; agents not), with the machine's kind and where its
 look may go (`within`: `place` for Read, which looks only at a placed folder inside the place's folders, never the
 home, and shows only the files found inside them: no parent folder's file, no global one) as its admission. It answers
-`status` (`reading`, `failed`: no rows, `found`) and `files`, a list of every file any switch could give,
-each with its place in prompt order, its full path, its switch and which candidates are one file (a folder reached
-twice: the machine's global folder again by the walk, or through a link); the page keeps those the shown thing's
+one value, `looked`: `{ kind: "reading" }`, `{ kind: "failed" }`, or `{ kind: "found", files }` with every file any
+switch could give in prompt order, each with its full path, its switch and which candidates are one file (a folder
+reached twice: the machine's global folder again by the walk, or through a link); the page keeps those the shown thing's
 switches turn on, then the first of each file, as the prompt reads them. Behind it one server-local object per location
 (`AgentsFilesAt { machine, kind, folder }`) serves every holder: it reaches the machine through the keeper
 (`MachineConnections`) and the server's own machine directly, watches the candidates (each of pi's five names in the
@@ -6911,17 +6927,19 @@ place a conversation works at now (`OpenHarness.locations`), as the session's ag
 is admitted by what the caller reaches on the machine at `workspace` (`placeAccess`: a person's Use or Read, a session's
 agents' Work), with the machine's kind and `within` as its admission; for Read the look is bound to the place's folders
 (a folder outside them, or one that is no placed one, looks as `failed`; skills outside them, machine-wide ones, are
-left out): `status` (`reading`, `failed`: no rows, `found`), `skills` a list of
-each skill (its place in the order found, name, description, full path, source `user` or `project`,
-`disableModelInvocation`) and `skipped` a list of each `SKILL.md` left out for having no description (place, path,
-source); a skill's change sends that row. Behind it one server-local `SkillsAt { machine, kind, folder }`
+left out). It answers one value, `looked`, so a look is never found without its contents: `{ kind: "reading" }`,
+`{ kind: "failed" }`, or `{ kind: "found", skills, skipped }`, each skill in the order found (name, description, full
+path, source `user` or `project`, `disableModelInvocation`) and each `SKILL.md` left out for having no description
+(path, source); a skill's change sends that skill's alone, a look finding the same nothing. Behind it one server-local
+`SkillsAt { machine, kind, folder }`
 per location serves every holder, as `AgentsFilesAt` does: the machine reached through the keeper, its skills folders
 watched whole (where the machine can) before a look, with each folder's `.git` from the working folder up (one made or
 removed moves the git root) and the targets of the links a look followed, a look again at each report (and at a
 keeper's change only when the location's machine was reached anew or its last look failed: another machine's status
 says nothing about this one), lingering a minute after its last holder; only an absence means nothing there; each look
-is counted (`pi.prompt.location-looks`). The part is ready once each
-place's list had its first look. At every place the skills' Settings part lists under the switches the skills an agent
+is counted (`pi.prompt.location-looks`). The part is ready once the list of each place the conversations
+work at then had its first look. At every place the skills' Settings part lists under the switches the
+skills an agent
 there gets, as the AGENTS.md files' part does (in a session its main conversation's agent, "Skills for this session";
 at a project or Global a new session's, "Skills for new sessions"; the same one-line states): one row per skill,
 its name, source, description and file (one the agent gets only when mentioned says so), then "Skipped skills" with each file left
@@ -6944,9 +6962,9 @@ non-empty line, cut to 60 characters with `...`, as pi) and `argument-hint`, rea
 (`frontmatter.ts`). Project ones come first; a name clash is settled after the switches, as for skills (the
 project's kept, the user's left out naming its file; with the project switch off the user's is offered). pi's `~/.pi/agent/prompts`, settings' paths and packages are not read. The list comes from the server
 as the skills' does: `TemplatesList { workspace, machine, folder }` (`pi.prompt.templates-list`, not in `/v1`), admitted
-as the skills' is: `status` as the skills' and `templates`
-a list of each template (its place, name, description, argument hint when given, full path, source), several of one
-name too; never a template's text, which is read from its file when a send fills it in. A name `/` can't type (a
+as the skills' is: `looked` as the skills', found with `templates`, each template in the order found (name,
+description, argument hint when given, full path, source), several of one name too; never a template's text, which is
+read from its file when a send fills it in. A name `/` can't type (a
 space in it, or none: `review all.md`) is never offered, nor one named `compact` (the composer's own `/compact`, which
 wins as pi's built-ins do), and Settings lists either under "Skipped templates" saying why.
 Behind it one server-local `TemplatesAt { machine, kind, folder }` per location, following it as `SkillsAt` does, the
@@ -7235,7 +7253,9 @@ which path an answer wrote names one of its subjects.
 // PathReading<R>: { place(path): PathSubject<R> | undefined, check: PathRead<R> }   // path as written, without
 //                 `file://` or a line after it (`:12`, `#L12`); place: where it would be, from its form alone, asking
 //                 nothing (a chip draws from it); check: what it names now, asked when its chip is pressed
-// PathRead<R>:    (path) => Promise<PathCheck<R>>  // a rejection: asked again at the next press
+// PathRead<R>:    (path, folders?) => Promise<PathCheck<R>>  // a rejection: asked again at the next press;
+//                 folders: the folders the answer writing it names near it, nearest first (at most three), a
+//                 relative path naming nothing where it was placed tried in each before it is searched for
 // PathCheck<R>:   { kind: "found", subject, label } | { kind: "several", found: (PathSubject<R> & { shown })[],
 //                 partial } | { kind: "none", searched, partial }   // the path itself, else what a search below where
 //                 it was placed finds ending in it at a separator (one: found; several: a choice, `shown` below the
@@ -7375,7 +7395,9 @@ which path an answer wrote names one of its subjects.
   a popover at the chip, each opening its own, and none is said there ("Nothing named … in … or below"), the chip as it
   was, so the next press asks again; each chip follows its own path alone (`transcript/path-mentions.ts`). The files
   plugin's places a path where the conversation works (relative in its folder, `~/` in the machine's home) and checks
-  it with `Files.info` as the reader, then, naming nothing there, searches below that folder (`Files.search`, the
+  it with `Files.info` as the reader, then, naming nothing there, tries a relative one in the folders its answer names
+  near it (the nearest three, nearest first: `/tmp/shots/` written once, then `a.png`; asked at once, the nearest holding
+  it wins; the transcript keys such a chip by its path and those folders), then searches below that folder (`Files.search`, the
   composer's `@` search) for entries ending in it: a bare `install.md` finds `docs/install.md`; a full path is never
   searched. Everything else stays as
   written. The answer is Elanor's Markdown with GitHub's HTML (`githubTags`; a picture, in
@@ -7578,10 +7600,7 @@ its own registries. Its parts from several plugins come in Chord's plugin order 
   the hold follows `children` until the row unmounts. The number of rows drawn limits these holds.
 
   Unless the things switch shows none, the rail holds the management listing (`useManagedThings`) of each open present
-  level and of an open session. A session row folds only where it holds what the switch shows, by its row's `kinds`
-  (a children row's, or Pinned's Selection row's alike; content: a kind its page doesn't register as configuration;
-  all: any kind), so a session holding nothing has no fold; opened, in the tree or in Pinned, it lists its things below
-  it, with content shown its content alone. It holds `ThingKindsView` (`useKindGrouping`) with it. Each section holds what it draws.
+  level, and with all things shown of an open session. It holds `ThingKindsView` (`useKindGrouping`) with it. Each section holds what it draws.
 
   A row's menu holds the `Workspace`s its items read: the row's own and its parent's, or a thing's level. The menu
   shares any of these holds the tree already has. A dialog the menu opens keeps them. A session's menu also holds
@@ -8110,7 +8129,7 @@ which its agent thing publishes after its own commits (section 9):
 
 ```ts
 // things: a row as a Selection shows it, for any kind
-SelectionRow = { row, kind, name, parent, touchedAt, attention, summary, kinds, marks /* the viewer's stored, by name */, ... }
+SelectionRow = { row, kind, name, parent, touchedAt, attention, summary, marks /* the viewer's stored, by name */, ... }
 // sessions (section 9): what the agent thing publishes for S
 touchedAt = its newest input's or final answer's time (its making's at first; a run's steps never move it)
 attention = "failed" | "working" (a conversation busy) | "none"
@@ -8215,7 +8234,7 @@ serveSelections(host, [PinnedSessions]);
 
 // Pinned stays mounted for the app's life. Using the app's screen keeps one list across moves.
 const pinned = useSelection(PinnedSessions, { workspace: root, screen: CodingApp });
-// Each rail row is present and keeps the Selection row's facts, kinds (its fold, as a tree row's) and marks.
+// Each rail row is present and keeps the Selection row's facts and marks.
 // The Selection row names only the parent and the session, so the rail row's path has just those two ids.
 if (pinned.kind === "ready") pinned.rows.map((row) => <RailRowView model={model} row={railRowOf(row)} />);
 // For Pin and Unpin, the session row's menu holds the reader's `MyMarks` while open.
@@ -8265,8 +8284,9 @@ screen starts over (the rail's root, its Defaults' location) and puts both back.
 on its place page, as the folder pill opens the location page: Global as "No project", the places at and below the
 rail's root where the person may make a session, found by the menu's words, then New project… where the person may
 make one at the rail's root (the add sheet's project form there once the menu closed; the project made is Where at
-once); with no project it ends with Choose a folder…, going on to the location page (`LocationPage`, the sessions
-plugin's), a folder without a project. Files
+once). Where a folder can be picked, the chosen project is a chip in the menu's field: taking it away (Backspace in the
+empty field), or picking "No project", goes on to the location page (`LocationPage`, the sessions plugin's) at the
+rail's root, a "No project" chip in the field, its scratch folder first: a folder without a project. Files
 attach there before the first send (ERNDL-1810: Attach, a paste, a drop on the field or anywhere on the block) as
 pending chips, nothing uploaded while Where and the location may still change. The send makes the session where they
 say then and hands the message over to it (the composer's `HandOver`, section 18), and the session opens at once, while
@@ -9330,7 +9350,8 @@ docs-only edit leaves the row as it was) or `refused` with why (`moved`, `ambigu
 delivers them; `shadowed`, `gone`). Above the
 list (the page's top is theirs), Apply while there is something to apply, with "What changed" opening a sheet that
 reads `changes()` then (each change `toApply` counts: a plugin folder, a plugin owed by name, a published repository
-with no folder yet, each with why: files changed, dependencies to install, turning on or off, a new version installed;
+with no folder yet, each with why: files changed, dependencies to install (Apply takes the author's own `npm install`
+in the folder as done, but for `chord.external` packages, which a restart loads), turning on or off, a new version installed;
 read again while open as the count, marks or rows change), and "Restart needed" with the files while base code changed
 (the same sheet, its restart part; section 2;
 the marks show what the last apply compared, so a code edit after a comment-only edit of a file shows there once
@@ -9433,7 +9454,8 @@ server's status, asks the running Pi (`plugin-new`: made, installed and rolled o
 lines, exit 1 when it failed; a reply lost after the request says the folder may have been made and writes nothing
 here), or makes it in its own process when none runs, saying to `pi-roam plugin install` it after a start; `--release` always
 makes it here against a local release's tarballs (its `install/package.json`: Pi Roam's spec and its workspace packages'
-as `overrides`), before Pi Roam is on npm; `pi-roam plugin check [<folder>] [--json]` reads a repository's files only
+as `overrides`), to test against a checkout's unreleased changes; without it the dev dependency is the published
+version the running Pi Roam has; `pi-roam plugin check [<folder>] [--json]` reads a repository's files only
 and lists what breaks the rules (each plugin's manifest and its maker's name, the package's `type`, `exports`, peer
 range and dependencies, the README's title), exit 1 on an error (built: `checkPluginRepository`,
 `src/plugin-kit/check.ts`, behind the command's `pi-roam plugin <verb>` dispatch, `pluginCommand` in `src/bin.ts`). The
@@ -10705,13 +10727,14 @@ verdict is about. At the deadline it says who is pending, a file never read amon
 fit the file's schema too (a union's two branches don't): else the layer is unreadable, held. A drop-in folder that
 can't be listed is unreadable, its entries not taken as gone; offline, a folder that can't be listed is a problem.
 
-**`pi.json`** is the base's own file (`pi.config` reports the port and the keys it drops; `pi.plugin-sources` its
-plugin sources and `updateChecks`, from a running server only: offline they are said not checked):
+**`pi.json`** is the base's own file (`pi.config` reports the port, the listen address and the keys it drops;
+`pi.plugin-sources` its plugin sources and `updateChecks`, from a running server only: offline they are said not
+checked):
 
 ```jsonc
 // ~/.config/pi/server/default/pi.json: open where the base owns a section; an unknown key is dropped and reported,
 // a restriction ("make", "allow", "deny", "ownFolder", "allowSources", "required") is "only device policy may restrict"
-{ "$schema": "https://pi.dev/schemas/pi-roam.schema.json", "port": 9000,
+{ "$schema": "https://pi.dev/schemas/pi-roam.schema.json", "port": 9000, "host": "127.0.0.1",
   "plugins": { "sources": [], "off": ["pi.ssh"], "on": [], "updateChecks": true },
   "kinds": { "pi.tools.coding": { "value": { "disabled": ["bash"] }, "lock": true } } }
 // /etc/pi/pi.json: closed (a typo refuses the start), validated whole on every read
@@ -10720,11 +10743,19 @@ plugin sources and `updateChecks`, from a running server only: offline they are 
 
 - A device policy that is malformed, unreadable (a dangling link too), not root's, or whose matchers don't validate
   (a URL by a real parse: http(s), no query, fragment or user part; a folder full, made canonical) refuses the start
-  with the reason; a `radius` pin is refused as "not supported yet"; `port` and the Pi's own plugins keys (`on`,
-  `off`, `updateChecks`) are refused there with a hint. The other files' device policy never stops a start: a bad one
-  is held and reported.
+  with the reason; a `radius` pin is refused as "not supported yet"; `port`, `host` and the Pi's own plugins keys
+  (`on`, `off`, `updateChecks`) are refused there with a hint. The other files' device policy never stops a start: a
+  bad one is held and reported.
 - **The port**, the first that applies: `--port` (this start only), `pi.json`'s `port`, the port the Pi picked at an
   earlier start (`<data>/port.json`), else 8799 for the default Pi and a free one for others, then kept there.
+- **The listen address**, `--host` (this start only), else `pi.json`'s `host`, else `127.0.0.1`: `127.0.0.1` or
+  `0.0.0.0` (every IPv4 interface, loopback included, so the owner link and the relays' loopback requests still reach
+  it), nothing between. Chord's admission is the same on either: a connection on another address is admitted only for
+  an allowed host name (`Http`'s `hosts`: Public address's, a start's `--public-host`), its origin https (whether TLS
+  was used is the proxy's), never as local. `--public-host <name>` admits one host name for the server's life, its
+  supervisor's restarts included (the base's `pi.start-hosts` facet), no public address: the start prints the owner
+  link at `https://<name>` too (one token, either origin). The running server's status says both (`host`,
+  `publicHosts`; `pi-roam status`), and a start asking a running server for others is refused with how to restart.
 - **The start result:** a refused start says why: `pi-roam start` and `pi-roam server` print each problem's file, place
   and reason (`StartFailure`, `base.md` "The start result"), also after the supervisor gave up (`start.json` in the
   state folder, which the Mac app reads), and `pi-roam status` repeats it; a long start prints its steps.
