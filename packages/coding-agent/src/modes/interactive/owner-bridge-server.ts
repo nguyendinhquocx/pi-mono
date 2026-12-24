@@ -32,6 +32,7 @@ import {
 	type SubmitUserTurnInput,
 	type SubmitUserTurnResult,
 } from "../../core/agent-session.ts";
+import type { ExtensionRemoteQuestionnaire } from "../../core/extensions/types.ts";
 import {
 	canonicalTranscriptIdentity,
 	createDefaultProcessInventory,
@@ -50,6 +51,19 @@ const RATE_LIMIT_WINDOW_MS = 10_000;
 const DEDUPE_MAX_ENTRIES = 512;
 const DEDUPE_FAILED_TTL_MS = 60_000;
 const DEDUPE_UNKNOWN_WINDOW_MS = 10 * 60_000;
+const UI_RECEIPT_MAX_ENTRIES = 512;
+const UI_RECEIPT_TTL_MS = 10 * 60_000;
+const UI_SNAPSHOT_TTL_MS = 60_000;
+const UI_SNAPSHOT_MAX_ENTRIES = 8;
+const UI_MAX_FIELD_BYTES = 64 * 1024;
+const UI_MAX_BODY_BYTES = 384 * 1024;
+const UI_MAX_FRAME_BYTES = 512 * 1024;
+const UI_RECEIPT_FRAME_BYTES = 64 * 1024;
+const UI_MAX_RECEIPTS_PER_PAGE = 32;
+const UI_RESPONSE_RATE_MAX = 10;
+const UI_RESPONSE_RATE_WINDOW_MS = 10_000;
+const UI_ACTIVITY_INTERVAL_MS = 5_000;
+const UI_CAPABILITY = "ask_user_question.v1";
 
 /** Error codes the wire may carry (SPEC shared language) plus the documented `aborted_before_start` extension. */
 const WIRE_ERROR_CODES = new Set([
@@ -132,6 +146,83 @@ interface BridgeImageRef {
 	size: number;
 }
 
+export type OwnerBridgeUIAckStatus =
+	| "accepted"
+	| "already_answered"
+	| "expired"
+	| "generation_stale"
+	| "not_owner"
+	| "invalid_result"
+	| "submission_conflict"
+	| "rate_limited"
+	| "unauthorized"
+	| "unsupported";
+
+export type OwnerBridgeUITerminalOutcome =
+	| "accepted"
+	| "cancelled"
+	| "answered_elsewhere"
+	| "expired"
+	| "generation_stale"
+	| "session_invalidated"
+	| "owner_closed";
+
+interface UIQuestionSchemaEntry {
+	questionTextHash: string;
+	multiSelect: boolean;
+	optionLabelHashes: string[];
+}
+
+interface UIQuestionnaireSchema {
+	questions: UIQuestionSchemaEntry[];
+}
+
+interface CompletedUIQuestionSchema {
+	schema: UIQuestionnaireSchema;
+	expiresAt: number;
+}
+
+interface PendingUIQuestion {
+	requestId: string;
+	binding: OwnerRequestBinding;
+	questionnaire: ExtensionRemoteQuestionnaire;
+	schema: UIQuestionnaireSchema;
+	onTerminal?: (outcome: OwnerBridgeUITerminalOutcome) => void;
+	lastActivityAt: number | undefined;
+}
+
+type UIReceipt =
+	| {
+			type: "submission";
+			requestId: string;
+			submissionId: string;
+			fingerprint: string;
+			outcome: OwnerBridgeUIAckStatus;
+			binding: OwnerRequestBinding;
+			expiresAt: number;
+	  }
+	| {
+			type: "terminal";
+			requestId: string;
+			binding: OwnerRequestBinding;
+			outcome: OwnerBridgeUITerminalOutcome;
+			winningSubmissionId?: string;
+			fingerprint?: string;
+			expiresAt: number;
+	  };
+
+type UISubmissionReceipt = Extract<UIReceipt, { type: "submission" }>;
+type UITerminalReceipt = Extract<UIReceipt, { type: "terminal" }>;
+
+interface UISnapshot {
+	sessionId: string;
+	generation: number;
+	ownerEpoch: number;
+	eventSeq: number;
+	expiresAt: number;
+	receipts: UIReceipt[];
+}
+
 type DedupeEntry = {
 	fingerprint: string;
 	state: "in-flight" | "admitted" | "failed";
@@ -168,6 +259,19 @@ export class OwnerBridgeServer {
 	private readonly processInventory: ProcessInventory;
 	private readonly dedupe = new Map<string, DedupeEntry>();
 	private readonly rateWindows = new WeakMap<Socket, number[]>();
+	private activeClientUISubscribed = false;
+	private readonly pendingUIQuestions = new Map<string, PendingUIQuestion>();
+	private readonly completedUIQuestionSchemas = new Map<string, CompletedUIQuestionSchema>();
+	private readonly uiReceipts: UIReceipt[] = [];
+	private readonly uiSubmissionReceipts = new Map<string, UISubmissionReceipt>();
+	private readonly uiSubmissionPrimaries = new Map<
+		string,
+		{ fingerprint: string; receipt: UISubmissionReceipt; rawFingerprint: string }
+	>();
+	private readonly uiSnapshots = new Map<string, UISnapshot>();
+	private readonly uiResponseRateWindows = new WeakMap<Socket, number[]>();
+	private reservedUITerminalSlots = 0;
+	private reservedUISubmissionSlots = 0;
 	/** True when the discovery file on disk still belongs to THIS bridge process and the given token epoch. */
 	#discoveryIsOurs(tokenFingerprint: string): boolean {
 		const advertisedPath = this.advertisedPath;
@@ -303,6 +407,71 @@ export class OwnerBridgeServer {
 		return this.port;
 	}
 
+	/** Register one typed custom questionnaire while reserving its terminal receipt slot. */
+	registerRemoteQuestion(
+		requestId: string,
+		questionnaire: ExtensionRemoteQuestionnaire,
+		onTerminal?: (outcome: OwnerBridgeUITerminalOutcome) => void,
+	): boolean {
+		const session = this.session;
+		if (!session || this.pendingUIQuestions.size > 0 || !this.#validQuestionnaire(questionnaire)) return false;
+		if (requestId.length === 0 || Buffer.byteLength(requestId, "utf8") > 128 || this.#hasUIRequestId(requestId))
+			return false;
+		const status = session.getOwnerStatus();
+		if (
+			!status.isOwner ||
+			!session.isPersisted() ||
+			typeof status.ownerEpoch !== "number" ||
+			typeof status.pathHash !== "string" ||
+			typeof status.leaseId !== "string" ||
+			status.sessionId !== session.getSessionId()
+		) {
+			return false;
+		}
+		this.#pruneUIState();
+		// Every remote-eligible request reserves one terminal slot and leaves one
+		// independent slot available for its first complete submission receipt.
+		if (this.#uiSlotsInUse() + 2 > UI_RECEIPT_MAX_ENTRIES) return false;
+		const binding: OwnerRequestBinding = {
+			sessionId: status.sessionId,
+			pathHash: status.pathHash,
+			leaseId: status.leaseId,
+			ownerEpoch: status.ownerEpoch,
+			generation: this.generation,
+		};
+		let payloadSnapshot: ExtensionRemoteQuestionnaire["payload"];
+		try {
+			payloadSnapshot = structuredClone(questionnaire.payload);
+		} catch {
+			return false;
+		}
+		const schema = this.#createUIQuestionSchema(payloadSnapshot);
+		if (!schema) return false;
+		const pending: PendingUIQuestion = {
+			requestId,
+			binding,
+			questionnaire: { ...questionnaire, payload: payloadSnapshot },
+			schema,
+			onTerminal,
+			lastActivityAt: undefined,
+		};
+		const event = this.#uiRequestEvent(pending);
+		if (!event || this.#serializedBytes(this.#ownerEventPreview(event, status.ownerEpoch)) > UI_MAX_FRAME_BYTES) {
+			return false;
+		}
+		this.pendingUIQuestions.set(requestId, pending);
+		this.reservedUITerminalSlots++;
+		if (this.activeClientUISubscribed) this.#publishUIEvent(event);
+		return true;
+	}
+
+	/** Complete a locally settled questionnaire and publish its terminal receipt before the component is disposed. */
+	finishRemoteQuestion(requestId: string, outcome: OwnerBridgeUITerminalOutcome): void {
+		const pending = this.pendingUIQuestions.get(requestId);
+		if (!pending) return;
+		this.#terminalizeUIQuestion(pending, outcome);
+	}
+
 	/** Bind an ephemeral loopback port and publish discovery for the current session, if persisted. */
 	async start(session: OwnerBridgeSession): Promise<void> {
 		if (this.server) throw new Error("owner bridge already started");
@@ -324,6 +493,9 @@ export class OwnerBridgeServer {
 
 	/** Move the live event subscription and discovery record to a replaced session. */
 	async updateSession(session: OwnerBridgeSession): Promise<void> {
+		for (const pending of [...this.pendingUIQuestions.values()]) {
+			this.#terminalizeUIQuestion(pending, "session_invalidated");
+		}
 		// Fence generation bumps synchronously at rotate start, before any await,
 		// so an in-flight request from the previous session fails its commit fence.
 		this.generation++;
@@ -333,6 +505,7 @@ export class OwnerBridgeServer {
 		this.eventEpoch = undefined;
 		this.eventSeq = 0;
 		this.activeClientSubscribed = false;
+		this.activeClientUISubscribed = false;
 		this.activeClient?.end();
 		this.activeClient = undefined;
 		this.activeClientAuthenticated = false;
@@ -625,6 +798,9 @@ export class OwnerBridgeServer {
 
 	/** Close clients, listeners, discovery metadata, and the ephemeral token file. */
 	async close(): Promise<void> {
+		for (const pending of [...this.pendingUIQuestions.values()]) {
+			this.#terminalizeUIQuestion(pending, "owner_closed");
+		}
 		// Invalidate every outstanding binding synchronously before teardown.
 		this.generation++;
 		this.unsubscribe?.();
@@ -633,6 +809,7 @@ export class OwnerBridgeServer {
 		this.activeClient = undefined;
 		this.activeClientAuthenticated = false;
 		this.activeClientSubscribed = false;
+		this.activeClientUISubscribed = false;
 		for (const pending of this.pendingAuthSockets) pending.destroy();
 		this.pendingAuthSockets.clear();
 		this.#removeOwnedDiscoverySync();
@@ -683,6 +860,7 @@ export class OwnerBridgeServer {
 				this.activeClient = undefined;
 				this.activeClientAuthenticated = false;
 				this.activeClientSubscribed = false;
+				this.activeClientUISubscribed = false;
 			}
 		});
 		socket.on("error", () => {
@@ -765,6 +943,7 @@ export class OwnerBridgeServer {
 					return;
 				}
 				this.activeClientSubscribed = true;
+				this.activeClientUISubscribed = false;
 				this.eventEpoch = undefined;
 				this.eventSeq = 0;
 				// Every (re)subscription must re-snapshot before trusting the stream.
@@ -774,6 +953,18 @@ export class OwnerBridgeServer {
 				});
 				return;
 			}
+			case "owner.ui.subscribe":
+				this.#handleUISubscribe(socket, parsed, session, Buffer.byteLength(line, "utf8"));
+				return;
+			case "owner.ui.receipts":
+				this.#handleUIReceipts(socket, parsed, Buffer.byteLength(line, "utf8"));
+				return;
+			case "owner.ui.respond":
+				this.#handleUIRespond(socket, parsed, session, Buffer.byteLength(line, "utf8"));
+				return;
+			case "owner.ui.activity":
+				this.#handleUIActivity(socket, parsed, session, Buffer.byteLength(line, "utf8"));
+				return;
 			case "owner.status":
 				this.writeResponse(socket, parsed.id, parsed.type, true, session.getOwnerStatus());
 				return;
@@ -850,6 +1041,983 @@ export class OwnerBridgeServer {
 					code: "unknown_method",
 					message: `unsupported owner bridge method: ${parsed.type}`,
 				});
+		}
+	}
+
+	#uiAck(
+		socket: Socket,
+		id: unknown,
+		method: string,
+		status: OwnerBridgeUIAckStatus,
+		details: Record<string, unknown> = {},
+	): void {
+		this.writeResponse(socket, this.#validUIWireId(id) ? id : undefined, method, true, { status, ...details });
+	}
+
+	#validUIWireId(value: unknown): value is string {
+		return typeof value === "string" && value.length > 0 && Buffer.byteLength(value, "utf8") <= 128;
+	}
+
+	#uiMethodRefusal(socket: Socket): OwnerBridgeUIAckStatus | undefined {
+		if (socket !== this.activeClient || !this.activeClientAuthenticated || !this.activeClientSubscribed)
+			return "unauthorized";
+		return this.activeClientUISubscribed ? undefined : "unsupported";
+	}
+
+	#uiMethodAuthorized(socket: Socket): boolean {
+		return this.#uiMethodRefusal(socket) === undefined;
+	}
+
+	#handleUISubscribe(
+		socket: Socket,
+		parsed: Record<string, unknown>,
+		session: OwnerBridgeSession,
+		frameBytes: number,
+	): void {
+		if (socket !== this.activeClient || !this.activeClientAuthenticated || !this.activeClientSubscribed) {
+			this.#uiAck(socket, parsed.id, "owner.ui.subscribe", "unauthorized");
+			return;
+		}
+		if (frameBytes > UI_MAX_FRAME_BYTES) {
+			this.#uiAck(socket, parsed.id, "owner.ui.subscribe", "unsupported");
+			return;
+		}
+		if (
+			!this.#validUIWireId(parsed.id) ||
+			!hasOnlyKeys(parsed, ["type", "id", "capability"]) ||
+			parsed.capability !== UI_CAPABILITY
+		) {
+			this.#uiAck(socket, parsed.id, "owner.ui.subscribe", "unsupported");
+			return;
+		}
+		this.#pruneUIState();
+		if (this.uiSnapshots.size >= UI_SNAPSHOT_MAX_ENTRIES) {
+			this.#uiAck(socket, parsed.id, "owner.ui.subscribe", "rate_limited", { retryAfterMs: UI_SNAPSHOT_TTL_MS });
+			return;
+		}
+		const status = session.getOwnerStatus();
+		const ownerEpoch = status.ownerEpoch ?? 1;
+		this.#ensureEventEpoch(ownerEpoch);
+		const receipts = this.uiReceipts.map((receipt) => ({ ...receipt, binding: { ...receipt.binding } }));
+		const snapshotId = randomUUID();
+		const snapshot: UISnapshot = {
+			sessionId: session.getSessionId(),
+			generation: this.generation,
+			ownerEpoch,
+			eventSeq: this.eventSeq,
+			expiresAt: Date.now() + UI_SNAPSHOT_TTL_MS,
+			receipts,
+		};
+		this.uiSnapshots.set(snapshotId, snapshot);
+		this.activeClientUISubscribed = true;
+
+		let pendingRequest: Record<string, unknown> | undefined;
+		const pending = this.pendingUIQuestions.values().next().value as PendingUIQuestion | undefined;
+		if (pending) {
+			const refusal = this.#bindingRefusal(pending.binding, session);
+			if (refusal) {
+				this.#terminalizeUIQuestion(
+					pending,
+					refusal.code === "not_owner" ? "generation_stale" : "generation_stale",
+				);
+			} else {
+				pendingRequest = this.#uiQuestionSnapshot(pending);
+			}
+		}
+		const data = {
+			supported: true,
+			schemaVersion: 1,
+			ownerEpoch,
+			eventSeq: snapshot.eventSeq,
+			snapshotId,
+			receiptCount: receipts.length,
+			...(pendingRequest ? { pendingRequest } : {}),
+		};
+		if (
+			this.#serializedBytes({ type: "response", id: parsed.id, method: "owner.ui.subscribe", success: true, data }) >
+			UI_MAX_FRAME_BYTES
+		) {
+			this.uiSnapshots.delete(snapshotId);
+			this.activeClientUISubscribed = false;
+			this.#uiAck(socket, parsed.id, "owner.ui.subscribe", "unsupported");
+			return;
+		}
+		this.writeResponse(socket, parsed.id, "owner.ui.subscribe", true, data);
+	}
+
+	#handleUIReceipts(socket: Socket, parsed: Record<string, unknown>, frameBytes: number): void {
+		const authorizationRefusal = this.#uiMethodRefusal(socket);
+		if (authorizationRefusal) {
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", authorizationRefusal);
+			return;
+		}
+		if (frameBytes > UI_MAX_FRAME_BYTES) {
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", "invalid_result");
+			return;
+		}
+		if (!hasOnlyKeys(parsed, ["type", "id", "snapshotId", "cursor", "limit"])) {
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", "invalid_result");
+			return;
+		}
+		const snapshotId = parsed.snapshotId;
+		const cursorValue = parsed.cursor;
+		const limitValue = parsed.limit ?? UI_MAX_RECEIPTS_PER_PAGE;
+		if (
+			!this.#validUIWireId(parsed.id) ||
+			typeof snapshotId !== "string" ||
+			Buffer.byteLength(snapshotId, "utf8") > 128 ||
+			(typeof cursorValue !== "undefined" &&
+				(typeof cursorValue !== "string" || Buffer.byteLength(cursorValue, "utf8") > 16)) ||
+			typeof limitValue !== "number" ||
+			!Number.isInteger(limitValue) ||
+			limitValue < 1 ||
+			limitValue > UI_MAX_RECEIPTS_PER_PAGE
+		) {
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", "invalid_result");
+			return;
+		}
+		const snapshot = this.uiSnapshots.get(snapshotId);
+		if (!snapshot || snapshot.expiresAt <= Date.now()) {
+			this.uiSnapshots.delete(snapshotId);
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", "expired");
+			return;
+		}
+		const liveStatus = this.session?.getOwnerStatus();
+		if (
+			this.generation !== snapshot.generation ||
+			liveStatus?.sessionId !== snapshot.sessionId ||
+			liveStatus.ownerEpoch !== snapshot.ownerEpoch
+		) {
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", "generation_stale");
+			return;
+		}
+		const cursor = cursorValue === undefined ? 0 : Number(cursorValue);
+		if (
+			!Number.isInteger(cursor) ||
+			cursor < 0 ||
+			String(cursor) !== (cursorValue ?? "0") ||
+			cursor > snapshot.receipts.length
+		) {
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", "invalid_result");
+			return;
+		}
+		let pageSize = Math.min(limitValue, snapshot.receipts.length - cursor);
+		let receipts = snapshot.receipts.slice(cursor, cursor + pageSize);
+		let data = this.#uiReceiptPageData(snapshotId, snapshot, cursor, receipts, pageSize);
+		while (
+			pageSize > 0 &&
+			this.#serializedBytes({ type: "response", id: parsed.id, method: "owner.ui.receipts", success: true, data }) >
+				UI_RECEIPT_FRAME_BYTES
+		) {
+			pageSize--;
+			receipts = snapshot.receipts.slice(cursor, cursor + pageSize);
+			data = this.#uiReceiptPageData(snapshotId, snapshot, cursor, receipts, pageSize);
+		}
+		if (pageSize === 0 && cursor < snapshot.receipts.length) {
+			this.#uiAck(socket, parsed.id, "owner.ui.receipts", "unsupported");
+			return;
+		}
+		this.writeResponse(socket, parsed.id, "owner.ui.receipts", true, data);
+	}
+
+	#handleUIRespond(
+		socket: Socket,
+		parsed: Record<string, unknown>,
+		session: OwnerBridgeSession,
+		frameBytes: number,
+	): void {
+		const id = parsed.id;
+		const authorizationRefusal = this.#uiMethodRefusal(socket);
+		if (authorizationRefusal) {
+			this.#uiAck(socket, id, "owner.ui.respond", authorizationRefusal);
+			return;
+		}
+		if (!hasOnlyKeys(parsed, ["type", "id", "requestId", "submissionId", "binding", "result"])) {
+			this.#uiAck(socket, id, "owner.ui.respond", "invalid_result");
+			return;
+		}
+		const requestId = parsed.requestId;
+		const submissionId = parsed.submissionId;
+		const binding = this.#parseBinding(parsed.binding);
+		if (
+			!this.#validUIWireId(id) ||
+			typeof requestId !== "string" ||
+			requestId.length === 0 ||
+			Buffer.byteLength(requestId, "utf8") > 128 ||
+			typeof submissionId !== "string" ||
+			submissionId.length === 0 ||
+			Buffer.byteLength(submissionId, "utf8") > 128 ||
+			!binding
+		) {
+			this.#uiAck(socket, id, "owner.ui.respond", "invalid_result");
+			return;
+		}
+		const refusal = this.#bindingRefusal(binding, session);
+		if (refusal) {
+			this.#uiAck(socket, id, "owner.ui.respond", refusal.code === "not_owner" ? "not_owner" : "generation_stale");
+			return;
+		}
+		const pending = this.pendingUIQuestions.get(requestId);
+		if (pending && !this.#sameBinding(pending.binding, binding)) {
+			this.#uiAck(socket, id, "owner.ui.respond", "generation_stale");
+			return;
+		}
+		this.#pruneUIState();
+		const rawFingerprint = this.#fingerprintAny(parsed.result);
+		if (!rawFingerprint) {
+			this.#uiAck(socket, id, "owner.ui.respond", "invalid_result");
+			return;
+		}
+		const attemptKey = this.#uiAttemptKey(requestId, submissionId, rawFingerprint);
+		const exact = this.uiSubmissionReceipts.get(attemptKey);
+		const identityKey = this.#uiSubmissionIdentityKey(requestId, submissionId);
+		const previousPrimary = this.uiSubmissionPrimaries.get(identityKey);
+		const requestSchema = pending?.schema ?? this.completedUIQuestionSchemas.get(requestId)?.schema;
+		if (!this.#consumeUIResponseRateLimit(socket)) {
+			let rateLimitedFingerprint = rawFingerprint;
+			const inputOverCap =
+				frameBytes > UI_MAX_FRAME_BYTES || this.#serializedBytes(parsed.result) > UI_MAX_BODY_BYTES;
+			if (!inputOverCap && requestSchema) {
+				const rateLimitedResult = this.#normalizeUIResult(requestSchema, parsed.result);
+				if (rateLimitedResult) rateLimitedFingerprint = this.#canonicalFingerprint(rateLimitedResult);
+			}
+			if (this.#reserveUISubmissionSlot()) {
+				this.#recordUISubmission(
+					pending,
+					submissionId,
+					rateLimitedFingerprint,
+					"rate_limited",
+					rawFingerprint,
+					previousPrimary === undefined,
+					binding,
+					true,
+					requestId,
+				);
+			}
+			this.#uiAck(socket, id, "owner.ui.respond", "rate_limited", {
+				requestId,
+				submissionId,
+				fingerprint: rawFingerprint,
+				retryAfterMs: UI_RESPONSE_RATE_WINDOW_MS,
+			});
+			return;
+		}
+		if (exact && exact.outcome !== "rate_limited") {
+			this.#uiAck(socket, id, "owner.ui.respond", exact.outcome, {
+				requestId,
+				submissionId,
+				fingerprint: exact.fingerprint,
+				binding: exact.binding,
+			});
+			return;
+		}
+		const duplicateSchema = pending?.schema ?? this.completedUIQuestionSchemas.get(requestId)?.schema;
+		const duplicateIsRateLimited =
+			previousPrimary?.receipt.outcome === "rate_limited" && previousPrimary.rawFingerprint === rawFingerprint;
+		if (previousPrimary && !duplicateIsRateLimited && duplicateSchema) {
+			const resultFits =
+				frameBytes <= UI_MAX_FRAME_BYTES && this.#serializedBytes(parsed.result) <= UI_MAX_BODY_BYTES;
+			if (resultFits) {
+				const normalizedDuplicate = this.#normalizeUIResult(duplicateSchema, parsed.result);
+				if (
+					normalizedDuplicate &&
+					this.#canonicalFingerprint(normalizedDuplicate) === previousPrimary.fingerprint
+				) {
+					this.#uiAck(socket, id, "owner.ui.respond", previousPrimary.receipt.outcome, {
+						requestId,
+						submissionId,
+						fingerprint: previousPrimary.receipt.fingerprint,
+						binding: previousPrimary.receipt.binding,
+					});
+					return;
+				}
+			}
+		}
+
+		if (!this.#reserveUISubmissionSlot()) {
+			this.#uiAck(socket, id, "owner.ui.respond", "rate_limited", {
+				requestId,
+				submissionId,
+				fingerprint: rawFingerprint,
+			});
+			return;
+		}
+		const primary = previousPrimary;
+		let normalized: Record<string, unknown> | undefined;
+		let fingerprint = rawFingerprint;
+		const overCap = frameBytes > UI_MAX_FRAME_BYTES || this.#serializedBytes(parsed.result) > UI_MAX_BODY_BYTES;
+		if (overCap) {
+			const outcome: OwnerBridgeUIAckStatus =
+				primary && primary.rawFingerprint !== rawFingerprint ? "submission_conflict" : "invalid_result";
+			const receipt = this.#recordUISubmission(
+				pending,
+				submissionId,
+				rawFingerprint,
+				outcome,
+				rawFingerprint,
+				primary === undefined || primary.rawFingerprint === rawFingerprint,
+				binding,
+				true,
+				requestId,
+			);
+			this.#uiAck(socket, id, "owner.ui.respond", receipt ? outcome : "rate_limited", {
+				requestId,
+				submissionId,
+				fingerprint: rawFingerprint,
+			});
+			return;
+		}
+		if (requestSchema) {
+			normalized = this.#normalizeUIResult(requestSchema, parsed.result);
+			if (!normalized) {
+				const outcome: OwnerBridgeUIAckStatus =
+					primary && primary.rawFingerprint !== rawFingerprint ? "submission_conflict" : "invalid_result";
+				const receipt = this.#recordUISubmission(
+					pending,
+					submissionId,
+					rawFingerprint,
+					outcome,
+					rawFingerprint,
+					primary === undefined || primary.rawFingerprint === rawFingerprint,
+					binding,
+					true,
+					requestId,
+				);
+				this.#uiAck(socket, id, "owner.ui.respond", receipt ? outcome : "rate_limited", {
+					requestId,
+					submissionId,
+					fingerprint: rawFingerprint,
+				});
+				return;
+			}
+			fingerprint = this.#canonicalFingerprint(normalized);
+		}
+		const retryingUnchangedRateLimited =
+			primary?.receipt.outcome === "rate_limited" && primary.rawFingerprint === rawFingerprint;
+		if (primary && !retryingUnchangedRateLimited) {
+			if (primary.fingerprint === fingerprint) {
+				this.reservedUISubmissionSlots--;
+				this.#uiAck(socket, id, "owner.ui.respond", primary.receipt.outcome, {
+					requestId,
+					submissionId,
+					fingerprint: primary.receipt.fingerprint,
+					binding: primary.receipt.binding,
+				});
+				return;
+			}
+			const conflict = this.#recordUISubmission(
+				pending,
+				submissionId,
+				fingerprint,
+				"submission_conflict",
+				rawFingerprint,
+				false,
+				binding,
+				true,
+				requestId,
+			);
+			this.#uiAck(socket, id, "owner.ui.respond", conflict ? "submission_conflict" : "rate_limited", {
+				requestId,
+				submissionId,
+				fingerprint,
+			});
+			return;
+		}
+		if (!pending) {
+			const terminal = this.#findTerminalReceipt(requestId);
+			const status: OwnerBridgeUIAckStatus = terminal?.outcome === "expired" ? "expired" : "already_answered";
+			const receipt = this.#recordUISubmission(
+				undefined,
+				submissionId,
+				fingerprint,
+				status,
+				rawFingerprint,
+				true,
+				binding,
+				true,
+				requestId,
+			);
+			this.#uiAck(socket, id, "owner.ui.respond", receipt ? status : "rate_limited", {
+				requestId,
+				submissionId,
+				fingerprint,
+			});
+			return;
+		}
+		if (socket !== this.activeClient || this.#bindingRefusal(binding, session)) {
+			this.reservedUISubmissionSlots--;
+			const liveRefusal = this.#bindingRefusal(binding, session);
+			this.#uiAck(
+				socket,
+				id,
+				"owner.ui.respond",
+				liveRefusal?.code === "not_owner" ? "not_owner" : "generation_stale",
+			);
+			return;
+		}
+		// No await is allowed between this live owner/connection fence and the one-shot component callback.
+		const commitRefusal =
+			socket !== this.activeClient ? { code: "generation_stale" } : this.#bindingRefusal(binding, session);
+		if (commitRefusal) {
+			this.reservedUISubmissionSlots--;
+			this.#uiAck(
+				socket,
+				id,
+				"owner.ui.respond",
+				commitRefusal.code === "not_owner" ? "not_owner" : "generation_stale",
+			);
+			return;
+		}
+		let accepted = false;
+		try {
+			accepted = pending.questionnaire.onRemoteResult(normalized as ExtensionRemoteQuestionnaire["payload"]);
+		} catch {
+			const receipt = this.#recordUISubmission(
+				pending,
+				submissionId,
+				fingerprint,
+				"invalid_result",
+				rawFingerprint,
+				true,
+				binding,
+				true,
+			);
+			this.#uiAck(socket, id, "owner.ui.respond", receipt ? "invalid_result" : "rate_limited", {
+				requestId,
+				submissionId,
+				fingerprint,
+			});
+			return;
+		}
+		const outcome: OwnerBridgeUIAckStatus = accepted ? "accepted" : "already_answered";
+		const receipt = this.#recordUISubmission(
+			pending,
+			submissionId,
+			fingerprint,
+			outcome,
+			rawFingerprint,
+			true,
+			binding,
+			true,
+		);
+		if (!receipt) {
+			this.#uiAck(socket, id, "owner.ui.respond", "rate_limited", { requestId, submissionId, fingerprint });
+			return;
+		}
+		if (accepted) {
+			const result = normalized as { cancelled?: unknown };
+			this.#terminalizeUIQuestion(
+				pending,
+				result.cancelled === true ? "cancelled" : "accepted",
+				submissionId,
+				fingerprint,
+			);
+		} else {
+			this.#terminalizeUIQuestion(pending, "answered_elsewhere");
+		}
+		this.#uiAck(socket, id, "owner.ui.respond", outcome, { requestId, submissionId, fingerprint, binding });
+	}
+
+	#handleUIActivity(
+		socket: Socket,
+		parsed: Record<string, unknown>,
+		session: OwnerBridgeSession,
+		frameBytes: number,
+	): void {
+		const id = parsed.id;
+		const authorizationRefusal = this.#uiMethodRefusal(socket);
+		if (authorizationRefusal) {
+			this.#uiAck(socket, id, "owner.ui.activity", authorizationRefusal);
+			return;
+		}
+		if (frameBytes > UI_MAX_FRAME_BYTES) {
+			this.#uiAck(socket, id, "owner.ui.activity", "invalid_result");
+			return;
+		}
+		if (!hasOnlyKeys(parsed, ["type", "id", "requestId", "binding"])) {
+			this.#uiAck(socket, id, "owner.ui.activity", "invalid_result");
+			return;
+		}
+		const requestId = parsed.requestId;
+		const binding = this.#parseBinding(parsed.binding);
+		if (
+			!this.#validUIWireId(id) ||
+			typeof requestId !== "string" ||
+			requestId.length === 0 ||
+			Buffer.byteLength(requestId, "utf8") > 128 ||
+			!binding
+		) {
+			this.#uiAck(socket, id, "owner.ui.activity", "invalid_result");
+			return;
+		}
+		const refusal = this.#bindingRefusal(binding, session);
+		if (refusal) {
+			this.#uiAck(socket, id, "owner.ui.activity", refusal.code === "not_owner" ? "not_owner" : "generation_stale");
+			return;
+		}
+		const pending = this.pendingUIQuestions.get(requestId);
+		if (!pending || !this.#sameBinding(pending.binding, binding)) {
+			this.#uiAck(socket, id, "owner.ui.activity", "expired");
+			return;
+		}
+		const now = Date.now();
+		if (pending.lastActivityAt !== undefined && now - pending.lastActivityAt < UI_ACTIVITY_INTERVAL_MS) {
+			this.#uiAck(socket, id, "owner.ui.activity", "rate_limited", {
+				retryAfterMs: UI_ACTIVITY_INTERVAL_MS - (now - pending.lastActivityAt),
+			});
+			return;
+		}
+		if (socket !== this.activeClient || this.#bindingRefusal(binding, session)) {
+			const liveRefusal = this.#bindingRefusal(binding, session);
+			this.#uiAck(
+				socket,
+				id,
+				"owner.ui.activity",
+				liveRefusal?.code === "not_owner" ? "not_owner" : "generation_stale",
+			);
+			return;
+		}
+		try {
+			pending.questionnaire.onRemoteActivity();
+			pending.lastActivityAt = now;
+			this.#uiAck(socket, id, "owner.ui.activity", "accepted", { requestId, binding });
+		} catch {
+			this.#uiAck(socket, id, "owner.ui.activity", "expired");
+		}
+	}
+
+	#uiReceiptPageData(
+		snapshotId: string,
+		snapshot: UISnapshot,
+		cursor: number,
+		receipts: UIReceipt[],
+		pageSize: number,
+	): Record<string, unknown> {
+		const nextIndex = cursor + pageSize;
+		return {
+			snapshotId,
+			ownerEpoch: snapshot.ownerEpoch,
+			eventSeq: snapshot.eventSeq,
+			receiptCount: snapshot.receipts.length,
+			receipts,
+			...(nextIndex < snapshot.receipts.length ? { nextCursor: String(nextIndex) } : {}),
+		};
+	}
+
+	#uiQuestionSnapshot(pending: PendingUIQuestion): Record<string, unknown> {
+		return {
+			requestId: pending.requestId,
+			binding: pending.binding,
+			kind: pending.questionnaire.kind,
+			schemaVersion: pending.questionnaire.schemaVersion,
+			payload: pending.questionnaire.payload,
+		};
+	}
+
+	#uiRequestEvent(pending: PendingUIQuestion): Record<string, unknown> | undefined {
+		const payload = pending.questionnaire.payload;
+		return {
+			type: "extension_ui_request",
+			requestId: pending.requestId,
+			binding: pending.binding,
+			kind: pending.questionnaire.kind,
+			schemaVersion: pending.questionnaire.schemaVersion,
+			payload,
+		};
+	}
+
+	#ownerEventPreview(event: Record<string, unknown>, ownerEpoch: number): Record<string, unknown> {
+		return {
+			type: "owner_event",
+			owner_epoch: ownerEpoch,
+			seq: Number.MAX_SAFE_INTEGER,
+			event,
+		};
+	}
+
+	#terminalizeUIQuestion(
+		pending: PendingUIQuestion,
+		outcome: OwnerBridgeUITerminalOutcome,
+		winningSubmissionId?: string,
+		fingerprint?: string,
+	): void {
+		if (this.pendingUIQuestions.get(pending.requestId) !== pending) return;
+		this.pendingUIQuestions.delete(pending.requestId);
+		this.reservedUITerminalSlots--;
+		const receipt: UIReceipt = {
+			type: "terminal",
+			requestId: pending.requestId,
+			binding: { ...pending.binding },
+			outcome,
+			...(winningSubmissionId ? { winningSubmissionId } : {}),
+			...(fingerprint ? { fingerprint } : {}),
+			expiresAt: Date.now() + UI_RECEIPT_TTL_MS,
+		};
+		this.uiReceipts.push(receipt);
+		this.completedUIQuestionSchemas.set(pending.requestId, { schema: pending.schema, expiresAt: receipt.expiresAt });
+		if (this.activeClientUISubscribed) {
+			this.#publishUIEvent({
+				type: "extension_ui_dismiss",
+				requestId: pending.requestId,
+				binding: pending.binding,
+				outcome,
+				receipt,
+			});
+		}
+		pending.onTerminal?.(outcome);
+	}
+
+	#recordUISubmission(
+		pending: PendingUIQuestion | undefined,
+		submissionId: string,
+		fingerprint: string,
+		outcome: OwnerBridgeUIAckStatus,
+		rawFingerprint: string,
+		primary: boolean,
+		binding?: OwnerRequestBinding,
+		slotReserved = false,
+		requestIdOverride?: string,
+	): UISubmissionReceipt | undefined {
+		const receiptBinding = pending?.binding ?? binding;
+		const requestId = pending?.requestId ?? requestIdOverride;
+		if (!receiptBinding || !requestId) return undefined;
+		if (!slotReserved && !this.#reserveUISubmissionSlot()) return undefined;
+		const receipt: UIReceipt = {
+			type: "submission",
+			requestId,
+			submissionId,
+			fingerprint,
+			outcome,
+			binding: { ...receiptBinding },
+			expiresAt: Date.now() + UI_RECEIPT_TTL_MS,
+		};
+		this.reservedUISubmissionSlots--;
+		this.uiReceipts.push(receipt);
+		this.uiSubmissionReceipts.set(this.#uiAttemptKey(requestId, submissionId, rawFingerprint), receipt);
+		if (primary) {
+			this.uiSubmissionPrimaries.set(this.#uiSubmissionIdentityKey(requestId, submissionId), {
+				fingerprint,
+				receipt,
+				rawFingerprint,
+			});
+		}
+		return receipt;
+	}
+
+	#reserveUISubmissionSlot(): boolean {
+		this.#pruneUIState();
+		if (this.#uiSlotsInUse() >= UI_RECEIPT_MAX_ENTRIES) return false;
+		this.reservedUISubmissionSlots++;
+		return true;
+	}
+
+	#uiSlotsInUse(): number {
+		return this.uiReceipts.length + this.reservedUITerminalSlots + this.reservedUISubmissionSlots;
+	}
+
+	#pruneUIState(): void {
+		const now = Date.now();
+		for (let index = this.uiReceipts.length - 1; index >= 0; index--) {
+			if (this.uiReceipts[index].expiresAt <= now) this.uiReceipts.splice(index, 1);
+		}
+		for (const [key, receipt] of this.uiSubmissionReceipts) {
+			if (receipt.expiresAt <= now) this.uiSubmissionReceipts.delete(key);
+		}
+		for (const [key, primary] of this.uiSubmissionPrimaries) {
+			if (primary.receipt.expiresAt <= now) this.uiSubmissionPrimaries.delete(key);
+		}
+		for (const [snapshotId, snapshot] of this.uiSnapshots) {
+			if (snapshot.expiresAt <= now) this.uiSnapshots.delete(snapshotId);
+		}
+		for (const [requestId, completed] of this.completedUIQuestionSchemas) {
+			if (completed.expiresAt <= now) this.completedUIQuestionSchemas.delete(requestId);
+		}
+	}
+
+	#findTerminalReceipt(requestId: string): UITerminalReceipt | undefined {
+		for (let index = this.uiReceipts.length - 1; index >= 0; index--) {
+			const receipt = this.uiReceipts[index];
+			if (receipt.type === "terminal" && receipt.requestId === requestId) return receipt;
+		}
+		return undefined;
+	}
+
+	#hasUIRequestId(requestId: string): boolean {
+		return (
+			this.pendingUIQuestions.has(requestId) || this.uiReceipts.some((receipt) => receipt.requestId === requestId)
+		);
+	}
+
+	#uiSubmissionIdentityKey(requestId: string, submissionId: string): string {
+		return `${requestId}\0${submissionId}`;
+	}
+
+	#uiAttemptKey(requestId: string, submissionId: string, fingerprint: string): string {
+		return `${this.#uiSubmissionIdentityKey(requestId, submissionId)}\0${fingerprint}`;
+	}
+
+	#sameBinding(left: OwnerRequestBinding, right: OwnerRequestBinding): boolean {
+		return (
+			left.sessionId === right.sessionId &&
+			left.pathHash === right.pathHash &&
+			left.leaseId === right.leaseId &&
+			left.ownerEpoch === right.ownerEpoch &&
+			left.generation === right.generation
+		);
+	}
+
+	#consumeUIResponseRateLimit(socket: Socket): boolean {
+		const now = Date.now();
+		const window = (this.uiResponseRateWindows.get(socket) ?? []).filter(
+			(time) => now - time < UI_RESPONSE_RATE_WINDOW_MS,
+		);
+		if (window.length >= UI_RESPONSE_RATE_MAX) {
+			this.uiResponseRateWindows.set(socket, window);
+			return false;
+		}
+		window.push(now);
+		this.uiResponseRateWindows.set(socket, window);
+		return true;
+	}
+
+	#validQuestionnaire(questionnaire: ExtensionRemoteQuestionnaire): boolean {
+		const record = questionnaire as unknown as Record<string, unknown>;
+		if (
+			!isRecord(record) ||
+			!hasOnlyKeys(record, ["kind", "schemaVersion", "payload", "onRemoteResult", "onRemoteActivity"]) ||
+			record.kind !== "ask_user_question" ||
+			record.schemaVersion !== 1 ||
+			typeof record.onRemoteResult !== "function" ||
+			typeof record.onRemoteActivity !== "function"
+		) {
+			return false;
+		}
+		return this.#parseUIQuestions(record.payload) !== undefined;
+	}
+
+	#parseUIQuestions(payload: unknown):
+		| Array<{
+				question: string;
+				header: string;
+				multiSelect: boolean;
+				options: Array<{ label: string; description?: string }>;
+		  }>
+		| undefined {
+		if (!isRecord(payload) || !hasOnlyKeys(payload, ["questions"]) || !Array.isArray(payload.questions))
+			return undefined;
+		if (payload.questions.length < 1 || payload.questions.length > 10) return undefined;
+		const questions: Array<{
+			question: string;
+			header: string;
+			multiSelect: boolean;
+			options: Array<{ label: string; description?: string }>;
+		}> = [];
+		const questionTexts = new Set<string>();
+		let hasDuplicate = false;
+		for (const rawQuestion of payload.questions) {
+			if (
+				!isRecord(rawQuestion) ||
+				!hasOnlyKeys(rawQuestion, ["question", "header", "multiSelect", "options"]) ||
+				typeof rawQuestion.question !== "string" ||
+				typeof rawQuestion.header !== "string" ||
+				typeof rawQuestion.multiSelect !== "boolean" ||
+				!Array.isArray(rawQuestion.options) ||
+				rawQuestion.options.length > 10 ||
+				!this.#validUIText(rawQuestion.question) ||
+				rawQuestion.question.length === 0 ||
+				!this.#validUIText(rawQuestion.header)
+			) {
+				return undefined;
+			}
+			if (questionTexts.has(rawQuestion.question)) hasDuplicate = true;
+			questionTexts.add(rawQuestion.question);
+			const options: Array<{ label: string; description?: string }> = [];
+			const labels = new Set<string>();
+			for (const rawOption of rawQuestion.options) {
+				if (
+					!isRecord(rawOption) ||
+					!hasOnlyKeys(rawOption, ["label", "description"]) ||
+					typeof rawOption.label !== "string" ||
+					rawOption.label.length === 0 ||
+					!this.#validUIText(rawOption.label) ||
+					(rawOption.description !== undefined &&
+						(typeof rawOption.description !== "string" || !this.#validUIText(rawOption.description))) ||
+					labels.has(rawOption.label)
+				) {
+					return undefined;
+				}
+				labels.add(rawOption.label);
+				options.push({
+					label: rawOption.label,
+					...(rawOption.description === undefined ? {} : { description: rawOption.description }),
+				});
+			}
+			questions.push({
+				question: rawQuestion.question,
+				header: rawQuestion.header,
+				multiSelect: rawQuestion.multiSelect,
+				options,
+			});
+		}
+		if (hasDuplicate) return undefined;
+		return this.#serializedBytes(payload) <= UI_MAX_BODY_BYTES ? questions : undefined;
+	}
+
+	#createUIQuestionSchema(payload: unknown): UIQuestionnaireSchema | undefined {
+		const questions = this.#parseUIQuestions(payload);
+		if (!questions) return undefined;
+		return {
+			questions: questions.map((question) => ({
+				questionTextHash: this.#hashUIText(question.question),
+				multiSelect: question.multiSelect,
+				optionLabelHashes: question.options.map((option) => this.#hashUIText(option.label)),
+			})),
+		};
+	}
+
+	#hashUIText(value: string): string {
+		return createHash("sha256").update(value, "utf8").digest("hex");
+	}
+
+	#validUIText(value: string): boolean {
+		return Buffer.byteLength(value, "utf8") <= UI_MAX_FIELD_BYTES && hasWellFormedUnicode(value);
+	}
+
+	#normalizeUIResult(schema: UIQuestionnaireSchema, rawResult: unknown): Record<string, unknown> | undefined {
+		const questions = schema.questions;
+		if (!isRecord(rawResult)) return undefined;
+		if (rawResult.cancelled === true) {
+			if (
+				!hasOnlyKeys(rawResult, ["cancelled", "answers"]) ||
+				!Array.isArray(rawResult.answers) ||
+				rawResult.answers.length !== 0
+			) {
+				return undefined;
+			}
+			return { cancelled: true, answers: [] };
+		}
+		if (!hasOnlyKeys(rawResult, ["answers", "notes", "overallNote"]) || !Array.isArray(rawResult.answers))
+			return undefined;
+		if (rawResult.answers.length !== questions.length) return undefined;
+		const answers: Array<Record<string, unknown> | undefined> = new Array(questions.length);
+		for (const rawAnswer of rawResult.answers) {
+			if (
+				!isRecord(rawAnswer) ||
+				typeof rawAnswer.questionIndex !== "number" ||
+				!Number.isInteger(rawAnswer.questionIndex)
+			)
+				return undefined;
+			const questionIndex = rawAnswer.questionIndex;
+			const question = questions[questionIndex];
+			if (!question || answers[questionIndex]) return undefined;
+			if (!question.multiSelect) {
+				if (rawAnswer.kind === "option") {
+					if (
+						!hasOnlyKeys(rawAnswer, ["questionIndex", "kind", "value"]) ||
+						typeof rawAnswer.value !== "string" ||
+						!this.#validUIText(rawAnswer.value) ||
+						!question.optionLabelHashes.includes(this.#hashUIText(rawAnswer.value))
+					)
+						return undefined;
+					answers[questionIndex] = { questionIndex, kind: "option", value: rawAnswer.value };
+				} else if (rawAnswer.kind === "custom") {
+					if (
+						!hasOnlyKeys(rawAnswer, ["questionIndex", "kind", "text"]) ||
+						typeof rawAnswer.text !== "string" ||
+						!this.#validUIText(rawAnswer.text) ||
+						rawAnswer.text.trim().length === 0
+					)
+						return undefined;
+					answers[questionIndex] = { questionIndex, kind: "custom", text: rawAnswer.text };
+				} else return undefined;
+			} else {
+				if (
+					rawAnswer.kind !== "multi" ||
+					!hasOnlyKeys(rawAnswer, ["questionIndex", "kind", "selectedLabels", "customText"]) ||
+					!Array.isArray(rawAnswer.selectedLabels)
+				)
+					return undefined;
+				const selected = new Set<string>();
+				const labelsByHash = new Map<string, string>();
+				for (const rawLabel of rawAnswer.selectedLabels) {
+					if (typeof rawLabel !== "string" || !this.#validUIText(rawLabel)) return undefined;
+					const labelHash = this.#hashUIText(rawLabel);
+					if (!question.optionLabelHashes.includes(labelHash) || selected.has(labelHash)) return undefined;
+					selected.add(labelHash);
+					labelsByHash.set(labelHash, rawLabel);
+				}
+				let customText: string | undefined;
+				if (rawAnswer.customText !== undefined) {
+					if (typeof rawAnswer.customText !== "string" || !this.#validUIText(rawAnswer.customText))
+						return undefined;
+					if (rawAnswer.customText.trim().length > 0) customText = rawAnswer.customText;
+				}
+				const selectedLabels = question.optionLabelHashes.flatMap((labelHash) => {
+					const label = labelsByHash.get(labelHash);
+					return selected.has(labelHash) && label !== undefined ? [label] : [];
+				});
+				if (selectedLabels.length === 0 && customText === undefined) return undefined;
+				answers[questionIndex] = {
+					questionIndex,
+					kind: "multi",
+					selectedLabels,
+					...(customText === undefined ? {} : { customText }),
+				};
+			}
+		}
+		if (questions.some((_question, index) => answers[index] === undefined)) return undefined;
+		const normalizedNotes = Object.create(null) as Record<string, string>;
+		if (rawResult.notes !== undefined) {
+			if (!isRecord(rawResult.notes)) return undefined;
+			for (const [questionText, note] of Object.entries(rawResult.notes)) {
+				if (
+					!questions.some((question) => question.questionTextHash === this.#hashUIText(questionText)) ||
+					typeof note !== "string" ||
+					!this.#validUIText(note)
+				)
+					return undefined;
+				if (note.trim().length > 0) normalizedNotes[questionText] = note;
+			}
+		}
+		let overallNote: string | undefined;
+		if (rawResult.overallNote !== undefined) {
+			if (typeof rawResult.overallNote !== "string" || !this.#validUIText(rawResult.overallNote)) return undefined;
+			if (rawResult.overallNote.trim().length > 0) overallNote = rawResult.overallNote;
+		}
+		const normalized = {
+			answers: answers as Array<Record<string, unknown>>,
+			...(Object.keys(normalizedNotes).length === 0 ? {} : { notes: normalizedNotes }),
+			...(overallNote === undefined ? {} : { overallNote }),
+		};
+		return this.#serializedBytes(normalized) <= UI_MAX_BODY_BYTES ? normalized : undefined;
+	}
+
+	#canonicalFingerprint(value: unknown): string {
+		const canonical = canonicalizeJSON(value, false);
+		if (canonical === undefined) throw new Error("validated result cannot be canonicalized");
+		return createHash("sha256").update(canonical, "utf8").digest("hex");
+	}
+
+	#fingerprintAny(value: unknown): string | undefined {
+		const canonical = canonicalizeJSON(value, true);
+		let fingerprintInput = canonical;
+		if (fingerprintInput === undefined) {
+			try {
+				fingerprintInput = JSON.stringify(value);
+			} catch {
+				return undefined;
+			}
+		}
+		return typeof fingerprintInput === "string"
+			? createHash("sha256").update(fingerprintInput, "utf8").digest("hex")
+			: undefined;
+	}
+
+	#serializedBytes(value: unknown): number {
+		try {
+			return Buffer.byteLength(JSON.stringify(value), "utf8");
+		} catch {
+			return Number.POSITIVE_INFINITY;
 		}
 	}
 
@@ -1248,26 +2416,50 @@ export class OwnerBridgeServer {
 			this.cachedOwnerStatus = { status: this.session!.getOwnerStatus(), at: now };
 		}
 		const epoch = this.cachedOwnerStatus.status.ownerEpoch ?? 1;
-		if (this.eventEpoch !== epoch) {
-			const previousEpoch = this.eventEpoch;
-			this.eventEpoch = epoch;
-			this.eventSeq = 0;
-			if (previousEpoch !== undefined) {
-				// Epoch changed mid-subscription: force the viewer to re-snapshot.
-				this.writeLine(socket, {
-					type: "owner_epoch_changed",
-					previous_epoch: previousEpoch,
-					owner_epoch: epoch,
-					resync_required: true,
-				});
-			}
-		}
+		this.#ensureEventEpoch(epoch);
 		this.writeLine(socket, {
 			type: "owner_event",
 			owner_epoch: epoch,
 			seq: ++this.eventSeq,
 			event: toJsonEvent(event),
 		});
+	}
+
+	#ensureEventEpoch(epoch: number): void {
+		if (this.eventEpoch === epoch) return;
+		const previousEpoch = this.eventEpoch;
+		this.eventEpoch = epoch;
+		this.eventSeq = 0;
+		const socket = this.activeClient;
+		if (previousEpoch !== undefined && socket && this.activeClientAuthenticated && this.activeClientSubscribed) {
+			this.writeLine(socket, {
+				type: "owner_epoch_changed",
+				previous_epoch: previousEpoch,
+				owner_epoch: epoch,
+				resync_required: true,
+			});
+		}
+	}
+
+	#publishUIEvent(event: Record<string, unknown>): void {
+		const socket = this.activeClient;
+		const session = this.session;
+		if (!socket || !session || !this.#uiMethodAuthorized(socket)) return;
+		const epoch = session.getOwnerStatus().ownerEpoch ?? 1;
+		this.#ensureEventEpoch(epoch);
+		this.#writeUIFrame(
+			socket,
+			{ type: "owner_event", owner_epoch: epoch, seq: ++this.eventSeq, event },
+			UI_MAX_FRAME_BYTES,
+		);
+	}
+
+	#writeUIFrame(socket: Socket, value: unknown, maxBytes: number): boolean {
+		if (socket.destroyed) return false;
+		const line = JSON.stringify(value);
+		if (Buffer.byteLength(line, "utf8") > maxBytes) return false;
+		socket.write(`${line}\n`);
+		return true;
 	}
 
 	private writeResponse(
@@ -1301,6 +2493,76 @@ function isRecord(value: unknown): value is Record<string, unknown> {
 function hasOnlyKeys(record: Record<string, unknown>, allowed: readonly string[]): boolean {
 	const allowedSet = new Set(allowed);
 	return Object.keys(record).every((key) => allowedSet.has(key));
+}
+
+function hasWellFormedUnicode(value: string): boolean {
+	for (let index = 0; index < value.length; index++) {
+		const unit = value.charCodeAt(index);
+		if (unit >= 0xd800 && unit <= 0xdbff) {
+			const next = value.charCodeAt(index + 1);
+			if (!(next >= 0xdc00 && next <= 0xdfff)) return false;
+			index++;
+		} else if (unit >= 0xdc00 && unit <= 0xdfff) return false;
+	}
+	return true;
+}
+
+function compareUnicodeCodePoints(left: string, right: string): number {
+	const leftPoints = Array.from(left, (character) => character.codePointAt(0)!);
+	const rightPoints = Array.from(right, (character) => character.codePointAt(0)!);
+	for (let index = 0; index < Math.min(leftPoints.length, rightPoints.length); index++) {
+		if (leftPoints[index] !== rightPoints[index]) return leftPoints[index] - rightPoints[index];
+	}
+	return leftPoints.length - rightPoints.length;
+}
+
+function quoteCanonicalString(value: string): string | undefined {
+	let result = '"';
+	for (let index = 0; index < value.length; index++) {
+		const unit = value.charCodeAt(index);
+		if (unit === 0x22) result += '\\"';
+		else if (unit === 0x5c) result += "\\\\";
+		else if (unit <= 0x1f) result += `\\u${unit.toString(16).padStart(4, "0")}`;
+		else if (unit >= 0xd800 && unit <= 0xdbff) {
+			const next = value.charCodeAt(index + 1);
+			if (!(next >= 0xdc00 && next <= 0xdfff)) return undefined;
+			result += value[index] + value[index + 1];
+			index++;
+		} else if (unit >= 0xdc00 && unit <= 0xdfff) return undefined;
+		else result += value[index];
+	}
+	return `${result}"`;
+}
+
+/** Canonical JSON for owner.ui fingerprints; rejected values use permissive scalar identity only. */
+function canonicalizeJSON(value: unknown, allowInvalidScalars: boolean): string | undefined {
+	if (value === null) return allowInvalidScalars ? "null" : undefined;
+	if (typeof value === "string") return quoteCanonicalString(value);
+	if (typeof value === "boolean") return value ? "true" : "false";
+	if (typeof value === "number") {
+		if (!Number.isFinite(value) || (!allowInvalidScalars && !Number.isInteger(value))) return undefined;
+		return JSON.stringify(value);
+	}
+	if (Array.isArray(value)) {
+		const items: string[] = [];
+		for (const item of value) {
+			const canonical = canonicalizeJSON(item, allowInvalidScalars);
+			if (canonical === undefined) return undefined;
+			items.push(canonical);
+		}
+		return `[${items.join(",")}]`;
+	}
+	if (isRecord(value)) {
+		const items: string[] = [];
+		for (const key of Object.keys(value).sort(compareUnicodeCodePoints)) {
+			const canonicalKey = quoteCanonicalString(key);
+			const canonicalValue = canonicalizeJSON(value[key], allowInvalidScalars);
+			if (canonicalKey === undefined || canonicalValue === undefined) return undefined;
+			items.push(`${canonicalKey}:${canonicalValue}`);
+		}
+		return `{${items.join(",")}}`;
+	}
+	return undefined;
 }
 
 /**

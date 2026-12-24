@@ -100,6 +100,7 @@ import type {
 	UserBashEventResult,
 	WorkingIndicatorOptions,
 } from "../../core/extensions/index.ts";
+import type { ExtensionRemoteQuestionnaire } from "../../core/extensions/types.ts";
 import { FooterDataProvider, type ReadonlyFooterDataProvider } from "../../core/footer-data-provider.ts";
 import { configureHttpDispatcher, formatHttpIdleTimeoutMs } from "../../core/http-dispatcher.ts";
 import { type AppKeybinding, KeybindingsManager } from "../../core/keybindings.ts";
@@ -203,7 +204,11 @@ import { editInExternalEditor } from "./external-editor.ts";
 import { applyLiLocale, liCopy } from "./locale.ts";
 import { refreshModelCatalogs } from "./model-catalog-refresh.ts";
 import { getModelSearchText } from "./model-search.ts";
-import { OwnerBridgeServer, type OwnerBridgeSession } from "./owner-bridge-server.ts";
+import {
+	OwnerBridgeServer,
+	type OwnerBridgeSession,
+	type OwnerBridgeUITerminalOutcome,
+} from "./owner-bridge-server.ts";
 import { type BlockedStatus, ProgramStatusReporter } from "./program-status-reporter.ts";
 import {
 	type PromptEditorPlan,
@@ -631,6 +636,8 @@ export class InteractiveMode {
 	// Extension dialogs shown in the editor slot (select, confirm, input, editor, inline custom).
 	// The last entry is visible; see pushExtensionDialog().
 	private extensionDialogs: Array<{ component: ExtensionDialogComponent; blocked: BlockedStatus | undefined }> = [];
+	/** Active typed questionnaires that must be settled before their extension UI is disposed. */
+	private readonly remoteQuestionClosers = new Map<string, (outcome: OwnerBridgeUITerminalOutcome) => void>();
 	/** Numbers the program status sources of blocking overlays, so closing one keeps the others. */
 	private nextBlockingOverlayId = 0;
 	/**
@@ -2729,6 +2736,9 @@ export class InteractiveMode {
 	}
 
 	private resetExtensionUI(): void {
+		// Settle typed questions before disposing their local components so the authenticated host cannot retain
+		// a card that points at a dead component (notably across /reload, where generation may not change).
+		for (const close of [...this.remoteQuestionClosers.values()]) close("session_invalidated");
 		if (this.extensionDialogs.length > 0) {
 			for (const dialog of this.extensionDialogs) {
 				dialog.component.dispose?.();
@@ -2924,8 +2934,9 @@ export class InteractiveMode {
 		 * on the session so handoff is refused while a response is pending.
 		 */
 		const trackedDialog = <T>(promise: Promise<T>): Promise<T> => {
-			this.session.incrementUiPending();
-			return promise.finally(() => this.session.decrementUiPending());
+			const session = this.session;
+			session.incrementUiPending();
+			return promise.finally(() => session.decrementUiPending());
 		};
 		return {
 			select: (title, options, opts) => trackedDialog(this.showExtensionSelector(title, options, opts)),
@@ -2947,7 +2958,12 @@ export class InteractiveMode {
 			setFooter: (factory) => this.setExtensionFooter(factory),
 			setHeader: (factory) => this.setExtensionHeader(factory),
 			setTitle: (title) => this.ui.terminal.setTitle(title),
-			custom: (factory, options) => this.showExtensionCustom(factory, options),
+			custom: (factory, options) => {
+				if (!options?.remoteQuestionnaire) return this.showExtensionCustom(factory, options);
+				const session = this.session;
+				session.incrementUiPending();
+				return this.showExtensionCustom(factory, options).finally(() => session.decrementUiPending());
+			},
 			pasteToEditor: (text) => this.editor.handleInput(`\x1b[200~${text}\x1b[201~`),
 			setEditorText: (text) => this.editor.setText(text),
 			getEditorText: () => this.editor.getExpandedText?.() ?? this.editor.getText(),
@@ -3243,6 +3259,7 @@ export class InteractiveMode {
 			overlayOptions?: OverlayOptions | (() => OverlayOptions);
 			onHandle?: (handle: OverlayHandle) => void;
 			blocked?: BlockedStatus;
+			remoteQuestionnaire?: ExtensionRemoteQuestionnaire;
 		},
 	): Promise<T> {
 		const savedText = this.editor.getExpandedText?.() ?? this.editor.getText();
@@ -3251,6 +3268,11 @@ export class InteractiveMode {
 		return new Promise((resolve, reject) => {
 			let component: ExtensionDialogComponent | undefined;
 			let overlayHandle: OverlayHandle | undefined;
+			const remoteQuestionnaire = options?.remoteQuestionnaire;
+			const remoteRequestId = remoteQuestionnaire ? crypto.randomUUID() : undefined;
+			let remoteRegistered = false;
+			let remoteDispatchDepth = 0;
+			let terminalFromBridge = false;
 			// An overlay stays blocked until its interaction ends, also while setHidden() hides it.
 			const overlayStatusSource =
 				isOverlay && options?.blocked ? `extension-overlay:${this.nextBlockingOverlayId++}` : undefined;
@@ -3279,9 +3301,24 @@ export class InteractiveMode {
 				disposeComponent();
 			};
 
-			const close = (result: T) => {
+			const close = (result: T, terminalOutcome?: OwnerBridgeUITerminalOutcome) => {
 				if (closed) return;
 				closed = true;
+				const requestId = remoteRequestId;
+				if (requestId) {
+					this.remoteQuestionClosers.delete(requestId);
+					if (remoteRegistered && !terminalFromBridge && remoteDispatchDepth === 0) {
+						const isCancelled =
+							typeof result === "object" &&
+							result !== null &&
+							"cancelled" in result &&
+							result.cancelled === true;
+						const localOutcome =
+							terminalOutcome ??
+							(result === undefined ? "expired" : isCancelled ? "cancelled" : "answered_elsewhere");
+						this.ownerBridgeServer?.finishRemoteQuestion(requestId, localOutcome);
+					}
+				}
 				if (isOverlay) {
 					removeOverlay();
 					resolve(result);
@@ -3292,9 +3329,28 @@ export class InteractiveMode {
 				}
 			};
 
-			Promise.resolve(factory(this.ui, theme, this.keybindings, close))
+			if (remoteRequestId) {
+				this.remoteQuestionClosers.set(remoteRequestId, (outcome) => close(undefined as T, outcome));
+			}
+
+			let componentPromise: Promise<Component & { dispose?(): void }>;
+			try {
+				componentPromise = Promise.resolve(factory(this.ui, theme, this.keybindings, close));
+			} catch (error) {
+				if (remoteRequestId) this.remoteQuestionClosers.delete(remoteRequestId);
+				reject(error);
+				return;
+			}
+			componentPromise
 				.then((c) => {
-					if (closed) return;
+					if (closed) {
+						try {
+							c.dispose?.();
+						} catch {
+							/* ignore dispose errors */
+						}
+						return;
+					}
 					component = c;
 					if (isOverlay) {
 						// Resolve overlay options - can be static or dynamic function
@@ -3318,9 +3374,43 @@ export class InteractiveMode {
 					} else {
 						this.pushExtensionDialog(c, options?.blocked);
 					}
+					if (closed) return;
+					if (remoteQuestionnaire && remoteRequestId && this.ownerBridgeServer) {
+						const requestId = remoteRequestId;
+						const registered = this.ownerBridgeServer.registerRemoteQuestion(
+							requestId,
+							{
+								...remoteQuestionnaire,
+								onRemoteResult: (result) => {
+									if (closed) return false;
+									remoteDispatchDepth++;
+									try {
+										return remoteQuestionnaire.onRemoteResult(result);
+									} finally {
+										remoteDispatchDepth--;
+									}
+								},
+								onRemoteActivity: () => {
+									if (!closed) remoteQuestionnaire.onRemoteActivity();
+								},
+							},
+							(outcome) => {
+								this.remoteQuestionClosers.delete(requestId);
+								if (closed) return;
+								terminalFromBridge = true;
+								try {
+									close(undefined as T, outcome);
+								} finally {
+									terminalFromBridge = false;
+								}
+							},
+						);
+						remoteRegistered = registered;
+					}
 				})
 				.catch((err) => {
 					if (closed) return;
+					if (remoteRequestId) this.remoteQuestionClosers.delete(remoteRequestId);
 					if (!isOverlay) restoreEditor();
 					reject(err);
 				});

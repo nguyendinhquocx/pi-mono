@@ -1,6 +1,8 @@
 import { type Component, Container, Text } from "@earendil-works/pi-tui";
 import { beforeAll, describe, expect, it, vi } from "vitest";
+import type { ExtensionRemoteQuestionnaire, ExtensionUIContext } from "../src/core/extensions/types.ts";
 import { InteractiveMode } from "../src/modes/interactive/interactive-mode.ts";
+import type { OwnerBridgeUITerminalOutcome } from "../src/modes/interactive/owner-bridge-server.ts";
 import { initTheme } from "../src/modes/interactive/theme/theme.ts";
 
 type DialogContext = {
@@ -17,6 +19,7 @@ type DialogContext = {
 	nextBlockingOverlayId: number;
 	extensionOverlays: Map<unknown, () => void>;
 	programStatus: { setBlocked: ReturnType<typeof vi.fn> };
+	remoteQuestionClosers: Map<string, (outcome: OwnerBridgeUITerminalOutcome) => void>;
 	disposeActiveSelector: () => void;
 	toggleToolOutputExpansion: () => void;
 };
@@ -29,12 +32,14 @@ type DialogMethods = {
 			overlay?: boolean;
 			onHandle?: (handle: { setHidden: (hidden: boolean) => void }) => void;
 			blocked?: { kind: "permission" | "question" | "auth"; message: string };
+			remoteQuestionnaire?: ExtensionRemoteQuestionnaire;
 		},
 	): Promise<T>;
 	setCustomEditorComponent(
 		factory: ((tui: unknown, theme: unknown, keybindings: unknown) => Component) | undefined,
 	): void;
 	resetExtensionUI(): void;
+	createExtensionUIContext(): unknown;
 };
 
 function createContext(): DialogContext & DialogMethods {
@@ -70,6 +75,7 @@ function createContext(): DialogContext & DialogMethods {
 		nextBlockingOverlayId: 0,
 		extensionOverlays: new Map(),
 		programStatus: { setBlocked: vi.fn() },
+		remoteQuestionClosers: new Map(),
 		disposeActiveSelector: vi.fn(),
 		toggleToolOutputExpansion: vi.fn(),
 	};
@@ -310,5 +316,331 @@ describe("InteractiveMode extension dialogs", () => {
 		await expect(confirmed).resolves.toBe(true);
 		expect(context.focused).toBe(customEditor);
 		expect(context.editorContainer.children).toEqual([customEditor]);
+	});
+
+	it("routes a remote result through the component's one-shot close and counts one pending UI", async () => {
+		const context = createContext();
+		const session = { incrementUiPending: vi.fn(), decrementUiPending: vi.fn() };
+		let done: ((result: string) => void) | undefined;
+		let registered: ExtensionRemoteQuestionnaire | undefined;
+		let onTerminal: ((outcome: OwnerBridgeUITerminalOutcome) => void) | undefined;
+		let requestId = "";
+		const bridge = {
+			registerRemoteQuestion: (
+				id: string,
+				questionnaire: ExtensionRemoteQuestionnaire,
+				terminal: (outcome: OwnerBridgeUITerminalOutcome) => void,
+			) => {
+				requestId = id;
+				registered = questionnaire;
+				onTerminal = terminal;
+				return true;
+			},
+			finishRemoteQuestion: vi.fn(),
+		};
+		const descriptor: ExtensionRemoteQuestionnaire = {
+			kind: "ask_user_question",
+			schemaVersion: 1,
+			payload: {
+				questions: [{ question: "Color?", header: "Color", multiSelect: false, options: [{ label: "Blue" }] }],
+			},
+			onRemoteResult: () => {
+				done?.("remote result");
+				return true;
+			},
+			onRemoteActivity: vi.fn(),
+		};
+		Object.assign(context, { ownerBridgeServer: bridge });
+		Object.defineProperty(context, "session", { value: session, configurable: true });
+		const ui = context.createExtensionUIContext() as ExtensionUIContext;
+		const pending = ui.custom<string>(
+			(_tui, _theme, _keybindings, finish) => {
+				done = finish;
+				return new Text("remote question");
+			},
+			{ remoteQuestionnaire: descriptor },
+		);
+		await vi.waitFor(() => expect(registered).toBeDefined());
+		expect(session.incrementUiPending).toHaveBeenCalledTimes(1);
+		expect(session.decrementUiPending).not.toHaveBeenCalled();
+
+		const accepted = registered!.onRemoteResult({ answers: [] });
+		expect(accepted).toBe(true);
+		onTerminal?.("accepted");
+		await expect(pending).resolves.toBe("remote result");
+		done?.("local late result");
+		expect(bridge.finishRemoteQuestion).not.toHaveBeenCalled();
+		expect(session.decrementUiPending).toHaveBeenCalledTimes(1);
+		expect(requestId).not.toBe("");
+	});
+
+	it("lets a local result or timeout settle once before a remote answer", async () => {
+		for (const scenario of [
+			{ value: "local", outcome: "answered_elsewhere" as const },
+			{ value: undefined, outcome: "expired" as const },
+		]) {
+			const context = createContext();
+			let done: ((result: string | undefined) => void) | undefined;
+			let registered: ExtensionRemoteQuestionnaire | undefined;
+			let onTerminal: ((outcome: OwnerBridgeUITerminalOutcome) => void) | undefined;
+			const bridge = {
+				registerRemoteQuestion: (
+					_id: string,
+					questionnaire: ExtensionRemoteQuestionnaire,
+					terminal: (outcome: OwnerBridgeUITerminalOutcome) => void,
+				) => {
+					registered = questionnaire;
+					onTerminal = terminal;
+					return true;
+				},
+				finishRemoteQuestion: vi.fn((_id: string, outcome: OwnerBridgeUITerminalOutcome) => onTerminal?.(outcome)),
+			};
+			const descriptor: ExtensionRemoteQuestionnaire = {
+				kind: "ask_user_question",
+				schemaVersion: 1,
+				payload: {
+					questions: [
+						{ question: "Continue?", header: "Continue", multiSelect: false, options: [{ label: "Yes" }] },
+					],
+				},
+				onRemoteResult: (result) => {
+					done?.(result as string);
+					return true;
+				},
+				onRemoteActivity: vi.fn(),
+			};
+			Object.assign(context, { ownerBridgeServer: bridge });
+			Object.defineProperty(context, "session", {
+				value: { incrementUiPending: vi.fn(), decrementUiPending: vi.fn() },
+				configurable: true,
+			});
+			const ui = context.createExtensionUIContext() as ExtensionUIContext;
+			const pending = ui.custom<string | undefined>(
+				(_tui, _theme, _keybindings, finish) => {
+					done = finish;
+					return new Text("question");
+				},
+				{ remoteQuestionnaire: descriptor },
+			);
+			await vi.waitFor(() => expect(registered).toBeDefined());
+			done?.(scenario.value);
+			await expect(pending).resolves.toBe(scenario.value);
+			expect(bridge.finishRemoteQuestion).toHaveBeenCalledTimes(1);
+			expect(bridge.finishRemoteQuestion).toHaveBeenCalledWith(expect.any(String), scenario.outcome);
+			expect(registered!.onRemoteResult("remote late result")).toBe(false);
+		}
+	});
+
+	it("dismisses remote UI before disposing it when extension UI resets", async () => {
+		const context = createContext();
+		const order: string[] = [];
+		let done: ((result: string | undefined) => void) | undefined;
+		let onTerminal: ((outcome: OwnerBridgeUITerminalOutcome) => void) | undefined;
+		const bridge = {
+			registerRemoteQuestion: (
+				_id: string,
+				_questionnaire: ExtensionRemoteQuestionnaire,
+				terminal: (outcome: OwnerBridgeUITerminalOutcome) => void,
+			) => {
+				onTerminal = terminal;
+				return true;
+			},
+			finishRemoteQuestion: vi.fn((_id: string, outcome: OwnerBridgeUITerminalOutcome) => {
+				order.push(`dismiss:${outcome}`);
+				onTerminal?.(outcome);
+			}),
+		};
+		const descriptor: ExtensionRemoteQuestionnaire = {
+			kind: "ask_user_question",
+			schemaVersion: 1,
+			payload: {
+				questions: [{ question: "Review?", header: "Review", multiSelect: false, options: [{ label: "Approve" }] }],
+			},
+			onRemoteResult: () => false,
+			onRemoteActivity: () => {},
+		};
+		Object.assign(context, {
+			ownerBridgeServer: bridge,
+			clearExtensionTerminalInputListeners: vi.fn(),
+			setExtensionFooter: vi.fn(),
+			setExtensionHeader: vi.fn(),
+			clearExtensionWidgets: vi.fn(),
+			footerDataProvider: { clearExtensionStatuses: vi.fn() },
+			footer: { invalidate: vi.fn() },
+			setCustomEditorComponent: vi.fn(),
+			setupAutocompleteProvider: vi.fn(),
+			defaultEditor: {},
+			updateTerminalTitle: vi.fn(),
+			setWorkingIndicator: vi.fn(),
+			setHiddenThinkingLabel: vi.fn(),
+		});
+		Object.defineProperty(context, "session", {
+			value: { incrementUiPending: vi.fn(), decrementUiPending: vi.fn() },
+			configurable: true,
+		});
+		const ui = context.createExtensionUIContext() as ExtensionUIContext;
+		const pending = ui.custom<string | undefined>(
+			(_tui, _theme, _keybindings, finish) => {
+				done = finish;
+				return Object.assign(new Text("question"), { dispose: () => order.push("dispose") });
+			},
+			{ remoteQuestionnaire: descriptor },
+		);
+		await vi.waitFor(() => expect(context.extensionDialogs).toHaveLength(1));
+
+		context.resetExtensionUI();
+		await expect(pending).resolves.toBeUndefined();
+		expect(done).toBeDefined();
+		expect(bridge.finishRemoteQuestion).toHaveBeenCalledTimes(1);
+		expect(order).toEqual(["dismiss:session_invalidated", "dispose"]);
+	});
+
+	it("settles and decrements local-only questionnaires on reset", async () => {
+		for (const hasBridge of [false, true]) {
+			const context = createContext();
+			const session = { incrementUiPending: vi.fn(), decrementUiPending: vi.fn() };
+			const bridge = {
+				registerRemoteQuestion: vi.fn(() => false),
+				finishRemoteQuestion: vi.fn(),
+			};
+			Object.assign(context, {
+				...(hasBridge ? { ownerBridgeServer: bridge } : {}),
+				clearExtensionTerminalInputListeners: vi.fn(),
+				setExtensionFooter: vi.fn(),
+				setExtensionHeader: vi.fn(),
+				clearExtensionWidgets: vi.fn(),
+				footerDataProvider: { clearExtensionStatuses: vi.fn() },
+				footer: { invalidate: vi.fn() },
+				setCustomEditorComponent: vi.fn(),
+				setupAutocompleteProvider: vi.fn(),
+				defaultEditor: {},
+				updateTerminalTitle: vi.fn(),
+				setWorkingIndicator: vi.fn(),
+				setHiddenThinkingLabel: vi.fn(),
+			});
+			Object.defineProperty(context, "session", { value: session, configurable: true });
+			const ui = context.createExtensionUIContext() as ExtensionUIContext;
+			const disposed = vi.fn();
+			const descriptor: ExtensionRemoteQuestionnaire = {
+				kind: "ask_user_question",
+				schemaVersion: 1,
+				payload: {
+					questions: [
+						{ question: "Duplicate candidate?", header: "Choice", multiSelect: false, options: [{ label: "A" }] },
+					],
+				},
+				onRemoteResult: () => false,
+				onRemoteActivity: () => {},
+			};
+			const pending = ui.custom<string | undefined>(
+				(_tui, _theme, _keybindings, _finish) => Object.assign(new Text("local question"), { dispose: disposed }),
+				{ remoteQuestionnaire: descriptor },
+			);
+			await vi.waitFor(() => expect(context.extensionDialogs).toHaveLength(1));
+			expect(session.incrementUiPending).toHaveBeenCalledTimes(1);
+			if (hasBridge) await vi.waitFor(() => expect(bridge.registerRemoteQuestion).toHaveBeenCalledTimes(1));
+
+			context.resetExtensionUI();
+			await expect(pending).resolves.toBeUndefined();
+			expect(session.decrementUiPending).toHaveBeenCalledTimes(1);
+			expect(disposed).toHaveBeenCalledTimes(1);
+			expect(bridge.finishRemoteQuestion).not.toHaveBeenCalled();
+		}
+	});
+
+	it("does not register a remote overlay that closes synchronously from onHandle", async () => {
+		const context = createContext();
+		const session = { incrementUiPending: vi.fn(), decrementUiPending: vi.fn() };
+		let done: ((result: string) => void) | undefined;
+		const bridge = {
+			registerRemoteQuestion: vi.fn(() => true),
+			finishRemoteQuestion: vi.fn(),
+		};
+		const descriptor: ExtensionRemoteQuestionnaire = {
+			kind: "ask_user_question",
+			schemaVersion: 1,
+			payload: {
+				questions: [{ question: "Overlay?", header: "Overlay", multiSelect: false, options: [{ label: "Yes" }] }],
+			},
+			onRemoteResult: () => false,
+			onRemoteActivity: () => {},
+		};
+		Object.assign(context, { ownerBridgeServer: bridge });
+		Object.defineProperty(context, "session", { value: session, configurable: true });
+		const ui = context.createExtensionUIContext() as ExtensionUIContext;
+		const pending = ui.custom<string>(
+			(_tui, _theme, _keybindings, finish) => {
+				done = finish;
+				return new Text("overlay question");
+			},
+			{
+				overlay: true,
+				onHandle: () => done?.("closed before registration"),
+				remoteQuestionnaire: descriptor,
+			},
+		);
+
+		await expect(pending).resolves.toBe("closed before registration");
+		expect(bridge.registerRemoteQuestion).not.toHaveBeenCalled();
+		expect(bridge.finishRemoteQuestion).not.toHaveBeenCalled();
+		expect(context.overlays).toHaveLength(0);
+		expect(session.decrementUiPending).toHaveBeenCalledTimes(1);
+	});
+
+	it("does not resurrect a typed custom dialog whose async factory resolves after reset", async () => {
+		const context = createContext();
+		const session = { incrementUiPending: vi.fn(), decrementUiPending: vi.fn() };
+		let resolveFactory!: (component: Component & { dispose?(): void }) => void;
+		const factoryPromise = new Promise<Component & { dispose?(): void }>((resolve) => {
+			resolveFactory = resolve;
+		});
+		const bridge = {
+			registerRemoteQuestion: vi.fn(() => true),
+			finishRemoteQuestion: vi.fn(),
+		};
+		Object.assign(context, {
+			ownerBridgeServer: bridge,
+			clearExtensionTerminalInputListeners: vi.fn(),
+			setExtensionFooter: vi.fn(),
+			setExtensionHeader: vi.fn(),
+			clearExtensionWidgets: vi.fn(),
+			footerDataProvider: { clearExtensionStatuses: vi.fn() },
+			footer: { invalidate: vi.fn() },
+			setCustomEditorComponent: vi.fn(),
+			setupAutocompleteProvider: vi.fn(),
+			defaultEditor: {},
+			updateTerminalTitle: vi.fn(),
+			setWorkingIndicator: vi.fn(),
+			setHiddenThinkingLabel: vi.fn(),
+		});
+		Object.defineProperty(context, "session", { value: session, configurable: true });
+		const ui = context.createExtensionUIContext() as ExtensionUIContext;
+		const disposed = vi.fn();
+		const descriptor: ExtensionRemoteQuestionnaire = {
+			kind: "ask_user_question",
+			schemaVersion: 1,
+			payload: {
+				questions: [
+					{ question: "Pending factory?", header: "Wait", multiSelect: false, options: [{ label: "No" }] },
+				],
+			},
+			onRemoteResult: () => false,
+			onRemoteActivity: () => {},
+		};
+		const pending = ui.custom<string | undefined>(
+			() => factoryPromise.then((component) => Object.assign(component, { dispose: disposed })),
+			{ remoteQuestionnaire: descriptor },
+		);
+
+		context.resetExtensionUI();
+		await expect(pending).resolves.toBeUndefined();
+		const lateComponent = new Text("late question");
+		resolveFactory(lateComponent);
+		await vi.waitFor(() => expect(disposed).toHaveBeenCalledTimes(1));
+		expect(context.extensionDialogs).toHaveLength(0);
+		expect(bridge.registerRemoteQuestion).not.toHaveBeenCalled();
+		expect(bridge.finishRemoteQuestion).not.toHaveBeenCalled();
+		expect(session.incrementUiPending).toHaveBeenCalledTimes(1);
+		expect(session.decrementUiPending).toHaveBeenCalledTimes(1);
 	});
 });

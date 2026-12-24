@@ -121,6 +121,17 @@ export interface ExtensionUIDialogOptions {
 	timeout?: number;
 }
 
+/** Typed opt-in for a custom questionnaire that an authenticated host may mirror. */
+export interface ExtensionRemoteQuestionnaire {
+	kind: "ask_user_question";
+	schemaVersion: 1;
+	payload: JsonValue;
+	/** Return true only when the local component's one-shot result gate accepted the answer. */
+	onRemoteResult(result: JsonValue): boolean;
+	/** Reset the existing local inactivity timer without exposing draft content. */
+	onRemoteActivity(): void;
+}
+
 /** Placement for extension widgets. */
 export type WidgetPlacement = "aboveEditor" | "belowEditor";
 
@@ -246,6 +257,8 @@ export interface ExtensionUIContext {
 			 * hidden with `setHidden()`.
 			 */
 			blocked?: { kind: NonNullable<ProgramStatus["kind"]>; message: string };
+			/** Optional typed questionnaire transport; unsupported or invalid payloads remain local-only. */
+			remoteQuestionnaire?: ExtensionRemoteQuestionnaire;
 		},
 	): Promise<T>;
 

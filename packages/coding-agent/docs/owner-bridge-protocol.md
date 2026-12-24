@@ -201,6 +201,43 @@ never claims the run stopped. Waiting for idle happens after the ack and can
 never modify it. A stale binding is refused before the signal, so an old
 abort can never affect a successor session.
 
+### Typed extension questionnaire UI
+
+`ask_user_question.v1` is an additive capability on the existing authenticated connection. The host first completes `owner.subscribe` with protocol v2, then negotiates:
+
+```
+{"type":"owner.ui.subscribe","id":"ui-sub-1","capability":"ask_user_question.v1"}
+```
+
+The response includes `supported`, `schemaVersion:1`, `ownerEpoch`, `eventSeq`, `snapshotId`, `receiptCount`, and at most one `pendingRequest`. Snapshot creation and event cursor capture are atomic. The request carries the existing TUI `requestId`, a nested `binding` (`ownerEpoch`, `pathHash`, `sessionId`, `leaseId`, `generation`), `kind`, `schemaVersion`, and typed `payload`. The TUI publishes no questionnaire event until this capability is negotiated. Unsupported capability, duplicate question text, invalid/oversized payload, unavailable owner, or exhausted receipt reservations stays local-only.
+
+Events use the existing stream envelope, not a second connection:
+
+```
+{"type":"owner_event","owner_epoch":1,"seq":12,"event":{"type":"extension_ui_request","requestId":"<uuid>","binding":{"ownerEpoch":1,"pathHash":"<hash>","sessionId":"<uuid>","leaseId":"<lease>","generation":1},"kind":"ask_user_question","schemaVersion":1,"payload":{"questions":[]}}}
+```
+
+The terminal event is `extension_ui_dismiss` and carries the same `requestId`/`binding`, an `outcome` (`accepted`, `cancelled`, `answered_elsewhere`, `expired`, `generation_stale`, `session_invalidated`, or `owner_closed`) and an optional metadata-only terminal `receipt`. A remote accepted/cancelled receipt includes `winningSubmissionId` and the canonical result fingerprint; local winners do not claim a remote submission.
+
+Response/cancel and activity use the same nested binding. `requestId` is the original custom UI ID; `submissionId` remains unchanged for a retry of the same complete payload.
+
+```
+{"type":"owner.ui.respond","id":"response-1","requestId":"<uuid>","submissionId":"<uuid>","binding":{"ownerEpoch":1,"pathHash":"<hash>","sessionId":"<uuid>","leaseId":"<lease>","generation":1},"result":{"answers":[{"questionIndex":0,"kind":"option","value":"Blue"}]}}
+{"type":"owner.ui.activity","id":"activity-1","requestId":"<uuid>","binding":{"ownerEpoch":1,"pathHash":"<hash>","sessionId":"<uuid>","leaseId":"<lease>","generation":1}}
+```
+
+A normal result has exactly one answer row per question. Single-select rows are `{questionIndex,kind:"option",value}` or `{questionIndex,kind:"custom",text}`; multi-select rows are `{questionIndex,kind:"multi",selectedLabels,customText?}`. `notes` is an optional map keyed by original question text and `overallNote` is optional text. Cancellation is exactly `{cancelled:true,answers:[]}`. Unknown fields, missing/duplicate indexes, mismatched answer kinds, unknown labels, blank required answers, nulls, floats and invalid notes are rejected. Normalization removes blank notes and orders selected labels by the original options before fingerprinting.
+
+Canonical fingerprints are SHA-256 over UTF-8 canonical JSON: object keys sort by Unicode code point, arrays retain order, no whitespace, only quotes/backslashes are escaped and controls use lowercase `\u00xx`. Null and non-integer number values are invalid. Fingerprints are computed after validation and normalization; question/options/answer/note strings are each at most 64 KiB UTF-8. Payload/result bodies are at most 384 KiB and complete UI frames at most 512 KiB. The bridge's existing 1 MiB line guard remains unchanged.
+
+`owner.ui.receipts` pages an immutable `snapshotId` captured by `owner.ui.subscribe`, with `cursor` and `limit` (1-32). A page is at most 64 KiB and contains metadata only: request/submission IDs, binding, fingerprint, outcome and expiry, never answer or note bodies. Snapshot IDs expire after 60 seconds; receipt records expire after 10 minutes. The store is capped at 512 entries. Registering a remote request reserves one terminal slot and requires one additional free slot for a submission; each submission reserves its own slot before validation/commit. Unexpired entries are never evicted; when capacity is insufficient, the questionnaire stays local-only or the answer is rejected `rate_limited`.
+
+Every response/cancel frame is limited to 10 per rolling 10 seconds per connection; activity is limited to one pulse per request every 5 seconds and carries no draft text. Before response/cancel callback and before activity timer reset, the bridge re-reads the live owner status and checks the same session object, session ID, path hash, lease ID, owner epoch and generation, plus that the processing socket is still the active connection. Pending-record equality alone is not authority.
+
+`owner.ui.respond` and `owner.ui.activity` return the existing `response` envelope with `data.status`: `accepted`, `already_answered`, `expired`, `generation_stale`, `not_owner`, `invalid_result`, `submission_conflict`, `rate_limited`, `unauthorized`, or `unsupported`. Successful `owner.ui.subscribe` and `owner.ui.receipts` responses return their snapshot/page shapes above; failed calls carry a status. When the connection rate window allows processing, the same request/submission ID and normalized fingerprint replays its cached acknowledgement; a different normalized payload under the same submission ID returns `submission_conflict`. A rate-limited replay can retry the same pair after `retryAfterMs`. The TUI writes the submission and terminal receipts before `accepted` acknowledgement; the dismiss event may arrive first. A callback returning false means another local resolver won and never reports remote success. A disconnect after send is unknown to the host, not a bridge rejection.
+
+`owner.ui.subscribe`, `owner.ui.receipts`, `owner.ui.respond` and `owner.ui.activity` are strict-field requests. `owner.ui.respond`/`activity` require the existing nested long binding; owner-bridge `leaseId` is only for the authenticated host connection and must not be forwarded to client RPCs. Existing `owner.prompt` and `owner.abort` contracts are unchanged.
+
 ### Retained v1 methods
 
 `owner.subscribe` (requires `protocolVersion: 2`, else `protocol_mismatch`;

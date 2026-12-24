@@ -3087,6 +3087,8 @@ The callback receives:
 - `keybindings` - App keybinding manager (for checking shortcuts)
 - `done(value)` - Call to close component and return value
 
+A custom component may opt into the typed `remoteQuestionnaire` option for a schema-v1 `ask_user_question`. It contains `kind`, `schemaVersion`, a JSON `payload`, `onRemoteResult(result): boolean`, and `onRemoteActivity()`. The callbacks stay in the TUI process: the host receives only the typed payload and returns a validated result to the existing component. Return `true` only when the component's one-shot resolver accepted the result. No compatible authenticated owner-bridge client, duplicate question text, unsupported schema, or payload over the wire limits means local-only behavior; ordinary `custom()` calls are unchanged. See [Owner Bridge Protocol](owner-bridge-protocol.md#typed-extension-questionnaire-ui) for the exact wire and result contract.
+
 The factory can also return a `Promise` of a component. See [Terminal UI](tui.md#build-a-minimal-custom-screen) for a complete custom screen with cached rendering.
 
 #### Overlay Mode (Experimental)
