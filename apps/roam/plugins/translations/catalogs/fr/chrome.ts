@@ -81,6 +81,14 @@ export const catalog = {
 			"Il s’arrête et redémarre aussitôt avec les fichiers modifiés. Les sessions en cours se mettent en pause puis reprennent ; les pages ouvertes se rechargent.",
 		restartFileCount: (count: number) =>
 			count <= 1 ? `${formatNumber(count)} fichier` : `${formatNumber(count)} fichiers`,
+		restartInstallsWhy: (count: number) =>
+			count <= 1
+				? "Redémarrage nécessaire : dépendances d’un plugin modifiées"
+				: `Redémarrage nécessaire : dépendances de ${formatNumber(count)} plugins modifiées`,
+		restartInstallCount: (count: number) =>
+			count <= 1 ? `${formatNumber(count)} plugin` : `${formatNumber(count)} plugins`,
+		restartInstalls:
+			"Dépendances que seul un redémarrage charge (des paquets que Node garde chargés) : exécutez npm install dans leurs dossiers, puis redémarrez :",
 		whatChanged: "Ce qui a changé",
 		toApplyHeading: "À appliquer",
 		whyFiles: "fichiers modifiés",
@@ -108,6 +116,7 @@ export const catalog = {
 		stateFailedChanged: "en échec · modifié depuis",
 		stateChanged: "modifié",
 		stateInstall: "à installer",
+		stateInstallRestart: "redémarrage nécessaire",
 		stateRunning: "en cours d’exécution",
 		stateRefused: "refusé",
 		stateRefusedRunning: "refusé · toujours en cours d’exécution",
@@ -121,6 +130,7 @@ export const catalog = {
 		lineFailed: "En échec",
 		lineChanged: "Modifié",
 		lineInstall: "Installation nécessaire",
+		lineInstallRestart: "Installation nécessaire, puis un redémarrage",
 		lineOffPending: "Désactivé · pas encore retiré partout",
 		lineOnPending: "Activé · pas encore exécuté partout",
 		needs: (count: number) =>
@@ -272,6 +282,9 @@ export const catalog = {
 		hostReloaded: "rechargé",
 		hostStopped: "arrêté",
 		hostFailed: "en échec",
+		buildFailedNoHost: (plugin: string) => `${plugin} · échec de la compilation (aucun hôte ne l’a exécuté)`,
+		applyInstallsWaiting: (plugins: string) => `En attente de npm install : ${plugins}`,
+		applyInstallsRestart: (plugins: string) => `Redémarrage de Pi nécessaire : ${plugins}`,
 		applyFailedShort: "Échec",
 		changesShort: (count: number) =>
 			count <= 1 ? `${formatNumber(count)} modification` : `${formatNumber(count)} modifications`,

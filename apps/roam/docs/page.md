@@ -213,8 +213,8 @@ switch (hold.kind) {
   effect or a handler, in a child given `held` or `held.data`), and at its component's unmount, or when the page
   hides, each member read and never got is reported once (`reportWarning`, `/v1`):
   `pi-roam: <component> reads "<member>" but never uses it: it re-renders on every change to it. Drop it from read.` The
-  component is named by its registration (a kind's view or Settings part) or by the hook's call site: in a page
-  stand-in the component's function and file; in the browser its minified name and its line and column in the
+  component is named by its registration (a kind's view or Settings part) or by the hook's call site: in a component
+  test the component's function and file; in a Pi's page its minified name and its line and column in the
   combined plugins file, which carries no source map (the code around that column names the plugin and the component;
   a base hook called from a plugin names the plugin's caller). Tests fail on it ([testing.md](testing.md)). A member a
   component uses in a branch it
@@ -444,7 +444,7 @@ function Row({ note, write }: { note: Note; write: Write }) {
 At the end of each client reload of plugin scripts (Chord's `reloadState`: the page's client applying a changed script
 set, its revision moving from applying to done; one whose setup fails too, and each of two in a row) the page's entry
 mounts its whole UI anew, at once: the root under the host is keyed by the reloads that ended (`RemountAtApplies`,
-`src/api/v1/web/remount.ts`; page stand-ins mount their content the same way). Nothing moves at a reload's start, nor
+`src/api/v1/web/remount.ts`; a component test's page mounts its content the same way). Nothing moves at a reload's start, nor
 for an apply that leaves the page's scripts as they were (a server-only edit, a failed build). Every component, memo,
 ref, effect and render closure made before the end goes with it, and so does whatever code of a replaced generation they
 kept (another plugin's component in a memoized prop, a first render's callback): the old generation is collected without
@@ -505,7 +505,20 @@ slotOf(host, DocumentEditing, document).set(false); // the same outside React: r
   that stays outside slots (below). A value you copy out once (a snapshot taken as a list opens, the model picker's
   recent providers) is `initial` if taken that early; read it again at the next use rather than keeping the first copy.
   A `set` before then reads back at once and wins over the stored record; it answers `true`, meaning queued, not saved,
-  with no later answer (`false` at once where storage is known absent): a caller that must know waits for `Me`.
+  with no later answer (`false` at once where storage is known absent): a caller that must know waits for the slot's
+  `ready`.
+- Before an effect sets a stored slot, wait for the **slot** to know the person (even `useMe` can answer a tick
+  earlier), or the effect can overwrite the saved value with `initial`; a person's deliberate choice needn't wait.
+
+  ```ts
+  const mode = slotOf(useHost(), ChatModes, part);
+  const ready = useSyncExternalStore(mode.subscribe, mode.ready);
+  useEffect(() => { if (ready) mode.set(before => before ?? suggested); }, [ready, mode, suggested]);
+  ```
+
+  `ready()` is true at once for a plain slot, and for a stored slot once `Me` has answered the slot, even for an
+  agent (no record) or when the value stays `initial`. A read then takes the record into account. If the screen
+  waits for this, show a failed `Me` (`useHeld(Me, {}, ["me"])`) rather than leaving a loading screen up.
 - A stored slot holds JSON (`StoredSlotValue`, and the compiler refuses `stored` for a slot whose whole type isn't
   one): `null` says absence, since a record can't hold `undefined`
   (`pageSlot<number | null>("width", { initial: null, stored: { version: 1, schema: nullable(num()) } })`).
@@ -851,7 +864,8 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   labeled Close button (`plugins/things/sheet-frame.tsx`). A phone sheet only as tall as its content uses Elanor's
   `Drawer` with `Drawer.Backdrop` and a drag handle. Use `useSheet` for Back and let the drawer handle outside presses,
   swipes, Escape and focus (`plugins/things/row-sheet.tsx`). For form fields wrap the portal in
-  `Drawer.VirtualKeyboardProvider` and keep the drawer above the keyboard (`plugins/home/act.tsx`).
+  `Drawer.VirtualKeyboardProvider`, but on Android (ERNDL-1987), and keep the drawer above the keyboard
+  (`plugins/home/act.tsx`).
 - **A question before an act**: a row's act asks in place, `ConfirmPopover {
   trigger, title, text, act, onConfirm, data? }`, a popover beside the row's act button (`trigger`) at its start, at
   every width, so it covers its own row's words and never another row's act (`plugins/things/confirm-popover.tsx`; a
@@ -1293,10 +1307,10 @@ Every token, registry and hook by area: [ui-extension-points.md](ui-extension-po
 
 ## Browser tests
 
-[testing.md](testing.md) owns them: page stand-ins ("The page, stand-ins": a component's rows and changes, a grant
-change, the exact history moves of an act or a sheet, renders per row, a hook's identity, in milliseconds), and "UI
-tests" in a browser: both widths, visibility, the first wave from gated frames, the real history, and the A → B → A
-switch that catches state carried from one target to the next. Page stand-ins render under React's StrictMode, always:
+[testing.md](testing.md) owns them: component tests ("Component tests in a browser": a component's rows and changes, a
+grant change, the exact history moves of an act or a sheet, renders per row, a hook's identity), and "UI tests" of the
+whole page: both widths, the first wave from gated frames, a reload, and the A → B → A switch that catches state carried
+from one target to the next. Component tests render under React's StrictMode, always:
 a write during render, a side effect run twice and an effect that doesn't clean up fail there ("Footguns").
 
 ## Footguns
@@ -1305,7 +1319,7 @@ Six rules every page component keeps, each with its wrong and right code: a ref 
 through `useEffectEvent`; nothing is made, attached or mutated during render; calls go only through `useAction`
 ("Holds"); every switch over a hold or a list handles its four states ("Holds"); what shows is followed state or a
 list, never a method's answer fetched in an effect; code after an `await` checks that its opening is still current
-before it closes a sheet or navigates. Page stand-ins render under StrictMode, so a break of the first two shows there.
+before it closes a sheet or navigates. Component tests render under StrictMode, so a break of the first two shows there.
 
 **A ref written during render.** A render React throws away (StrictMode's second one, an interrupted transition)
 still wrote it, and a handler then reads a value from a render that never committed.

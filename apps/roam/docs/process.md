@@ -18,6 +18,15 @@ The everyday loop, a Pi running from your checkout that its own agent edits, is 
 | the API as [target-api.md](target-api.md) states it (`/v1*`), names and words ([names.md](names.md)) | Mario |
 | Chord (`packages/chord`) and Durable (`packages/durable`) | Mario's yes before anything is built, also for a bug fix |
 
+**What plugins import is reviewed by a person.** Every change to an exported API (`/v1*`, a plugin's contract files,
+Chord's and Durable's exports) and every contract or stored version bump is reviewed by a person, at least briefly,
+with an impact assessment on existing plugins: which ones use it (the built-ins, the published ones), what breaks for
+them, what they would have to change. Additive is usually fine (a new export, member or method that nothing has to
+use). A bump is fine when the old version keeps being served through an adapter (`accepts`, target-api §7) or the old
+store opens through a migration ([data.md](data.md)), so nothing built on it breaks. Going forward we should need few
+adapters and migrations: each one is a risk of breaking someone's plugin or data, so prefer additive changes and shapes
+that can grow that way. The impact assessment goes into the question to the reviewer ("whom it hits", below).
+
 A question for Mario is short and has code: the problem in a sentence or two, code that shows it, the change as code,
 whom it hits and what it costs, a recommendation. Work that depends on the answer waits. A decision that changes the
 target goes into `target-api.md` when it is taken, the part not built yet marked "(planned)" with its Linear issue;
@@ -58,7 +67,7 @@ Reviewers read and probe; they don't rerun the suite ("Review"). Every command i
 
 | When | Run |
 | --- | --- |
-| every commit | `npm run check` at the repository root (the pre-commit hook runs it: hooks stay on, never `--no-verify`); it includes Pi Roam's check, `cd apps/roam && npm run check` (which type-checks `bench/**` and every page stand-in test: one beside its browser twin is named `<name>.stand-ins.test.tsx`, as the api-surface test holds, since TypeScript drops an `x.test.tsx` beside an `x.test.ts`), the change's minimal set of test files |
+| every commit | `npm run check` at the repository root (the pre-commit hook runs it: hooks stay on, never `--no-verify`); it includes Pi Roam's check, `cd apps/roam && npm run check` (which type-checks `bench/**` and every component test: one beside a page test of its name is `<name>.component.test.tsx`, as the api-surface test holds, since TypeScript drops an `x.test.tsx` beside an `x.test.ts`), the change's minimal set of test files |
 | after landing, once | the whole suite with its browser files, in the background; its reds fixed forward |
 | landing, after the rebase, the gating tests (fast, no browser) | `npm test -- test/api-surface.test.ts test/mutation-paths.test.ts test/assert-operands.test.ts test/entry-points.test.ts test/radius-boundary.test.ts plugins/translations/test/catalogs.test.ts`: what a plugin may import, every mutation rule's `find` still in its file, no element in a comparing assertion, the entry points' names, Radius named only by its plugin, every text translated |
 | an interface's new version | every reader of the interface moves to it in the same change, not only its implementers (target-api §7) |

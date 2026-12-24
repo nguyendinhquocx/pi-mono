@@ -81,6 +81,7 @@ import {
 	ServerRuntime,
 	SessionAccess,
 	type StartedWorker,
+	WorkerRefusals,
 	type WorkerRunner,
 	WorkerRunners,
 	type WorkerRunnerWrap,
@@ -88,7 +89,7 @@ import {
 } from "@earendil-works/pi-roam/v1/server";
 import * as v1worker from "@earendil-works/pi-roam/v1/worker";
 import type { TelemetryContext } from "@earendil-works/pi-telemetry";
-import { acceptInstalls, needsRestart } from "./accepted-installs.ts";
+import { acceptInstalls } from "./accepted-installs.ts";
 import { mintedFolder } from "./api/v1/shared/ids.ts";
 import {
 	callerKey,
@@ -105,9 +106,10 @@ import { ApplyRecords } from "./apply-records.ts";
 import { Applying } from "./applying.ts";
 import { BaseRecords, type Bases, INSTALLED_BASES } from "./base-code.ts";
 import { baseRoutes } from "./base-routes.ts";
+import { sweepCache } from "./cache-sweep.ts";
 import { ConfigFiles, configCandidates } from "./config/config-file.ts";
 import type { OpenedConfig } from "./config/config-reader.ts";
-import { type ListenHost, type Listening, PiConfigFile } from "./config/pi-config.ts";
+import { type Listening, PiConfigFile } from "./config/pi-config.ts";
 import { CurrentWorkers } from "./current-workers.ts";
 import { aboutExcluded, excludedNames } from "./excluded-names.ts";
 import {
@@ -125,6 +127,7 @@ import { HOST_PACKAGES } from "./host-packages.ts";
 import { CHECKOUT, PLUGIN_API, PLUGIN_HOSTS, ROOT, WEB_ENTRY } from "./install.ts";
 import { A_DAY, INSTALLABLE_CSP, INSTALLABLE_HEAD, installableFiles } from "./installable.ts";
 import { SignInLinks } from "./links.ts";
+import type { ListenHost } from "./listen-hosts.ts";
 import { channelName, type ServerAnswer, type ServerStatus, serverSocket, takeSocket } from "./local-socket.ts";
 import { refusePreResetData } from "./migrate/pre-reset-check.ts";
 import { ObservedPlugins } from "./observed-plugins.ts";
@@ -151,6 +154,7 @@ import { PluginStateStore, readSelectionStore, servePluginStateStore } from "./s
 import { admittedSources, admittedVerdicts } from "./source-admission.ts";
 import { type StartCheck, startCheck } from "./start-check.ts";
 import thingsServerFacet from "./things/server.ts";
+import { workerContracts } from "./worker-contracts.ts";
 
 /** What the server's start takes. */
 export type ServerOptions = {
@@ -173,6 +177,8 @@ export type ServerOptions = {
 	readonly shipped: readonly ShippedRoot[];
 	/** Whether the shipped roots are an installed release's: listed once, never watched (Chord infers nothing). */
 	readonly installed?: true;
+	/** A test job guards this built-in root against edits: list once, without changing its source selection policy. */
+	readonly fixedBuiltIns?: string;
 	/** A test server's own roots (`testServer({ plugins })`): required, the owner's. */
 	readonly tested?: readonly string[];
 	/**
@@ -226,6 +232,8 @@ export type ServerOptions = {
 	 * builds every facet (Chord's decision "A facet build cache for test harnesses").
 	 */
 	readonly facetCache?: FacetCache;
+	/** The server facets' compiled code, shared by a test run. Without one, this Pi's own, as for its workers. */
+	readonly codeCache?: CodeCache;
 	/**
 	 * The host packages' names plugin builds check ES imports against (a test harness's, shared by its process's
 	 * servers); the server's own over `PLUGIN_HOSTS` when absent.
@@ -562,7 +570,10 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 		const plugins = new ObservedPlugins(
 			createPlugins(
 				{
-					roots,
+					roots:
+						options.fixedBuiltIns === undefined
+							? roots
+							: roots.map((root) => (root.path === options.fixedBuiltIns ? { ...root, installed: true } : root)),
 					select: hook.select,
 					api: options.api ?? PLUGIN_API,
 					kinds: KINDS,
@@ -572,8 +583,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 					// The API modules answer their names (bundling `/v1/server` to read them took about 260 ms, `/v1/worker` about
 					// 180 ms at the first worker start); `/v1/worker` is loaded for this alone (about 8 MB, once).
 					hostExports: options.hostExports ?? new HostExports(PLUGIN_HOSTS, NAMED_MODULES),
-					// The facets' compiled code, the workers' too (their start names this folder).
-					codeCache: new CodeCache(join(dirs.cache, "v8")),
+					codeCache: options.codeCache ?? new CodeCache(join(dirs.cache, "v8")),
 					onError: (error) => options.onError({ kind: "plugins", error }),
 				},
 				context,
@@ -672,11 +682,11 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 				records,
 				failures,
 				pageErrors,
-				prepare: async (taken, ctx) => {
+				prepare: async (ctx) => {
 					await reader.reconcile(ctx);
 					await checkPluginRoots(ownRoots);
-					await acceptInstalls(plugins, taken, ctx);
 				},
+				acceptInstalls: (ctx) => acceptInstalls(plugins, ctx),
 				delivered: (delivery) => plugins.applied.delivered(delivery, Object.keys(KINDS), plugins.rolledNames()),
 				onWaiting: ({ on, since }) =>
 					options.onError({
@@ -720,7 +730,7 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			host,
 			store,
 			sessions: recovery.handle,
-			worker: options.worker,
+			worker: { ...options.worker, contracts: workerContracts() },
 			workerIdleMs: options.workerIdleMs ?? IDLE_MS,
 			// Through the observed `scripts` until the workers' baseline is recorded: a first set whose requester went
 			// before it was recorded (Chord finishes it in its own context) is recorded by the next take.
@@ -831,7 +841,6 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 					return verdict.kind === "refused" ? verdict.error.problems : [];
 				},
 				marks: plugins.marks,
-				needsRestart: (name) => needsRestart(plugins.discovery, name),
 				rows: () => plugins.rows(),
 			},
 			context,
@@ -904,6 +913,8 @@ export async function startServer(options: ServerOptions, context: Context): Pro
 			failedStarts: options.failedStarts,
 		};
 		answering.host = host;
+		// Nobody waits for it, and it never fails.
+		void sweepCache(dirs.cache, own.context.abortSignal);
 		return {
 			dataDir,
 			port: listening.port,
@@ -1150,7 +1161,7 @@ function startHostsFacet(hosts: readonly string[]): Facet<PiRoamPrincipal> {
 /**
  * The base's facet: it serves `ServerRuntime` (the process values), `PluginStateStore` (the plugins' switches and
  * sources, `selection-store.ts`), `WorkerRunners` (the one runner: the first by
- * plugin name, a second one reported as a conflict), `WorkerRunnerWraps` (in plugin order), `LinkOpened` (every hook
+ * plugin name, a second one reported as a conflict), `WorkerRunnerWraps` (in plugin order), `WorkerRefusals` (one table), `LinkOpened` (every hook
  * called, in plugin order), `PageHeadScripts` (in plugin order, composed into the page's inline script once),
  * `ConfigFiles` (every declaration of each name, the reader keeps the incumbent; a second declarer is reported) and
  * `ServerCommands` (each name's first command by plugin name; a second one of a name is reported as a conflict).
@@ -1172,6 +1183,7 @@ export function serverCoreFacet(runtime: ServerRuntime): Facet<PiRoamPrincipal> 
 			},
 		});
 		host.serve(WorkerRunnerWraps, { compose: (table) => table.map(({ value }) => value) });
+		host.serve(WorkerRefusals, { compose: (table) => Object.assign({}, ...table.map(({ value }) => value)) });
 		host.serve(LinkOpened, { compose: (table) => (request, close) => linkOpened(table, request, close) });
 		host.serve(PageHeadScripts, { compose: (table) => headScripts(table.map(({ value }) => value)) });
 		host.serve(ConfigFiles, { compose: configCandidates });
@@ -1253,16 +1265,21 @@ function isolated<T>(plugin: PluginPath, run: () => T): T | undefined {
  * The route's admission: a caller reaches a session's worker only while it is let in on the session's agent thing
  * (`SessionAccess`, the contract the base declares and the sessions plugin serves; target-api.md §9), followed live: no
  * worker starts for a caller who would be denied, and one who loses it is cut off. Until a plugin serves it, nobody is
- * admitted. A worker never reaches another session's worker. The server's own holds (the sessions plugin's start pass,
- * its deliveries) are admitted without asking.
+ * admitted. A session whose worker can't run (`WorkerRefusals`) admits nobody, with the reason for its page. A worker
+ * never reaches another session's worker. The server's own holds (the sessions plugin's start pass, its deliveries) are
+ * admitted without asking.
  */
 export function admitRoute(principal: PiRoamPrincipal, address: Address<typeof Session>, self: AdmitSelf) {
 	if (principal.kind === "server") return constant(allow(null));
 	if (principal.kind === "worker") return constant(deny("a worker reaches no other session's worker"));
-	const agent = self.get(SessionAccess, { session: address.params.session, callerKey: callerKey(principal) });
-	return self.derive([agent.answer], ([answer]) =>
-		answer === null ? deny("no access to this session") : allow(null),
-	);
+	const { session } = address.params;
+	const agent = self.get(SessionAccess, { session, callerKey: callerKey(principal) });
+	const refusals = self.registry(WorkerRefusals);
+	return self.derive([agent.answer, refusals], ([answer, refused]) => {
+		if (answer === null) return deny("no access to this session");
+		const why = refused[session];
+		return why === undefined ? allow(null) : deny("this session's worker can't run", why);
+	});
 }
 
 /**
