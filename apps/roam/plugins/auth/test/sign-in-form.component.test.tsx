@@ -11,6 +11,9 @@
 // choice of way: nothing starts before the press, a press starts by the default way and shows no choice of way
 // (the server answered it). Picking another way supersedes the first at once, but Cancel still stops both. A choice
 // without a default is asked, the pick answering it and the attempt done. A notice leaves a key in progress intact.
+// A device code shows the address it is entered at as text under its link, which opens that address with the code
+// filled in where the flow names one (a blank one is none); on a desktop a QR code of it follows, on a phone none, nor
+// for an address too long for one.
 // With `choices` (a make step's) no Sign in: the methods are rows each starting its own, and one method needing no
 // browser starts as the form shows. The
 // real flows behind it, the methods offered and the browser's return: `sign-in-form.test.ts`,
@@ -20,7 +23,7 @@
 import assert from "node:assert/strict";
 import { describe, it } from "node:test";
 import { invalid } from "@earendil-works/pi-roam/v1";
-import { ids } from "@earendil-works/pi-roam/v1/testing";
+import { ids, PHONE, type Viewport } from "@earendil-works/pi-roam/v1/testing";
 import type { ComponentPage } from "@earendil-works/pi-roam/v1/testing/component";
 import { waitFor, within } from "@testing-library/dom";
 import {
@@ -137,6 +140,76 @@ describe("a sign-in whose return this browser reaches", () => {
 			);
 		});
 	}
+});
+
+/** The address a device code is entered at, in the cases below. */
+const PLAIN = "https://provider.example.com/device";
+
+describe("a device code", () => {
+	noTab();
+
+	/** The form's page once pressed, its login showing a device code entered at `uri` (`complete`: with the code in). */
+	async function showsCode(
+		{ uri = PLAIN, complete }: { readonly uri?: string; readonly complete?: string },
+		viewport?: Viewport,
+	): Promise<ComponentPage> {
+		const code = { does: "shows-code", code: "ABCD-1234", uri } as const;
+		const steps: ScriptedStep[] = [complete === undefined ? code : { ...code, complete }, { does: "waits" }];
+		const page = await signInPage({ oauth: steps }, viewport);
+		page.render(<Form />);
+		await page.user.click(await page.screen.findByRole("button", { name: "Sign in" }));
+		assert.equal((await present("[data-providers-device-code]")).textContent, "ABCD-1234");
+		return page;
+	}
+
+	/** The address shown under the link. */
+	const shown = async () => (await present("[data-providers-address]")).textContent;
+
+	it("shows the address under its link, which opens it with the code filled in, and a QR code of that", async () => {
+		const complete = `${PLAIN}?user_code=ABCD-1234`;
+		await showsCode({ complete });
+		assert.equal((await present("[data-providers-verify]")).getAttribute("href"), complete);
+		assert.equal(await shown(), "provider.example.com/device");
+		const scan = await present("[data-providers-scan]");
+		assert.ok(within(scan).getByRole("img", { name: "QR code to sign in to Anthropic" }));
+		assert.equal(scan.textContent, "Or scan this with your phone to sign in there");
+	});
+
+	for (const [what, complete] of [
+		["names no other", undefined],
+		["names a blank one", ""],
+	] as const) {
+		it(`opens the address it is entered at, a QR code of it too, where the flow ${what}`, async () => {
+			await showsCode(complete === undefined ? {} : { complete });
+			assert.equal((await present("[data-providers-verify]")).getAttribute("href"), PLAIN);
+			assert.equal(await shown(), "provider.example.com/device");
+			await present("[data-providers-scan]");
+		});
+	}
+
+	it("shows an address's route after # too", async () => {
+		await showsCode({ uri: "https://id.example/#/device" });
+		assert.equal(await shown(), "id.example/#/device");
+	});
+
+	it("shows http:// where the address has it", async () => {
+		await showsCode({ uri: "http://localhost:8080/device" });
+		assert.equal(await shown(), "http://localhost:8080/device");
+	});
+
+	it("shows no QR code for an address too long for one, the address still under its link", async () => {
+		const page = await showsCode({ uri: `${PLAIN}?pad=${"x".repeat(2400)}` });
+		await present("[data-providers-address]");
+		await page.loaded();
+		assert.ok(document.querySelector("[data-providers-scan]") === null, "no QR code");
+	});
+
+	it("shows no QR code on a phone, the address still under its link", async () => {
+		const page = await showsCode({}, PHONE);
+		await present("[data-providers-address]");
+		await page.loaded();
+		assert.ok(document.querySelector("[data-providers-scan]") === null, "no QR code");
+	});
 });
 
 describe(`"Doesn't work?"'s paste`, () => {

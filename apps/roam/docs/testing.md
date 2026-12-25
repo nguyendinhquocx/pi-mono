@@ -91,8 +91,9 @@ It fails when the rule is broken, and only then.
 
 Node 26.15.1 or newer. In a fresh worktree run `npm ci --ignore-scripts`, then once at the root
 `npm run hydrate:model-data` (generated model data the tests need) and `npm run build` (some tests load built packages).
-Which tests a change runs before it lands:
-[process.md](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/process.md) "Check".
+**On your machine run only the tests of what you change**, and a few fast ones before you land:
+[process.md](https://github.com/earendil-works/pi/blob/main/apps/roam/docs/process.md) "Check" says which. The whole
+suite runs on GitHub after each push to main; wait for it there ("Running the suite").
 
 In `apps/roam`:
 
@@ -171,8 +172,12 @@ A test edits a copy, never the checkout.
 | `// roam-test: parts <n>` | the file runs as `n` jobs; it makes its cases of `inThisPart(items)`, or takes `const it = inParts(each)` (`test/test-part.ts`) |
 | `// roam-test: heavy` | it launches copies of Pi Roam or applies with builds: only a few such files run at once |
 
-**On GitHub** the suite runs over 32 shards (`.github/workflows/pi-roam-tests.yml`). `scripts/github-timings.ts`
-rewrites `test/timings.github.json` when their lengths drift apart.
+**On GitHub** the whole suite runs for every push to main, over 32 machines, in 5 to 6 minutes
+(`.github/workflows/pi-roam-tests.yml`, a job of "CI"); not on pull requests. For a branch start it by hand:
+`gh workflow run pi-roam-tests.yml --ref <branch>`. When it is red, `gh run view <id> --log-failed` shows each failed
+job's log, and `gh run download <id> -p 'logs-*'` fetches all of them (kept for 3 days). A case that passes on your
+machine often fails there because the machine is slow: try `--slow-pages 6`. `scripts/github-timings.ts` rewrites
+`test/timings.github.json` when the machines' times drift apart.
 
 **Chord's suite** runs for a change to Chord, a workspace package it depends on, or the lockfile:
 `node scripts/test-changes.ts chord --range <a..b>` says whether and why.
@@ -222,6 +227,7 @@ Smaller helpers, all from `/v1/testing` unless a file is named:
 | `refused(promise, code?, key?)`, `runTool`, `toolNames` | a refusal's code and message key; an agent part's tools |
 | `pluginFacet(dir, kind, ctx)`, `builtInPlugin(name)` | another plugin's facet, to load beside yours |
 | `Place` with `TEST_PLACES`, `testModelProvider` with `TEST_MODEL_PROVIDER` | a plain place kind; a scripted model provider. Name the plugin in `plugins` |
+| `agentAsks(host, session, Type, { input, why }, ctx)` | an open request of a session's agent, as its worker asks it; the page's person answers it on the page or through `Request`. A request a person raises: `Workspace`'s `raise` on `page.host` |
 | `caseServer()` | in a component test's `.node.ts` file, the case's server |
 | `test/page-tools.ts` | full pages: `onPages`, the frame recorder and gate, `recordHistory`, `at`, `press` |
 | `test/command-menu.ts`, `test/steps.ts` | the command menu and the steps view, as a person uses them |
@@ -272,8 +278,11 @@ What the tests of a plugin cover, and how. Other files cite these by number.
 8. **Garbage.** Every cache is a `WeakMap` keyed by its owner, and none is module-level: that keeps old code alive after
    an apply. Drop the owner and assert `await collected([ref])`; in a component test, `page.collectGarbage()`.
 9. **Serial and loaded.** The suite passes with `--serial`, and with two runs at once.
-10. **No leaks.** A failed case still closes what it opened (`afterEach`, `finally`). A terminal outlives its server:
-    end the test's own with `closeTerminalTest` (`plugins/terminals/test/kept-terminals.ts`).
+10. **No leaks.** A failed case still closes what it opened (`afterEach`, `finally`). A folder goes only after the
+    server in it closed: `t.after` runs the earliest step first, so give a case's steps to `atEnd` (`test/case-end.ts`),
+    which runs the newest first; `caseFolder` there makes a folder with its removal, and a Pi of your own data directory
+    gets `compiledCodeApart` (it writes compiled code even once closed). A terminal outlives its server: end the test's
+    own with `closeTerminalTest` (`plugins/terminals/test/kept-terminals.ts`).
 11. **A reviewer's reproduction becomes a test.**
 12. **The mutation check:** a rule of the code undone on purpose, to see its test fail. For the rules you add or change
     in the base, the things layer or the harness, and for a subtle one in a plugin. Beside your other work; it never

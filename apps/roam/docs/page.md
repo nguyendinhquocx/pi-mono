@@ -204,8 +204,9 @@ switch (hold.kind) {
 - **`read` names the state members the component shows.** Its hold follows the followed ones (`listOf`,
   `whileFollowed`), so the first answer carries them, and `held.data` has each one's value whenever the hold is ready:
   no loading branch for them. A member `read` names that the reader's grant doesn't give makes the hold `unavailable`;
-  one that failed on its own makes it `failed`. A member only some readers have stays out of `read`: watch it through
-  its tick, `useWatch(held.can.read?.member)`.
+  one that failed on its own makes it `failed`, even a list whose first read failed. The hold keeps following it and
+  shows the list when it recovers. A member only some readers have stays out of `read`: watch it through its tick,
+  `useWatch(held.can.read?.member)`.
 - **Read what this component renders; a hook takes its caller's read list; pass narrow parts down.** `read` is also
   what renders the holder again: every change of a member it names renders it, used or not. A hook that holds for its
   callers takes their `read` (never a list of its own "in case"); a child gets the part it shows (`held.data.info`,
@@ -1267,17 +1268,17 @@ type PlaceEntry = {
 };
 ```
 
-`order` is on a registry only where its owner's entries sit among the plugins' (the coding rail's Search 2,
-Pinned 10, Places 50; This Pi's Plugins 10, Policy 11: each owner documents its numbers with the registry, so a plugin
+`order` is on a registry only where its owner's entries sit among the plugins' (the coding rail's Search 2, Pinned 10,
+Places 50, Archive 90; This Pi's Plugins 10, Policy 11: each owner documents its numbers with the registry, so a plugin
 places itself between them); everywhere else entries come in plugin order. The place registries: `CodingRailSections`
 (`/v1/web/coding`: the rail's `header` and `body`), `SessionParts` (`/v1/web/transcript`: a session frame's `header`, a
-view of its area, `side`), `ComposerParts` (`/v1/web/transcript`: buttons at `controls`, `footer` and `below`, how
-files upload at `attach`; completions at `suggestions` with fields of their own instead of a `component`), `HomeParts`
-(`/v1/web/home`: the `tile` beside Coding), `ProfileRows` (`/v1/web/preferences`: a row of the person's `profile`),
+view of its area, `side`), `ComposerParts` (`/v1/web/transcript`: buttons at `controls`, `footer` and `below`, how files
+upload at `attach`; completions at `suggestions` with fields of their own instead of a `component`), `HomeParts`
+(`/v1/web/home`: a `tile` after Coding), `ProfileRows` (`/v1/web/preferences`: a row of the person's `profile`),
 `PiSettings` (`/v1/web`: a row of Pi's Settings face in `this-pi`, its owners' This Pi, the chrome's Plugins 10 and
-Policy 11 among them, or in `things`, after Pi's things), `MachineSettingsParts` (`/v1/web/environments`: the `end`
-of every machine's Settings part) and `PublicAddressParts` (`/v1/web/things`: where a link would work only on this
-device, under an invite link at `invite`, drawn by the things plugin's invite sheet, and in "Sign in another device" at
+Policy 11 among them, or in `things`, after Pi's things), `MachineSettingsParts` (`/v1/web/environments`: the `end` of
+every machine's Settings part) and `PublicAddressParts` (`/v1/web/things`: where a link would work only on this device,
+under an invite link at `invite`, drawn by the things plugin's invite sheet, and in "Sign in another device" at
 `device`, drawn by the sign-in plugin's panel; by `order`, though no entry is the drawer's own, so that Radius's way,
 10, comes before Public address's, 20, whatever the folders' order) and `ShareParts` (`/v1/web/things`: what access
 given here lets people do through a plugin, atop Share at `share` and in an invite link's sheet at `invite`, each part
