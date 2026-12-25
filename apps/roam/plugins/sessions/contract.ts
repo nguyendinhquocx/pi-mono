@@ -19,6 +19,7 @@ import {
 	method,
 	NO_TIME,
 	nul,
+	num,
 	obj,
 	oneOf,
 	opt,
@@ -531,7 +532,10 @@ export type ImageReference = {
 /** A page of entries before (or between) what a view holds, newest last, and whether more lie before it. */
 export const EntriesPage = obj({ items: arr(unknown()), more: bool() });
 
-/** A page of entries (see `EntriesPage`); its items are Durable's entries with images as references. */
+/**
+ * A page of entries (see `EntriesPage`); its items are Durable's entries as the view holds them: images as references,
+ * system messages without their text.
+ */
 export type EntriesPage = Static<typeof EntriesPage>;
 
 /**
@@ -658,15 +662,15 @@ export const COMPACT_COMMAND = "compact";
 /**
  * One agent conversation of a session (the main one or a subagent's), on the session's worker, as the people let in on
  * the session's agent thing reach it: Durable's conversation view (`null` until it arrived, and for a key that is no
- * conversation of the session) with images as references, earlier pages and an image's bytes (Read), `submit` (Send:
- * every message, a turn, a steering message, a queued follow-up, a chat message to the people: `to`), `withdraw` (Send: a queued message taken back, only
- * by its sender), `returned` and `take` (Send: the caller's queued messages Stops withdrew, live, each taken back
- * into a draft once, on any device), `abort` (Stop), `compact` (Configure: the earlier context summarized now, the
- * summary placed at once when idle, else at the run's next step) and `cancelCompaction` (Stop: one running compaction
- * stopped by its task, `compaction-cancel.ts`). Its ticks are named like the agent thing's, so
- * `admitBySessionAccess` grants each one the caller's answer on A carries (Send, Stop and Configure include Read).
- * Images travel as references (`ImageReference`), never as bytes: a window of screenshots would weigh megabytes. The
- * transcript plugin draws it.
+ * conversation of the session) with images as references and system messages without their text, earlier pages and an
+ * image's bytes (Read), `submit` (Send: every message, a turn, a steering message, a queued follow-up, a chat message
+ * to the people: `to`), `withdraw` (Send: a queued message taken back, only by its sender), `returned` and `take`
+ * (Send: the caller's queued messages Stops withdrew, live, each taken back into a draft once, on any device), `abort`
+ * (Stop), `compact` (Configure: the earlier context summarized now, the summary placed at once when idle, else at the
+ * run's next step) and `cancelCompaction` (Stop: one running compaction stopped by its task, `compaction-cancel.ts`).
+ * Its ticks are named like the agent thing's, so `admitBySessionAccess` grants each one the caller's answer on A
+ * carries (Send, Stop and Configure include Read). Images travel as references (`ImageReference`), never as bytes: a
+ * window of screenshots would weigh megabytes. The transcript plugin draws it.
  */
 export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 	// An older holder waits `contract_mismatch` (a page from before reloads).
@@ -692,6 +696,53 @@ export const AgentConversation = sessionsPlugin.remote("agent-conversation", {
 		stop: { gives: ["abort", "cancelCompaction"] },
 		configure: { gives: ["compact"] },
 	},
+});
+
+/** Dollars spent, by kind: the five amounts of pi-ai's `Usage["cost"]`, summed. */
+const Costs = obj({
+	input: num({ min: 0 }),
+	output: num({ min: 0 }),
+	cacheRead: num({ min: 0 }),
+	cacheWrite: num({ min: 0 }),
+	total: num({ min: 0 }),
+});
+
+/**
+ * What the session spent (see `SessionSpend`): its main conversation, and every conversation the worker follows (the
+ * main one and each subagent, archived ones too) with its name, its `costs` (its `pi.usage`, the models' and tools'
+ * buckets summed) and its newest answer that sent a prompt (`last`: `null` none, `"unknown"` none found where its worker
+ * read back) by its entry (Durable's entry ids rise across the session, so the newest of several conversations' is the
+ * highest) with what it cost.
+ */
+const SpendSchema = obj({
+	main: ConversationKey,
+	conversations: arr(
+		obj({
+			conversation: ConversationKey,
+			name: str({ max: 200 }),
+			costs: Costs,
+			last: union([obj({ entry: int<EntryId>({ min: 1 }), cost: num({ min: 0 }) }), nul(), lit("unknown")]),
+		}),
+	),
+});
+
+/** What the session spent: `SessionSpend.spend`'s value once known (see `SpendSchema`). */
+export type Spend = Static<typeof SpendSchema>;
+
+/**
+ * What session `session` spent, served on its worker from what it already follows of each conversation (the
+ * reporter's one observer per conversation), so a page shows the session's total without holding every subagent's
+ * transcript: `spend` (`Spend`), `null` until every conversation the session names was observed once (a worker just
+ * started), then live: a new response or tool spend, a subagent added or renamed changes it. Its tick is named like the
+ * agent thing's Read (`admitBySessionAccess`), which every holder has.
+ */
+export const SessionSpend = sessionsPlugin.remote("session-spend", {
+	version: 1,
+	params: { session: SessionId },
+	hostAddress: ({ session }) => Session({ session }),
+	admission: obj({}),
+	state: { spend: union([SpendSchema, nul()]) },
+	ticks: { read: { gives: ["spend"] } },
 });
 
 /**

@@ -1775,8 +1775,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "ERNDL-1059: a holder's proof answers its own nonce only",
 		file: "src/local-pipe.ts",
-		find: '.update("pi-roam-channel-v1\\0").update(nonce)',
-		replace: '.update("pi-roam-channel-v1\\0")',
+		find: '.update(nonce).digest("hex")',
+		replace: '.digest("hex")',
 		tests: ["test/local-pipe.test.ts"],
 		fails: "another nonce: a replay",
 	},
@@ -3704,6 +3704,22 @@ const MUTATIONS: readonly Mutation[] = [
 		find: "return unreported.length === 0 ? { name, hosts: recorded } : { name, hosts: recorded, unreported };",
 		replace: "return { name, hosts: recorded };",
 		tests: ["test/plugin-sources/accepted-installs.test.ts"],
+	},
+	{
+		rule: "naming a person's open links keeps the rest of who each link is",
+		file: "src/server.ts",
+		find: "{ ...principal, name };",
+		replace: '{ kind: "person", person: principal.person, name };',
+		tests: ["test/links.test.ts"],
+		fails: "each link's name, nothing else",
+	},
+	{
+		rule: "naming a person's open links names nobody else's",
+		file: "src/server.ts",
+		find: "const name = names.get(principal.person);",
+		replace: "const name = [...names.values()][0];",
+		tests: ["test/links.test.ts"],
+		fails: "each link's name, nothing else",
 	},
 ];
 

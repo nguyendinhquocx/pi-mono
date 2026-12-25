@@ -195,6 +195,9 @@ switch (hold.kind) {
 }
 ```
 
+A small part drawn again and again on one screen (a name above each run) draws words that are true without the hold
+where it is refused or failed, instead of the same failure many times (`docs/recipes/rc-runs/run-head.tsx`).
+
 - **One reference per object per page**, shared by every component that holds it through the same contract:
   `useHeld(Type, params, read)`, `useHeldEach(Type, params[], read)` for a set that changes (one answer per params,
   the same array while every answer is), and the things layer's `useThing`, `useWorkspace`, `usePerson`
@@ -482,6 +485,7 @@ per part (a session, a thing) kept by the base for the page's life.
 
 ```ts
 // plugins/markdown-documents/editing.ts, document-view.tsx
+// markdownDocumentsWeb = plugin("pi.markdown-documents"), `plugin` from "@earendil-works/pi-roam/v1/web" (not `/v1`'s)
 export const DocumentEditing = markdownDocumentsWeb.pageSlot<boolean>("editing", {
 	initial: false,
 	stored: { version: 1, schema: bool() },
@@ -556,6 +560,8 @@ The rules (whole or paged, no caps, `more`): [plugins.md](plugins.md) §7. On th
 
 - Whole lists (`useThings`, `usePeople`, `useManagedThings`; the kit's `usePicker`) are sorted and filtered
   on the page (`compareNames`, `matchesWords`).
+- A list across everything below a workspace (every document in a project) is a Selection, `useSelection`: recipe "I want
+  every document in a project, with those of its sessions and the projects below it". `useThings` lists one workspace.
 - Paged lists (`useArchived`, `useSelection`, a kind's `listOf`) answer `{ rows, moreAfter }`; More calls `more`.
 - A list hook answers in a hold's words (`WholeHold`, `PagedHold`): `loading`, `unavailable` (`why`, a refusal's words
   where the host gave some), `failed` (`error`, its words in the reader's language) or `ready` with its `rows`;
@@ -845,7 +851,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   its content grows, by the main area's rules above (500 ms of quiet, the person's act or another scroll ends it). So
   draw the same tree at the same entry: a scroller whose ancestors' classes changed (a state class on a wrapper) or that
   sits among a varying number of like siblings is not found and starts at its start. Keep state in data attributes, not
-  classes, on a scroller's ancestors. A scroller left at its content's end is put at its end, where it is then; one that follows its end itself (a transcript) marks itself `data-follows-end`, and is only told so for a frame (`data-restoring="end"`): it owns its position and puts itself there, unless a message it reveals for this visit takes the place (followed by the chrome as its content grows, a running turn would keep it restoring). A
+  classes, on a scroller's ancestors. A scroller left at its content's end is put at its end, where it is then (in a `flex-direction: column-reverse` scroller the end is position 0); one that follows its end itself (a transcript) marks itself `data-follows-end`, and is only told so for a frame (`data-restoring="end"`): it owns its position and puts itself there, unless a message it reveals for this visit takes the place (followed by the chrome as its content grows, a running turn would keep it restoring). A
   scroller in a sheet or a popup (a portal outside the main area) is not kept: Back closes it.
 - **A list keeps its reader's row, not the pixel**: rows whose heights may come out otherwise when the list is drawn
   again (a list's rows drawn anew, or loaded anew) carry `data-scroll-anchor="<a key stable for
@@ -857,7 +863,7 @@ useEffect(() => setParentSummary(summary), [summary]); // the parent renders, th
   one to undo. Second, bring in the row it is put back by: while none of the rows is drawn, the scroller carries
   `data-scroll-wanted="<key>"` (the first row it showed). The list loads until that row is among its rows (earlier pages
   one after another), then sets `data-scroll-wanted-at` on the scroller to where the row's top lies in its content (in
-  pixels from the content's top, as `scrollTop` counts), again as its layout changes, and drops it once
+  pixels as `scrollTop` counts: from the content's top, or from its end, negative, in a `column-reverse` scroller), again as its layout changes, and drops it once
   `data-scroll-wanted` goes. The chrome scrolls there, so the list draws the row, and then places the row at its offset.
   Without an answer the chrome scrolls to the pixel position on the way, and a row not loaded leaves the list there.
 - Sheets draw in `SheetFrame { title: string, onClose, children }` (modal from 48rem, full-screen drawer below); every
@@ -1254,7 +1260,11 @@ kinds, by what a replacement does with them:
   hands the rest to `BuiltIn`, so it never draws again what it keeps: `TitleBarView` (the items' nodes by `id`, the
   title's place, the end pieces), `CodingScreenTitle { shows, BuiltIn }`, `ComposerFooterView { pickers, location,
   figures, BuiltIn }`. A token may give both, so a replacement draws from the data or rearranges the pieces:
-  `AnswerFoot` (the answer's data and `quote`, the pieces `copy`, `quoteButton`, `timeNode`, and `BuiltIn`).
+  `AnswerFoot` (the answer's data and `quote`, the pieces `copy`, `quoteButton`, `timeNode`, and `BuiltIn`), `RunLine`
+  (the `run` to follow, and the built-in line drawn as its `children`).
+
+A few tokens have no built-in implementation: a place that is empty until a plugin fills it (`MessageFoot`, `RunHead`).
+Fill one the same way, with `replaces: true`; one plugin does, a second is reported and not drawn.
 
 **2. Add at a place.** Every registry whose entries draw at a place in another plugin's layout takes one entry shape,
 plus the fields its slot adds:
@@ -1485,7 +1495,8 @@ useCommand(MoveSession, () => ({ page: <MoveToPage session={workspace} /> })); /
 
 ```tsx
 <IconButton onClick={copy} /> // wrong: the composer loses its focus
-<IconButton onClick={copy} onPointerDown={keepFocus} onMouseDown={keepFocus} /> // right: preventDefault
+<IconButton onClick={copy} onPointerDown={keepFocus} onMouseDown={keepFocus} /> // right
+const keepFocus = (event: { preventDefault(): void }) => event.preventDefault(); // your own: nothing exports one
 ```
 
 

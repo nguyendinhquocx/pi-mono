@@ -128,8 +128,8 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "a change before the reporter's attachment answered wins over the attachment's older view",
 		file: `${S}/reporter.ts`,
-		find: "if (!advanced) this.#record(seen, watched.value);",
-		replace: "this.#record(seen, watched.value);",
+		find: "if (!advanced) this.#record(seen, watched.value, NO_OPS);",
+		replace: "this.#record(seen, watched.value, NO_OPS);",
 		tests: [`${S}/test/reporter.test.ts`],
 	},
 	{
@@ -496,9 +496,17 @@ const MUTATIONS: readonly Mutation[] = [
 	{
 		rule: "an entry with images is sent with references, never its bytes",
 		file: `${S}/image-references.ts`,
-		find: "if (!images && emptied === 0 && entry.edits === undefined) return entry as unknown as JsonValue;",
+		find: "if (!images && model === entry.model && entry.edits === undefined) return entry as unknown as JsonValue;",
 		replace: "return entry as unknown as JsonValue;",
 		tests: [`${S}/test/image-references.test.ts`],
+	},
+	{
+		rule: "a system message goes out without its text",
+		file: `${S}/image-references.ts`,
+		find: 'if (!model?.some((message) => message.role === "system")) return model;',
+		replace: "return model;",
+		tests: [`${S}/test/agent-conversation.test.ts`],
+		fails: "viewer gets no prompt",
 	},
 	{
 		rule: "a queued write goes out as its id and mode",
